@@ -28,6 +28,11 @@ struct SettingsView: View {
     @State private var pendingImportURL: URL?
     @AppStorage(CaptionSize.storageKey) private var captionScale = CaptionSize.medium.rawValue
     @AppStorage("vela_rotate_clockwise") private var rotateClockwise = true
+    @State private var debridTokenText = ""
+    @State private var debridConnected = RealDebrid.token() != nil
+    @State private var debridAccount: RealDebrid.Account?
+    @State private var debridError: String?
+    @State private var debridBusy = false
 
     /// Top level is a short list of categories, like the Settings app; each
     /// pushes a Form built from the section properties below. The pages are
@@ -165,6 +170,7 @@ struct SettingsView: View {
     private var serversPage: some View {
         Form {
             serverManagementSection
+            realDebridSection
         }
         .navigationTitle("Servers")
         .navigationBarTitleDisplayMode(.inline)
@@ -269,6 +275,81 @@ struct SettingsView: View {
             Text("TMDB API Key")
         } footer: {
             Text("VixSrc is currently the only streaming API we've tested that doesn't display ads. You can add your own APIs below. The app blocks pop-ups and redirects, but this may not work with untested APIs.")
+        }
+    }
+
+    // MARK: Real-Debrid (Torrentio)
+
+    private var realDebridSection: some View {
+        Section {
+            if debridConnected {
+                LabeledContent("Account", value: debridAccount?.username ?? "Connected")
+                if let expiration = debridAccount?.expiration {
+                    LabeledContent("Premium until", value: expiration.formatted(date: .abbreviated, time: .omitted))
+                }
+                if debridAccount?.premium == false {
+                    Text("This account has no premium time, so Torrentio won’t find files.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                if let debridError {
+                    Text(debridError).font(.footnote).foregroundStyle(.red)
+                }
+                Button("Disconnect", role: .destructive) {
+                    RealDebrid.clearToken()
+                    debridConnected = false
+                    debridAccount = nil
+                    debridError = nil
+                    showToast("Real-Debrid disconnected")
+                }
+            } else {
+                SecureField("Real-Debrid API token", text: $debridTokenText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(debridBusy ? "Checking…" : "Connect") {
+                    Task { await connectDebrid() }
+                }
+                .disabled(debridBusy || debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let tokenPage = URL(string: "https://real-debrid.com/apitoken") {
+                    Link("Get Your Token", destination: tokenPage)
+                }
+            }
+        } header: {
+            Text("Real-Debrid")
+        } footer: {
+            Text("Used by the Torrentio server. Real-Debrid converts each file so iPhone can play it. Your token stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+        }
+        .task(id: debridConnected) {
+            guard debridConnected, let token = RealDebrid.token() else { return }
+            do {
+                debridAccount = try await RealDebrid.account(token: token)
+                debridError = nil
+            } catch {
+                debridError = error.localizedDescription
+            }
+        }
+    }
+
+    private func connectDebrid() async {
+        let token = debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard RealDebrid.looksLikeToken(token) else {
+            showToast("That doesn’t look like a Real-Debrid token")
+            return
+        }
+        debridBusy = true
+        defer { debridBusy = false }
+        do {
+            let account = try await RealDebrid.account(token: token)
+            guard RealDebrid.saveToken(token) else {
+                showToast("Couldn’t save the token")
+                return
+            }
+            debridAccount = account
+            debridError = nil
+            debridTokenText = ""
+            debridConnected = true
+            showToast("Real-Debrid connected")
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 

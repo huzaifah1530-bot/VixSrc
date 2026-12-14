@@ -43,6 +43,8 @@ final class AppStore {
         /// Set once the saved server list has been cut to VixSrc + VidSrc.
         
         static let serversMigratedNuvio = "vela_servers_migrated_v4"
+        /// Set once Torrentio has been added to an existing server list.
+        static let serversAddedTorrentio = "vela_servers_torrentio_v5"
     }
 
     /// Optional built-in credential. The Electron app hardcodes one directly
@@ -353,6 +355,13 @@ final class AppStore {
             servers = StreamServer.migrated(servers)
             if let data = try? JSONEncoder().encode(servers) { defaults.set(data, forKey: Keys.servers) }
             defaults.set(true, forKey: Keys.serversMigratedNuvio)
+        }
+        if !defaults.bool(forKey: Keys.serversAddedTorrentio) {
+            if !servers.contains(where: \.isTorrentio) {
+                servers.append(StreamServer.torrentio)
+                if let data = try? JSONEncoder().encode(servers) { defaults.set(data, forKey: Keys.servers) }
+            }
+            defaults.set(true, forKey: Keys.serversAddedTorrentio)
         }
         self.storedServers = servers
         self.storedAnimeServers = AppStore.load([AnimeServer].self, key: Keys.animeServers, defaults: defaults) ?? AnimeServer.defaults

@@ -59,9 +59,9 @@ final class CatalogViewModel {
     private(set) var streamErrorMessage: String?
     private(set) var cast: [CastMember] = []
 
-    /// True when the current server has no web player to fall back to (none today).
+    /// True when the current server has no web player to fall back to (Torrentio).
     var currentStreamIsProvider: Bool {
-        false
+        activeServer?.isTorrentio == true
     }
 
     let playerManager = VideoPlayerManager()
@@ -687,8 +687,12 @@ final class CatalogViewModel {
     private func resolvePlaybackURL() {
         currentNativeVideoURL = nil
         streamErrorMessage = nil
-        isResolvingStream = true
         streamResolutionTask?.cancel()
+        if activeServer?.isTorrentio == true {
+            resolveTorrentio()
+            return
+        }
+        isResolvingStream = true
         guard let pageURL = currentStreamURL else { return }
         streamResolutionTask = Task { @MainActor [weak self] in
             let mode = await StreamURLExtractor.determinePlaybackMode(for: pageURL)
@@ -725,6 +729,10 @@ final class CatalogViewModel {
     private func loadNativeSource(at index: Int) {
         guard nativeSources.indices.contains(index) else { return }
         let source = nativeSources[index]
+        if Torrentio.isResolveLink(source.url) {
+            prepareTorrentioSource(at: index)
+            return
+        }
         // Flush the previous item while its progress callback still carries
         // its own movie or episode ID.
         playerManager.cleanup()
@@ -849,7 +857,7 @@ final class CatalogViewModel {
                 // The server being watched first, then the others.
                 let preferred = self?.activeServer
                 let servers = (preferred.map { [$0] } ?? []) + store.servers.filter { $0.id != preferred?.id }
-                for server in servers {
+                for server in servers where !server.isTorrentio {
                     let url = item.type == .movie
                         ? server.movieURL(tmdbId: item.tmdbId)
                         : server.tvURL(tmdbId: item.tmdbId, season: episode.season ?? 1, episode: episode.number)
@@ -922,9 +930,114 @@ final class CatalogViewModel {
         loadNativeSource(at: 0)
     }
 
+    // MARK: - Torrentio (Real-Debrid)
+
+    /// Lists the Real-Debrid-cached files for the current movie / episode.
+    /// Each file's playable link is only fetched when it's played.
+    private func resolveTorrentio() {
+        guard let item = selected else { return }
+        playerManager.cleanup()
+        guard let token = RealDebrid.token() else {
+            isResolvingStream = false
+            streamErrorMessage = "Connect Real-Debrid in Settings › Servers to use Torrentio."
+            return
+        }
+        let numbers: (season: Int, episode: Int)?
+        if item.type == .tv {
+            guard let s = selectedSeason?.seasonNumber, let e = selectedEpisode?.episodeNumber else {
+                isResolvingStream = false
+                return
+            }
+            numbers = (s, e)
+        } else {
+            numbers = nil
+        }
+        let key = currentProgressID
+        let type = item.type
+        let tmdbId = item.tmdbId
+        let credential = store.credential
+        let client = client
+        let serverName = currentServerName
+        isResolvingStream = true
+        streamResolutionTask = Task { @MainActor [weak self] in
+            do {
+                guard let imdb = await client.imdbID(type: type, tmdbId: tmdbId, credential: credential) else {
+                    throw UserFacingError("TMDB has no IMDb id for this title, which Torrentio needs.")
+                }
+                let found = try await Torrentio.sources(imdbId: imdb, season: numbers?.season, episode: numbers?.episode, token: token)
+                guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
+                guard !found.isEmpty else {
+                    throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
+                }
+                self.nativeSources = found.map {
+                    StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
+                }
+                self.selectedNativeSourceIndex = 0
+                self.loadNativeSource(at: 0)
+            } catch {
+                guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
+                self.isResolvingStream = false
+                self.streamErrorMessage = "\(serverName): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Gets Real-Debrid's playable link for a listed file, then plays it.
+    /// Playback resumes from the saved position, which `cleanup()` flushes
+    /// first, so moving to another file carries on where the last one was.
+    private func prepareTorrentioSource(at index: Int) {
+        let pending = Torrentio.Source(name: nativeSources[index].name, url: nativeSources[index].url)
+        let pendingID = nativeSources[index].id
+        playerManager.cleanup()
+        currentNativeVideoURL = nil
+        streamErrorMessage = nil
+        guard let token = RealDebrid.token() else {
+            isResolvingStream = false
+            nativeSources = []
+            streamErrorMessage = "Connect Real-Debrid in Settings › Servers to use Torrentio."
+            return
+        }
+        let key = currentProgressID
+        isResolvingStream = true
+        streamResolutionTask?.cancel()
+        streamResolutionTask = Task { @MainActor [weak self] in
+            do {
+                let url = try await Torrentio.playableURL(for: pending, token: token)
+                guard let self, !Task.isCancelled, self.currentProgressID == key,
+                      self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
+                self.isResolvingStream = false
+                self.nativeSources[index] = StreamURLExtractor.ResolvedStream(id: pendingID, name: pending.name, url: url)
+                self.loadNativeSource(at: index)
+            } catch {
+                guard let self, !Task.isCancelled, self.currentProgressID == key,
+                      self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
+                self.isResolvingStream = false
+                self.rejectedNativeStreamURLs.insert(pending.url)
+                self.playNextTorrentioSource(lastError: error.localizedDescription)
+            }
+        }
+    }
+
+    private func playNextTorrentioSource(lastError: String) {
+        if let next = nativeSources.indices.first(where: { !rejectedNativeStreamURLs.contains(nativeSources[$0].url) }) {
+            selectedNativeSourceIndex = next
+            loadNativeSource(at: next)
+            return
+        }
+        playerManager.cleanup()
+        currentNativeVideoURL = nil
+        nativeSources = []
+        selectedNativeSourceIndex = 0
+        streamErrorMessage = "None of the Real-Debrid files would play (last: \(lastError)) Try another server."
+    }
+
     func rejectNativeStream(_ url: URL) {
         guard currentNativeVideoURL == url else { return }
         rejectedNativeStreamURLs.insert(url)
+        if activeServer?.isTorrentio == true {
+            playNextTorrentioSource(lastError: playerManager.error ?? "the file failed to play")
+            return
+        }
         // Provider servers: try the next untried source, then give up
         // (there's no web player behind a provider script).
         if currentStreamIsProvider {

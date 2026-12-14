@@ -17,9 +17,18 @@ struct StreamServer: Codable, Identifiable, Hashable {
         URL(string: base.trimmedTrailingSlash + "/tv/\(tmdbId)/\(season)/\(episode)")
     }
 
+    /// Torrentio plays Real-Debrid files (see `Torrentio`); it has no web
+    /// player to fall back to.
+    var isTorrentio: Bool {
+        URL(string: base)?.host?.lowercased() == "torrentio.strem.fun"
+    }
+
+    static let torrentio = StreamServer(name: "Torrentio", base: "https://torrentio.strem.fun")
+
     static let defaults: [StreamServer] = [
         StreamServer(name: "VixSrc", base: "https://vixsrc.to"),
         StreamServer(name: "VidSrc", base: "https://vidsrc.wiki/embed"),
+        torrentio,
     ]
 
     /// The list is just VixSrc and VidSrc: everything else is dropped;
