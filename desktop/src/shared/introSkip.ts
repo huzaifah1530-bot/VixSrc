@@ -39,8 +39,19 @@ export function validSegments(list: SkipSegment[], duration: number): SkipSegmen
   return out.sort((a, b) => a.start - b.start)
 }
 
-/** SkipDB returns one approved segment per type, in milliseconds. */
-export function skipDbSegments(body: unknown): SkipSegment[] {
+/** 25 fps PAL releases run 25 / 23.976 faster than the film cut. */
+const PAL_SPEEDUP = 25 / (24000 / 1001)
+
+/**
+ * SkipDB returns one approved segment per type, in milliseconds, for the
+ * cut it has. Given the playing video's `duration`, it classifies the match;
+ * `out-of-range` means a different cut (`offset_ms` = our length minus its).
+ * Then: a PAL speed-up (lengths differ by ~4%) is rescaled exactly; any other
+ * difference keeps intros/recaps where they are, moves outros/previews with
+ * the end, and turns automatic skipping off for them (button only), since
+ * where the extra time sits isn't known.
+ */
+export function skipDbSegments(body: unknown, duration = 0): SkipSegment[] {
   const root = body && typeof body === 'object' ? body as Record<string, unknown> : {}
   const segments = root.segments && typeof root.segments === 'object' ? root.segments as Record<string, unknown> : {}
   const out: SkipSegment[] = []
@@ -48,8 +59,20 @@ export function skipDbSegments(body: unknown): SkipSegment[] {
     const raw = segments[kind] && typeof segments[kind] === 'object' ? segments[kind] as Record<string, unknown> : null
     if (!raw) continue
     const start = raw.start_ms, end = raw.end_ms
-    if (finite(start) && finite(end) && end > start)
-      out.push({ kind, start: Math.max(0, start / 1000), end: end / 1000, source: 'skipdb' })
+    if (!(finite(start) && finite(end) && end > start)) continue
+    let s = start / 1000, e = end / 1000
+    let autoSkip: boolean | undefined
+    const offset = finite(raw.offset_ms) ? raw.offset_ms / 1000 : 0
+    if (raw.match === 'out-of-range' && duration > 0 && offset !== 0 && duration - offset > 0) {
+      const ratio = duration / (duration - offset)
+      if (Math.abs(ratio * PAL_SPEEDUP - 1) < 0.004 || Math.abs(ratio / PAL_SPEEDUP - 1) < 0.004) {
+        s *= ratio; e *= ratio
+      } else {
+        if (kind === 'outro' || kind === 'preview') { s += offset; e += offset }
+        autoSkip = false
+      }
+    }
+    out.push({ kind, start: Math.max(0, s), end: e, source: 'skipdb', ...(autoSkip === false ? { autoSkip } : {}) })
   }
   return out
 }

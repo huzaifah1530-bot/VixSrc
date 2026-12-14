@@ -92,7 +92,8 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
     if (!native || !episodeKey || !segments.length || !tracker.current) return
     // In a watch party only the host skips, through the room's seek.
     const allowed = auto && (!partyActive() || isHost)
-    const to = tracker.current.step(episodeKey, segments, time, allowed)
+    // Timings from a different cut of the episode only get the button.
+    const to = tracker.current.step(episodeKey, segments.filter(s => s.autoSkip !== false), time, allowed)
     if (to !== null) seekTo(to)
   }, [time, native, episodeKey, segments, auto, isHost, seekTo])
 

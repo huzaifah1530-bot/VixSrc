@@ -57,6 +57,8 @@ export interface SkipSegment {
   start: number
   end: number
   source: 'stream' | 'skipdb' | 'theintrodb' | 'aniskip' | 'custom'
+  /** false: offer the Skip button but never skip automatically (timing uncertain). */
+  autoSkip?: boolean
 }
 
 /** Intro times the user set for a whole show (overrides found ones). */

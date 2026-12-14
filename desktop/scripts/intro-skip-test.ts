@@ -82,6 +82,26 @@ async function main() {
     } }), 2600)
     assert.deepEqual(differentCut.map(s => s.kind), ['recap', 'intro'])
   })
+  await test('SkipDB out-of-range: PAL speed-up rescales, other cuts are button-only', () => {
+    // Reference cut 2900 s; a PAL release runs 2900 × 23.976/25 ≈ 2781 s.
+    const pal = 2900 * (24000 / 1001) / 25
+    const sped = skipDbSegments({ segments: {
+      intro: { start_ms: 315000, end_ms: 331000, match: 'out-of-range', offset_ms: (pal - 2900) * 1000 },
+      outro: { start_ms: 2850000, end_ms: 2901000, match: 'out-of-range', offset_ms: (pal - 2900) * 1000 }
+    } }, pal)
+    assert.ok(Math.abs(sped[0].start - 315 * pal / 2900) < 0.01)
+    assert.ok(Math.abs(sped[1].end - 2901 * pal / 2900) < 0.01)
+    assert.ok(sped.every(s => s.autoSkip === undefined))
+    // A cut 60 s longer for an unknown reason: intro stays, outro follows the end, no auto-skip.
+    const longer = skipDbSegments({ segments: {
+      intro: { start_ms: 315000, end_ms: 331000, match: 'out-of-range', offset_ms: 60000 },
+      outro: { start_ms: 2850000, end_ms: 2901000, match: 'out-of-range', offset_ms: 60000 }
+    } }, 2960)
+    assert.deepEqual(longer.map(s => [s.start, s.end, s.autoSkip]), [[315, 331, false], [2910, 2961, false]])
+    // Matching cuts are untouched.
+    const exact = skipDbSegments({ segments: { intro: { start_ms: 315000, end_ms: 331000, match: 'exact', offset_ms: 0 } } }, 2900)
+    assert.deepEqual(exact.map(s => [s.start, s.end, s.autoSkip]), [[315, 331, undefined]])
+  })
   await test('SkipDB wins per type while legacy and stream data fill gaps', () => {
     const primary: SkipSegment[] = [{ kind: 'recap', start: 0, end: 30, source: 'skipdb' }]
     const legacy: SkipSegment[] = [intro(35, 100)]
@@ -181,7 +201,9 @@ async function main() {
     const segments = await tvSkip('2288', '', 1, 2, 2600, 'Prison Break', '2005')
     assert.ok(segments.some(s => s.kind === 'recap' && s.source === 'skipdb'))
     assert.ok(segments.some(s => s.kind === 'intro' && s.source === 'skipdb'))
-    assert.ok(!segments.some(s => s.kind === 'outro' && s.source === 'skipdb'))
+    // SkipDB's cut is 2714 s; 2600 s is its PAL speed-up, so the outro is rescaled to end with the video.
+    const outro = segments.find(s => s.kind === 'outro' && s.source === 'skipdb')
+    assert.ok(outro && Math.abs(outro.end - 2600) < 1, JSON.stringify(segments))
   })
   await test('SkipDB: exact anime title and year resolve to covered IMDb series', async () => {
     const id = await skipDbAnimeId({ titles: ['Jujutsu Kaisen'], type: 'tv', aired: '2020-10-03', episodes: 24 })

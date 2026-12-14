@@ -55,7 +55,7 @@ export function skipDb(imdbId: string, season: number | null, episode: number | 
     const { status, body } = await getJsonStatus(`https://api.skipdb.tv/api/segments?${q}`)
     if (status === 404) return { value: [], ttl: MISS_TTL }
     if (status !== 200) return null
-    const segs = validSegments(skipDbSegments(body), duration)
+    const segs = validSegments(skipDbSegments(body, duration), duration)
     return { value: segs, ttl: segs.length ? HIT_TTL : MISS_TTL }
   }, [])
 }

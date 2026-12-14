@@ -57,13 +57,15 @@ async function appleStream(download: URL, key: string): Promise<string> {
   return transcode(id, key)
 }
 
+/**
+ * Real-Debrid's "original" HLS stream: the same video with the audio
+ * converted to AAC. It starts in a couple of seconds. (The other qualities,
+ * "high", "medium"…, re-encode the video and take a minute or more to start.)
+ */
 async function transcode(id: string, key: string): Promise<string> {
   if (!/^[A-Za-z0-9]+$/.test(id)) throw new Error('Invalid Real-Debrid download id.')
   const apple = (await rdJson<{ apple?: Record<string, string> }>(`streaming/transcode/${id}`, key)).apple ?? {}
-  // "full" is the original resolution; otherwise take the highest one.
-  const height = (k: string) => Number(k.replace(/\D/g, '')) || 0
-  const pick = apple.full ? 'full' : Object.keys(apple).sort((a, b) => height(b) - height(a))[0]
-  const url = pick ? apple[pick] : undefined
+  const url = apple.original
   if (!url || !url.startsWith('https://')) throw new Error('Real-Debrid can’t convert this file.')
   return url
 }
@@ -101,7 +103,7 @@ interface TorrentioStream { name?: string; title?: string; url?: string; behavio
  * Opaque source id → Torrentio /resolve/ URL, and whether the file can play
  * as-is (otherwise Real-Debrid's HLS conversion is used). Replaced on every lookup.
  */
-const links = new Map<string, { link: string; direct: boolean; format: ResolvedStream['format'] }>()
+const links = new Map<string, { link: string; direct: boolean; h264: boolean; format: ResolvedStream['format'] }>()
 let nextId = 0
 
 const GOOD_AUDIO = /\b(AAC|Opus|MP3|FLAC)\b/i
@@ -145,10 +147,14 @@ function describe(s: TorrentioStream, order: number) {
   const resRank = (/1080/.test(resolution) ? 0 : /720/.test(resolution) ? 1 : /4K|2160/i.test(resolution) ? 2 : /480/.test(resolution) ? 3 : 4) +
     (/HDR|DV/i.test(resolution) ? 0.5 : 0) // HDR looks washed out on most SDR screens
   return {
-    playable: !!s.url && !UNPLAYABLE.has(ext),
+    // Remuxes (untouched Blu-ray, 20–40 GB) carry TrueHD/DTS; Torrentio's
+    // `brremux` filter misses 1080p ones.
+    playable: !!s.url && !UNPLAYABLE.has(ext) && !/\bREMUX\b/i.test(text),
     ext,
     foreign,
     direct,
+    // Untagged releases are almost always H.264.
+    h264: codec === undefined || codec === 'H.264',
     label: [resolution || 'Unknown quality', source, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
     rank: [resRank, (direct ? 0 : 0.5) + (codec === 'HEVC' ? 0.25 : 0), order]
   }
@@ -185,7 +191,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
     .map(({ st, d }) => {
       const id = `torrentio:${++nextId}`
       const format: ResolvedStream['format'] = d.ext === 'mkv' ? 'mkv' : d.ext === 'webm' ? 'webm' : 'mp4'
-      links.set(id, { link: st.url!, direct: d.direct, format })
+      links.set(id, { link: st.url!, direct: d.direct, h264: d.h264, format })
       return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format } satisfies ResolvedStream
     })
 }
@@ -211,8 +217,8 @@ export async function torrentioResolve(id: unknown): Promise<{ url: string; form
   const target = new URL(location, entry.link)
   if (target.hostname.endsWith('strem.fun')) throw new Error(placeholderError(target.pathname))
   if (target.protocol !== 'https:') throw new Error('Real-Debrid returned an insecure link.')
-  if (!entry.direct) {
-    // Audio Chromium may not decode: play Real-Debrid's conversion, else the file itself.
+  if (!entry.direct && entry.h264) {
+    // Audio Chromium may not decode: play Real-Debrid's AAC version, else the file itself.
     const hls = await appleStream(target, key).catch(() => null)
     if (hls) return { url: hls, format: 'hls' }
   }
