@@ -79,6 +79,22 @@ export interface ResolvedStream {
   segments?: SkipSegment[]
   /** Container the URL serves, when known (Nuvio streams are probed). */
   format?: 'hls' | 'mp4' | 'mkv' | 'ts' | 'webm'
+  /**
+   * Torrentio + Real-Debrid file. Until `window.vela.torrentio.resolve(id)`
+   * returns its link, `url` equals `id` (a placeholder, not playable).
+   */
+  debrid?: boolean
+}
+
+/** Real-Debrid account linked on this PC. The token itself stays in main. */
+export interface DebridStatus {
+  connected: boolean
+  username?: string
+  premium?: boolean
+  /** ISO-8601 end of premium time. */
+  expiration?: string | null
+  /** Set when the saved token couldn't be checked or was rejected. */
+  error?: string
 }
 
 export interface AnimeShow {
@@ -149,6 +165,18 @@ export interface VelaApi {
   version: string
   tmdb(path: string, params: Record<string, string | number | undefined>, credential?: string): Promise<unknown>
   resolveStreams(pageUrl: string): Promise<ResolvedStream[]>
+  debrid: {
+    status(): Promise<DebridStatus>
+    /** Checks the token with Real-Debrid, then stores it encrypted. Throws if rejected. */
+    setToken(token: string): Promise<DebridStatus>
+    clear(): Promise<void>
+  }
+  torrentio: {
+    /** Real-Debrid-cached files for a movie, or an episode when season and episode are set. */
+    streams(imdbId: string, season?: number, episode?: number): Promise<ResolvedStream[]>
+    /** Playable link for a source returned by `streams`: the file, or Real-Debrid's HLS conversion. */
+    resolve(id: string): Promise<{ url: string; format: ResolvedStream['format'] }>
+  }
   anime: {
     list(base: string, path: string): Promise<AnimeShow[]>
     search(base: string, query: string): Promise<AnimeShow[]>

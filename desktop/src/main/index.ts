@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { MenuCommand } from '@shared/types'
 import { configureDefaultSession, configureEmbedSession, lockDownContents, setPlaybackHeaders } from './network'
 import { resolveStreams } from './resolvers/streams'
+import { clearDebridToken, debridStatus, setDebridToken, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
 import * as anime from './resolvers/animekai'
 import { applyUpdate, checkForUpdate } from './updater'
 import { getResponse, getText, DESKTOP_UA } from './http'
@@ -173,6 +174,11 @@ function registerIpc() {
     return json
   })
   ipcMain.handle('resolve-streams', (_e, url: string) => resolveStreams(url))
+  ipcMain.handle('debrid:status', () => debridStatus())
+  ipcMain.handle('debrid:set-token', (_e, token: unknown) => setDebridToken(token))
+  ipcMain.handle('debrid:clear', () => clearDebridToken())
+  ipcMain.handle('torrentio:streams', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioStreams(imdbId, season, episode))
+  ipcMain.handle('torrentio:resolve', (_e, id: unknown) => torrentioResolve(id))
   ipcMain.handle('anime:list', (_e, base: string, path: string) => anime.list(base, path))
   ipcMain.handle('anime:search', (_e, base: string, q: string) => anime.search(base, q))
   ipcMain.handle('anime:details', (_e, base: string, slug: string) => anime.details(base, slug))

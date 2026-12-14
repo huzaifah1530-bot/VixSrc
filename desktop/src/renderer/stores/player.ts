@@ -3,10 +3,14 @@
 // fallback and progress keys live here.
 import { create } from 'zustand'
 import type { AnimeDetails, AnimeEpisode, MediaItem, ResolvedStream } from '@shared/types'
-import { useSettings } from './settings'
+import { isTorrentio, useSettings } from './settings'
 import { useLibrary } from './library'
 import { toast } from './ui'
-import { animeSlug } from '@/lib/tmdb'
+import { animeSlug, tmdb } from '@/lib/tmdb'
+
+/** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
+export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
+const ipcMessage = (err: unknown) => (err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 export interface TvContext {
   seasons: { seasonNumber: number; episodeCount: number }[]
@@ -87,13 +91,55 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!src) return
     // Main injects these on every media/xhr request from the UI while playing.
     window.vela.setPlaybackHeaders(Object.keys(src.requestHeaders).length ? src.requestHeaders : null)
+    // Bumping loadToken also stops whatever was playing while the link is fetched.
     set(s => ({ sourceIndex: index, error: null, loadToken: s.loadToken + 1 }))
+    if (sourcePending(src)) prepareDebrid(index, src.id)
+  }
+
+  /** Asks Real-Debrid (through Torrentio, in main) for this file's link, then plays it. */
+  const prepareDebrid = async (index: number, id: string) => {
+    const gen = generation
+    const still = () => gen === generation && get().sourceIndex === index && get().sources[index]?.id === id
+    set({ resolving: true, status: 'Getting the file from Real-Debrid…' })
+    try {
+      const { url, format } = await window.vela.torrentio.resolve(id)
+      if (!still()) return
+      set(s => ({
+        resolving: false, status: null, loadToken: s.loadToken + 1,
+        sources: s.sources.map((x, i) => (i === index ? { ...x, url, format } : x))
+      }))
+    } catch (err) {
+      if (!still()) return
+      set({ resolving: false, status: null })
+      get().rejectCurrent(ipcMessage(err))
+    }
+  }
+
+  const resolveTorrentio = async (gen: number, item: MediaItem, tv: TvContext | null, name: string) => {
+    set({ resolving: true, status: 'Finding cached files on Real-Debrid…', embedUrl: null, sources: [] })
+    try {
+      if (item.type === 'tv' && !tv) throw new Error('Choose an episode first.')
+      const ids = await tmdb<{ imdb_id?: string | null }>(`/${item.type}/${item.tmdbId}/external_ids`)
+      if (gen !== generation) return
+      if (!ids?.imdb_id) throw new Error('TMDB has no IMDb id for this title, which Torrentio needs.')
+      const sources = item.type === 'tv' && tv
+        ? await window.vela.torrentio.streams(ids.imdb_id, tv.season, tv.episode)
+        : await window.vela.torrentio.streams(ids.imdb_id)
+      if (gen !== generation) return
+      if (!sources.length) throw new Error('Real-Debrid has no cached copy of this yet. Try another server.')
+      set({ resolving: false, status: null, sources })
+      loadSource(0)
+    } catch (err) {
+      if (gen === generation) set({ resolving: false, status: null, error: `${name}: ${ipcMessage(err)}` })
+    }
   }
 
   const resolveTmdb = async () => {
     const { item, tv, serverIndex } = get()
     if (!item) return
     const gen = ++generation
+    const server = useSettings.getState().servers[serverIndex]
+    if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, server.name); return }
     const url = embedFor(item, tv, serverIndex)
     if (!url) { set({ error: 'No servers configured. Add one in Settings.' }); return }
     set({ resolving: true, status: `Finding a stream on ${useSettings.getState().servers[serverIndex]?.name}…`, embedUrl: null, sources: [] })
@@ -202,12 +248,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const cur = sources[sourceIndex]
       if (!cur) return
       const nextRejected = [...rejected, cur.url]
-      set({ rejected: nextRejected })
+      // The next source carries on from where this one got to (the player
+      // saves progress before rejecting), not from where the title was opened.
+      set({ rejected: nextRejected, resumeAt: resumeFor(get().progressId) })
       const untried = sources.map((s, i) => ({ s, i })).filter(x => !nextRejected.includes(x.s.url))
       const next = untried.find(x => x.s.audio === cur.audio) ?? untried[0]
       if (next) { loadSource(next.i); return }
       window.vela.setPlaybackHeaders(null)
-      if (kind === 'tmdb' && item) {
+      if (kind === 'tmdb' && isTorrentio(useSettings.getState().servers[serverIndex])) {
+        // No web player to fall back to.
+        set({ sources: [], error: `None of the Real-Debrid files would play${reason ? ` (last: ${reason})` : ''}. Try another server.` })
+      } else if (kind === 'tmdb' && item) {
         const url = embedFor(item, tv, serverIndex)
         set({ sources: [], embedUrl: url, error: url ? null : reason ?? 'Stream failed to play' })
       } else {

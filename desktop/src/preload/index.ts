@@ -11,6 +11,15 @@ const api: VelaApi & { account: AccountApi } = {
   version: process.argv.find(a => a.startsWith('--vela-version='))?.split('=')[1] ?? '',
   tmdb: (path, params, credential) => ipcRenderer.invoke('tmdb', path, params, credential),
   resolveStreams: url => ipcRenderer.invoke('resolve-streams', url),
+  debrid: {
+    status: () => ipcRenderer.invoke('debrid:status'),
+    setToken: token => ipcRenderer.invoke('debrid:set-token', token),
+    clear: () => ipcRenderer.invoke('debrid:clear')
+  },
+  torrentio: {
+    streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
+    resolve: id => ipcRenderer.invoke('torrentio:resolve', id)
+  },
   anime: {
     list: (base, path) => ipcRenderer.invoke('anime:list', base, path),
     search: (base, q) => ipcRenderer.invoke('anime:search', base, q),

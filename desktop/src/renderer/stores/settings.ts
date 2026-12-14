@@ -4,17 +4,23 @@ import type { AnimeServer, IntroOverride, StreamServer } from '@shared/types'
 import { legacySettings } from '@/lib/legacy'
 import { uuid } from '@/lib/format'
 
+export const TORRENTIO_BASE = 'https://torrentio.strem.fun'
+
 export const DEFAULT_SERVERS: StreamServer[] = [
   { id: uuid(), name: 'VixSrc', base: 'https://vixsrc.to' },
-  { id: uuid(), name: 'VidSrc', base: 'https://vidsrc.wiki/embed' }
+  { id: uuid(), name: 'VidSrc', base: 'https://vidsrc.wiki/embed' },
+  { id: uuid(), name: 'Torrentio', base: TORRENTIO_BASE }
 ]
 
 const host = (base: string) => { try { return new URL(base).hostname.toLowerCase() } catch { return '' } }
 
+/** Torrentio plays through Real-Debrid in main, not through /movie/<id> pages. */
+export const isTorrentio = (server?: StreamServer | null) => !!server && host(server.base) === host(TORRENTIO_BASE)
+
 /**
- * → v5: the server list is just VixSrc and VidSrc. Everything else (Nuvio
+ * → v5: the server list is just the defaults. Everything else (Nuvio
  * providers, NebulaStreams, ApiPlayer, Cinezo, Vidlink, user-added) is
- * dropped; VixSrc / VidSrc entries the user already had are kept.
+ * dropped; default entries the user already had are kept.
  */
 export function migrateServers(servers: StreamServer[]): StreamServer[] {
   const kept = DEFAULT_SERVERS.map(d => servers.find(s => host(s.base) === host(d.base)) ?? { ...d, id: uuid() })
@@ -80,10 +86,14 @@ export const useSettings = create<SettingsState>()(
     }),
     {
       name: KEY,
-      version: 5,
+      version: 6,
       migrate: (persisted, version) => {
         const s = (persisted ?? {}) as Partial<SettingsState>
         if (version < 5 && Array.isArray(s.servers)) s.servers = migrateServers(s.servers)
+        // → v6: add Torrentio at the end, keeping the user's own list and order.
+        else if (version < 6 && Array.isArray(s.servers) && !s.servers.some(isTorrentio)) {
+          s.servers = [...s.servers, { id: uuid(), name: 'Torrentio', base: TORRENTIO_BASE }]
+        }
         return s as SettingsState
       }
     }

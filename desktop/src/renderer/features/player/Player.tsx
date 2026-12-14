@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
-import { recordProgress, usePlayer } from '@/stores/player'
+import { recordProgress, sourcePending, usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { captionAt, parseVtt, type Cue } from '@/lib/vtt'
 import { cx, formatTime } from '@/lib/format'
@@ -149,12 +149,14 @@ export function Player() {
   // ── Load source ─────────────────────────────────────────────────────
   useEffect(() => {
     const v = video.current
-    if (!v || !source) return
+    // A Real-Debrid link is still being fetched; the store reloads once it's in.
+    if (!v || !source || sourcePending(source)) return
     started.current = false
     setTime(0); setDuration(0); setBuffered(0); setWaiting(true); setHlsTracks([])
     hls.current?.destroy(); hls.current = null
 
-    const fail = (why: string) => usePlayer.getState().rejectCurrent(why)
+    // Save the position first so the next source resumes from here.
+    const fail = (why: string) => { save(); usePlayer.getState().rejectCurrent(why) }
     // Probed streams say what they are; others are guessed from the URL.
     const isHls = sourceIsHls(source)
     if (isHls && Hls.isSupported()) {
@@ -184,6 +186,23 @@ export function Player() {
     v.onerror = () => { if (!hls.current) fail('Video failed to load') }
     v.play().catch(() => {})
 
+    // Torrent releases often carry AC3 / E-AC3 / DTS audio, which Chromium
+    // can't decode: the picture plays with no sound and no error. After ~6 s
+    // of playback with no audio decoded, move on to the next file.
+    let audioCheck: number | undefined
+    if (source.debrid) {
+      let playingTicks = 0
+      audioCheck = window.setInterval(() => {
+        const decoded = (v as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount
+        if (typeof decoded !== 'number' || decoded > 0) { window.clearInterval(audioCheck); return }
+        // Only judge while audible: Chromium may skip decoding muted audio.
+        if (!v.paused && !v.muted && v.volume > 0 && v.readyState >= 3 && ++playingTicks >= 3) {
+          window.clearInterval(audioCheck)
+          fail('This file’s audio format can’t play in Vela')
+        }
+      }, 2000)
+    }
+
     // Soft subs switch on automatically for the subtitled track only.
     const english = source.subtitles.findIndex(t => /english/i.test(t.label))
     if (captionPreference?.kind === 'external') {
@@ -206,7 +225,7 @@ export function Player() {
       setCaption(source.audio === 'Sub' && source.subtitles.length ? { kind: 'external', index: Math.max(0, english) } : { kind: 'off' })
     }
 
-    return () => { h_destroy() }
+    return () => { window.clearInterval(audioCheck); h_destroy() }
     function h_destroy() { hls.current?.destroy(); hls.current = null; v!.removeAttribute('src'); v!.load() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.loadToken])
@@ -239,7 +258,7 @@ export function Player() {
     }
     const element = video.current
     if (!element) return
-    if (!source) return
+    if (!source || sourcePending(source)) return
     const session = new AutoCaptionSession(
       element,
       { url: source.url, hls: sourceIsHls(source) },

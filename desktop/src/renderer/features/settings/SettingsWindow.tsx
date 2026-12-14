@@ -7,14 +7,14 @@ import { describeSync, onSyncStatus, readSyncStatus, requestSync, type SyncStatu
 import { Icon, type IconName } from '@/components/Icon'
 import { Toast } from '@/components/Media'
 import { TrafficLights, useWindowFocusClass } from '@/components/Chrome'
-import { CAPTION_SIZES, DEFAULT_ANIME_SERVERS, DEFAULT_SERVERS, SEEK_OPTIONS, useSettings } from '@/stores/settings'
+import { CAPTION_SIZES, DEFAULT_ANIME_SERVERS, DEFAULT_SERVERS, SEEK_OPTIONS, isTorrentio, useSettings } from '@/stores/settings'
 import { useLibrary } from '@/stores/library'
 import { applyBackup, buildBackup, exportBackup, importBackup } from '@/lib/backup'
 import type { AccountApi } from '@shared/account'
 import { backupHash, hashKey, revisionKey } from '@/lib/accountBackup'
 import { toast } from '@/stores/ui'
 import { cx, formatTime, uuid } from '@/lib/format'
-import type { UpdateCheckResult } from '@shared/types'
+import type { DebridStatus, UpdateCheckResult } from '@shared/types'
 import { startLinkStatus, useLink } from '@/stores/link'
 
 type Pane = 'account' | 'general' | 'playback' | 'appearance' | 'servers' | 'anime' | 'devices' | 'data'
@@ -77,7 +77,7 @@ export function SettingsWindow() {
             {pane === 'general' && <General />}
             {pane === 'playback' && <Playback />}
             {pane === 'appearance' && <Appearance />}
-            {pane === 'servers' && <Servers kind="regular" />}
+            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid /></>}
             {pane === 'anime' && <AnimePane />}
             {pane === 'devices' && <DevicesPane />}
             {pane === 'data' && <DataPane />}
@@ -371,7 +371,8 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
 
   const test = async (s: StreamServer) => {
     setStatus(x => ({ ...x, [s.id]: 'testing' }))
-    const ok = await window.vela.checkServer(kind === 'anime' ? s.base : s.base.replace(/\/+$/, '') + '/movie/550')
+    const base = s.base.replace(/\/+$/, '')
+    const ok = await window.vela.checkServer(kind === 'anime' ? s.base : isTorrentio(s) ? base + '/manifest.json' : base + '/movie/550')
     setStatus(x => ({ ...x, [s.id]: ok }))
   }
   const move = (i: number, d: number) => { const n = [...list]; const [x] = n.splice(i, 1); n.splice(i + d, 0, x); save(n) }
@@ -389,7 +390,7 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
       title={kind === 'anime' ? 'Anime servers' : 'Stream servers'}
       footer={kind === 'anime'
         ? 'Sites that use the AnimeKai layout. The first server feeds the Anime catalogue.'
-        : 'Each server is tried as <address>/movie/<id> or /tv/<id>/<season>/<episode>. VixSrc plays in the native player; others open their own web player.'}
+        : 'Each server is tried as <address>/movie/<id> or /tv/<id>/<season>/<episode>. VixSrc plays in the native player; others open their own web player. Torrentio plays files cached on Real-Debrid and needs the account below.'}
     >
       <div className={cx('server-list', disabled && 'is-disabled')}>
         {list.map((s, i) => (
@@ -416,6 +417,48 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
           <button className="btn small" onClick={() => { save(kind === 'anime' ? DEFAULT_ANIME_SERVERS : DEFAULT_SERVERS); toast('Restored defaults') }}>Restore defaults</button>
         </div>
       </div>
+    </Group>
+  )
+}
+
+/** Real-Debrid account for the Torrentio server. The token is stored encrypted by main. */
+function RealDebrid() {
+  const [status, setStatus] = useState<DebridStatus | null>(null)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { window.vela.debrid.status().then(setStatus).catch(() => setStatus({ connected: false })) }, [])
+
+  const connect = async () => {
+    setBusy(true)
+    try {
+      setStatus(await window.vela.debrid.setToken(token))
+      setToken('')
+      toast('Real-Debrid connected')
+    } catch (err) {
+      toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    } finally { setBusy(false) }
+  }
+  const disconnect = async () => { await window.vela.debrid.clear(); setStatus({ connected: false }); toast('Real-Debrid disconnected') }
+
+  const hint = !status?.connected ? undefined
+    : status.error ?? (status.premium === false ? 'This account has no premium time, so Torrentio won’t find files.'
+      : status.expiration ? `Premium until ${new Date(status.expiration).toLocaleDateString()}` : undefined)
+  return (
+    <Group title="Real-Debrid" footer="Used by the Torrentio server. Your token is stored encrypted on this PC. It isn’t synced or included in backups.">
+      {status === null ? (
+        <div className="form-row"><span className="muted">Checking…</span></div>
+      ) : status.connected ? (
+        <Field label={status.username ? `Connected as ${status.username}` : 'Connected'} hint={hint}>
+          <button className="btn small" onClick={disconnect}>Disconnect</button>
+        </Field>
+      ) : (
+        <Field label="API token" hint="Copy it from real-debrid.com/apitoken">
+          <input className="text-input" type="password" value={token} placeholder="Paste token" spellCheck={false} autoComplete="off"
+            onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connect()} />
+          <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
+          <button className="btn btn-primary small" disabled={busy || !token.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
+        </Field>
+      )}
     </Group>
   )
 }
