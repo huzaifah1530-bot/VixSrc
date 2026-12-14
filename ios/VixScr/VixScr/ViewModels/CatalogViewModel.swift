@@ -932,6 +932,10 @@ final class CatalogViewModel {
 
     // MARK: - Torrentio (Real-Debrid)
 
+    /// The listed Torrentio files, by their /resolve/ link (holds whether
+    /// Real-Debrid can stream the video without re-encoding).
+    @ObservationIgnored private var torrentioSources: [URL: Torrentio.Source] = [:]
+
     /// Lists the Real-Debrid-cached files for the current movie / episode.
     /// Each file's playable link is only fetched when it's played.
     private func resolveTorrentio() {
@@ -969,6 +973,7 @@ final class CatalogViewModel {
                 guard !found.isEmpty else {
                     throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
                 }
+                self.torrentioSources = Dictionary(found.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
                 self.nativeSources = found.map {
                     StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
                 }
@@ -986,7 +991,8 @@ final class CatalogViewModel {
     /// Playback resumes from the saved position, which `cleanup()` flushes
     /// first, so moving to another file carries on where the last one was.
     private func prepareTorrentioSource(at index: Int) {
-        let pending = Torrentio.Source(name: nativeSources[index].name, url: nativeSources[index].url)
+        let pending = torrentioSources[nativeSources[index].url]
+            ?? Torrentio.Source(name: nativeSources[index].name, url: nativeSources[index].url)
         let pendingID = nativeSources[index].id
         playerManager.cleanup()
         currentNativeVideoURL = nil
@@ -999,6 +1005,9 @@ final class CatalogViewModel {
         }
         let key = currentProgressID
         isResolvingStream = true
+        if pending.needsReencode {
+            showToast("Real-Debrid is converting this file for iPhone. It can take a minute or two to start.")
+        }
         streamResolutionTask?.cancel()
         streamResolutionTask = Task { @MainActor [weak self] in
             do {

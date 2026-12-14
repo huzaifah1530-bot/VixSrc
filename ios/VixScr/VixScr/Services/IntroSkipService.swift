@@ -59,7 +59,7 @@ actor IntroSkipService {
         components.queryItems = query
         guard let url = components.url, let response = await getJSON(url), response.0 == 200 else { return [] }
         let json = response.1
-        let segments = SkipSegments.valid(SkipSegments.fromSkipDB(json), duration: duration)
+        let segments = SkipSegments.valid(SkipSegments.fromSkipDB(json, duration: duration), duration: duration)
         segmentCache[key] = Entry(at: Date(), ttl: segments.isEmpty ? Self.missTTL : Self.hitTTL, value: segments)
         return segments
     }

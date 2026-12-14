@@ -102,37 +102,70 @@ enum RealDebrid {
         return formatter.date(from: text)
     }
 
-    /// Real-Debrid's own HLS conversion of a download, which AVPlayer can
-    /// play whatever the file's container and codecs (MKV, HEVC, AC3, DTS…).
-    static func appleStream(downloadURL: URL, token: String) async throws -> URL {
+    /// Real-Debrid's HLS version of a download, which AVPlayer can play
+    /// whatever the file's container (MKV) or audio (AC3, DTS…).
+    ///
+    /// `passthrough`: the video is H.264, so use Real-Debrid's "original"
+    /// stream (same video, English audio converted to AAC), which starts in
+    /// a couple of seconds. Otherwise the video has to be re-encoded
+    /// ("high", 1080p H.264); Real-Debrid starts that on the first request,
+    /// which can take a minute, so wait for it before AVPlayer gives up.
+    static func appleStream(downloadURL: URL, token: String, passthrough: Bool) async throws -> URL {
         // Download links look like https://…download.real-debrid.com/d/<id>/<file>.
         let parts = downloadURL.pathComponents
-        if let i = parts.firstIndex(of: "d"), parts.indices.contains(i + 1),
-           let url = try? await transcode(id: parts[i + 1], token: token) {
+        var streams: [String: URL]?
+        if let i = parts.firstIndex(of: "d"), parts.indices.contains(i + 1) {
+            streams = try? await transcode(id: parts[i + 1], token: token)
+        }
+        if streams == nil {
+            // Otherwise find the id in the account's recent downloads.
+            let data = try await get("downloads?limit=50", token: token)
+            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
+            guard let found = list.first(where: { ($0["download"] as? String) == downloadURL.absoluteString })?["id"] as? String else {
+                throw UserFacingError("Real-Debrid couldn’t find this download.")
+            }
+            streams = try await transcode(id: found, token: token)
+        }
+        let apple = streams ?? [:]
+        if passthrough, let url = apple["original"] { return url }
+        for key in ["high", "high_low", "medium", "original"] {
+            guard let url = apple[key] else { continue }
+            if key != "original" { try await waitForConversion(of: url) }
             return url
         }
-        // Otherwise find the id in the account's recent downloads.
-        let data = try await get("downloads?limit=50", token: token)
-        let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []
-        guard let id = list.first(where: { ($0["download"] as? String) == downloadURL.absoluteString })?["id"] as? String else {
-            throw UserFacingError("Real-Debrid couldn’t find this download.")
-        }
-        return try await transcode(id: id, token: token)
+        throw UserFacingError("Real-Debrid can’t convert this file for iPhone.")
     }
 
-    private static func transcode(id: String, token: String) async throws -> URL {
+    /// The "apple" streams: "original", "high", "high_low", "medium", … → playlist URL.
+    private static func transcode(id: String, token: String) async throws -> [String: URL] {
         guard id.range(of: "^[A-Za-z0-9]+$", options: .regularExpression) != nil else {
             throw UserFacingError("Invalid Real-Debrid download id.")
         }
         let data = try await get("streaming/transcode/\(id)", token: token)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let apple = json["apple"] as? [String: String] ?? [:]
-        // "full" is the original resolution; otherwise take the highest one.
-        let height = { (key: String) in Int(key.filter(\.isNumber)) ?? 0 }
-        let key: String? = apple["full"] != nil ? "full" : apple.keys.max { height($0) < height($1) }
-        guard let key, let raw = apple[key], let url = URL(string: raw), url.scheme == "https" else {
-            throw UserFacingError("Real-Debrid can’t convert this file for iPhone.")
+        let urls = apple.compactMapValues { raw -> URL? in
+            guard let url = URL(string: raw), url.scheme == "https" else { return nil }
+            return url
         }
-        return url
+        guard !urls.isEmpty else { throw UserFacingError("Real-Debrid can’t convert this file for iPhone.") }
+        return urls
+    }
+
+    /// Asks for the first segment until Real-Debrid sends real video (an
+    /// empty reply means the conversion is still starting).
+    private static func waitForConversion(of playlist: URL) async throws {
+        let (data, _) = try await URLSession.shared.data(for: URLRequest(url: playlist, timeoutInterval: 30))
+        let text = String(decoding: data, as: UTF8.self)
+        guard let line = text.split(whereSeparator: \.isNewline).first(where: { !$0.hasPrefix("#") && !$0.isEmpty }),
+              let segment = URL(string: String(line), relativeTo: playlist)?.absoluteURL else {
+            throw UserFacingError("Real-Debrid sent an empty playlist.")
+        }
+        for attempt in 0..<4 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: 3_000_000_000) }
+            guard let (bytes, response) = try? await URLSession.shared.data(for: URLRequest(url: segment, timeoutInterval: 90)) else { continue }
+            if (response as? HTTPURLResponse)?.statusCode == 200, bytes.count > 1024 { return }
+        }
+        throw UserFacingError("Real-Debrid is still converting this file. Try again in a minute.")
     }
 }

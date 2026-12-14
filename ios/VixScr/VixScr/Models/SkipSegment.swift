@@ -122,15 +122,40 @@ enum SkipSegments {
         return result.sorted { $0.start < $1.start }
     }
 
-    static func fromSkipDB(_ json: [String: Any]) -> [SkipSegment] {
+    /// 25 fps PAL releases run 25 / 23.976 faster than the film cut.
+    private static let palSpeedup = 25 / (24000.0 / 1001)
+
+    /// SkipDB returns one segment per type for the cut it has. Given the
+    /// playing video's `duration`, `out-of-range` means a different cut
+    /// (`offset_ms` = our length minus its). A PAL speed-up (~4%) is
+    /// rescaled exactly; any other difference keeps intros/recaps in place,
+    /// moves outros/previews with the end, and is button-only (no automatic
+    /// skip), since where the extra time sits isn't known. Same as desktop.
+    static func fromSkipDB(_ json: [String: Any], duration: Double = 0) -> [SkipSegment] {
         guard let segments = json["segments"] as? [String: Any] else { return [] }
         return [SkipSegment.Kind.intro, .recap, .outro, .preview].compactMap { kind in
             guard let raw = segments[kind.rawValue] as? [String: Any],
-                  let start = number(raw["start_ms"]), let end = number(raw["end_ms"]), end > start else { return nil }
+                  let startMs = number(raw["start_ms"]), let endMs = number(raw["end_ms"]), endMs > startMs else { return nil }
+            var start = startMs / 1000, end = endMs / 1000
+            var autoSkip: Bool?
+            let offset = (number(raw["offset_ms"]) ?? 0) / 1000
+            if raw["match"] as? String == "out-of-range", duration > 0, offset != 0, duration - offset > 0 {
+                let ratio = duration / (duration - offset)
+                if abs(ratio * palSpeedup - 1) < 0.004 || abs(ratio / palSpeedup - 1) < 0.004 {
+                    start *= ratio
+                    end *= ratio
+                } else {
+                    if kind == .outro || kind == .preview {
+                        start += offset
+                        end += offset
+                    }
+                    autoSkip = false
+                }
+            }
             // A conservative duration shift can put a recap that starts at
             // zero slightly before the stream. The visible portion remains
             // skippable (Prison Break S1E2 at a 2700-second stream length).
-            return SkipSegment(kind: kind, start: max(0, start / 1000), end: end / 1000, source: .skipdb)
+            return SkipSegment(kind: kind, start: max(0, start), end: end, source: .skipdb, autoSkip: autoSkip)
         }
     }
 

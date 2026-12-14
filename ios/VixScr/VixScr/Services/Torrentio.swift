@@ -10,7 +10,19 @@ enum Torrentio {
         let name: String
         /// Torrentio /resolve/ link. It contains the token: keep it in memory only.
         let url: URL
+        /// H.264 (or untagged, usually H.264) video: Real-Debrid can stream
+        /// it without re-encoding, so it starts quickly.
+        var passthrough = true
+        /// File extension of the release ("mkv", "mp4"…).
+        var fileExtension = ""
+
+        /// HEVC / AV1 MKV: Real-Debrid has to re-encode it for iPhone, which
+        /// takes a minute or two to start.
+        var needsReencode: Bool { !passthrough && !Torrentio.playsAsFile.contains(fileExtension) }
     }
+
+    /// Containers AVPlayer opens directly (H.264 or HEVC video, AAC or Dolby audio).
+    static let playsAsFile: Set<String> = ["mp4", "m4v", "mov"]
 
     static let base = "https://torrentio.strem.fun"
     // Remuxes are huge, Dolby Vision-only and 3D don't play properly, cam
@@ -53,6 +65,7 @@ enum Torrentio {
         let path: String
         if let season, let episode { path = "series/\(imdbId):\(season):\(episode)" } else { path = "movie/\(imdbId)" }
         let config = (options + "|realdebrid=" + token).replacingOccurrences(of: "|", with: "%7C")
+        // (Torrentio keeps 1080p remuxes despite `brremux`; `describe` drops them.)
         guard let url = URL(string: "\(base)/\(config)/stream/\(path).json") else {
             throw UserFacingError("Invalid Torrentio request.")
         }
@@ -101,13 +114,20 @@ enum Torrentio {
         let size = capture("💾\\s*([\\d.]+\\s*[KMGT]B)", in: info)
         let foreign = isForeign(text: text, languages: languages)
 
+        // Remuxes (untouched Blu-ray, 20–40 GB per film) stall on mobile data.
+        if matches("\\bREMUX\\b", text) { return nil }
         var rank: Double = matches("1080", resolution) ? 0 : matches("720", resolution) ? 1
             : matches("4K|2160", resolution) ? 2 : matches("480", resolution) ? 3 : 4
         if matches("HDR|DV", resolution) { rank += 0.5 } // washed out on SDR screens
+        // H.264 starts at once through Real-Debrid; HEVC MP4 plays as a file;
+        // HEVC / AV1 MKV has to be re-encoded, which is slow to start.
+        let passthrough = codec == nil || codec == "H.264"
+        if !passthrough { rank += playsAsFile.contains(ext) ? 2 : 5 }
         let parts: [String?] = [resolution.isEmpty ? "Unknown quality" : resolution, sourceTag, codec, audio, size,
                                 foreign ? "Multi-language" : nil]
         let label = parts.compactMap { $0 }.joined(separator: " · ")
-        return Candidate(source: Source(name: label, url: url), foreign: foreign, rank: rank, order: order)
+        return Candidate(source: Source(name: label, url: url, passthrough: passthrough, fileExtension: ext),
+                         foreign: foreign, rank: rank, order: order)
     }
 
     static func isForeign(text: String, languages: String) -> Bool {
@@ -121,14 +141,18 @@ enum Torrentio {
 
     // MARK: Playback
 
-    /// Turns a source into something AVPlayer can play: Real-Debrid's HLS
-    /// conversion, or the file itself when it's already an MP4.
+    /// Turns a source into something AVPlayer can play:
+    /// - H.264: Real-Debrid's "original" HLS (same video, AAC audio), fast;
+    /// - HEVC / AV1 in MP4: the file itself;
+    /// - HEVC / AV1 in MKV: Real-Debrid's re-encoded HLS (slow to start).
     static func playableURL(for source: Source, token: String) async throws -> URL {
         let download = try await redirectTarget(of: source.url)
+        let isFile = playsAsFile.contains(download.pathExtension.lowercased())
+        if !source.passthrough, isFile { return download }
         do {
-            return try await RealDebrid.appleStream(downloadURL: download, token: token)
+            return try await RealDebrid.appleStream(downloadURL: download, token: token, passthrough: source.passthrough)
         } catch {
-            if ["mp4", "m4v", "mov"].contains(download.pathExtension.lowercased()) { return download }
+            if isFile { return download }
             throw error
         }
     }
