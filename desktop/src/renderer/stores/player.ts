@@ -186,9 +186,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const progressId = item.type === 'movie' || !tv ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${tv.season}:${tv.episode}`
       const subtitle = tv ? `S${tv.season} · E${tv.episode}${tv.episodeTitle ? ' — ' + tv.episodeTitle : ''}` : item.year || null
       useLibrary.getState().addRecent(item, tv?.season, tv?.episode, tv?.episodeTitle)
+      // Another episode of the same show keeps its server; a new title starts
+      // on the first server in Settings (the user's order).
+      const sameTitle = get().kind === 'tmdb' && get().item?.tmdbId === item.tmdbId && get().item?.type === item.type
       set({
         ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
-        serverIndex: serverIndex ?? (get().kind === 'tmdb' ? get().serverIndex : 0),
+        serverIndex: serverIndex ?? (sameTitle ? get().serverIndex : 0),
         progressId, resumeAt: resumeFor(progressId)
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })

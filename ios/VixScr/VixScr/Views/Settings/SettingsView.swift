@@ -585,7 +585,7 @@ struct SettingsView: View {
 
     private var serverManagementSection: some View {
         Section {
-            ForEach(Array(store.servers.enumerated()), id: \.offset) { index, server in
+            ForEach(Array(store.servers.enumerated()), id: \.element.id) { index, server in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.subheadline.weight(.semibold))
                     Text(server.base).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -606,6 +606,13 @@ struct SettingsView: View {
                     }
                     .tint(.blue)
                 }
+            }
+            // Touch and hold a server, then drag it. New titles start on the top one.
+            .onMove { from, to in
+                // A server being edited keeps its edit after moving.
+                let editingID = editingIndex.flatMap { store.servers.indices.contains($0) ? store.servers[$0].id : nil }
+                store.servers.move(fromOffsets: from, toOffset: to)
+                editingIndex = editingID.flatMap { id in store.servers.firstIndex { $0.id == id } }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -637,9 +644,16 @@ struct SettingsView: View {
             }
             .padding(.top, 4)
         } header: {
-            Text("Streaming Servers")
+            HStack {
+                Text("Streaming Servers")
+                Spacer()
+                // Shows drag handles; touch-and-hold dragging works without it too.
+                EditButton()
+                    .font(.footnote.weight(.semibold))
+                    .textCase(nil)
+            }
         } footer: {
-            Text("Add, edit or remove streaming API backends. Each is tested with movie ID 157336 before saving.")
+            Text("New titles start on the top server. Tap Edit (or touch and hold a server) to drag it into a new order. Swipe left to edit or remove one. Each is tested with movie ID 157336 before saving.")
         }
     }
 
