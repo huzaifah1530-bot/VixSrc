@@ -33,6 +33,9 @@ struct SettingsView: View {
     @State private var debridAccount: RealDebrid.Account?
     @State private var debridError: String?
     @State private var debridBusy = false
+    @State private var subdlKeyText = ""
+    @State private var subdlConnected = SubDL.key() != nil
+    @State private var subdlBusy = false
 
     /// Top level is a short list of categories, like the Settings app; each
     /// pushes a Form built from the section properties below. The pages are
@@ -171,6 +174,7 @@ struct SettingsView: View {
         Form {
             serverManagementSection
             realDebridSection
+            subdlSection
         }
         .navigationTitle("Servers")
         .navigationBarTitleDisplayMode(.inline)
@@ -316,7 +320,7 @@ struct SettingsView: View {
         } header: {
             Text("Real-Debrid")
         } footer: {
-            Text("Used by the Torrentio server. Real-Debrid converts each file so iPhone can play it. Your token stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+            Text("Used by the Torrentio server, which plays Real-Debrid’s files directly. Your token stays in this iPhone’s Keychain; it isn’t synced or backed up.")
         }
         .task(id: debridConnected) {
             guard debridConnected, let token = RealDebrid.token() else { return }
@@ -326,6 +330,58 @@ struct SettingsView: View {
             } catch {
                 debridError = error.localizedDescription
             }
+        }
+    }
+
+    // MARK: SubDL (Torrentio subtitles)
+
+    private var subdlSection: some View {
+        Section {
+            if subdlConnected {
+                LabeledContent("SubDL", value: "Connected")
+                Button("Disconnect", role: .destructive) {
+                    SubDL.clearKey()
+                    subdlConnected = false
+                    showToast("SubDL disconnected")
+                }
+            } else {
+                SecureField("SubDL API key", text: $subdlKeyText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(subdlBusy ? "Checking…" : "Connect") {
+                    Task { await connectSubDL() }
+                }
+                .disabled(subdlBusy || subdlKeyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let panel = URL(string: "https://subdl.com/panel") {
+                    Link("Get a Free Key", destination: panel)
+                }
+            }
+        } header: {
+            Text("SubDL Subtitles")
+        } footer: {
+            Text("Adds subtitles from SubDL to Torrentio files, next to the file’s own tracks and OpenSubtitles. The free key allows 2,000 lookups a day. It stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+        }
+    }
+
+    private func connectSubDL() async {
+        let key = subdlKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard SubDL.looksLikeKey(key) else {
+            showToast("That doesn’t look like a SubDL API key")
+            return
+        }
+        subdlBusy = true
+        defer { subdlBusy = false }
+        do {
+            try await SubDL.check(key: key)
+            guard SubDL.saveKey(key) else {
+                showToast("Couldn’t save the key")
+                return
+            }
+            subdlKeyText = ""
+            subdlConnected = true
+            showToast("SubDL connected")
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 

@@ -13,9 +13,14 @@ packages:
     exactVersion: 0.18.4
   # libmpv + FFmpeg (LGPL build) for Torrentio files AVPlayer can't open:
   # MKV with Dolby / DTS audio. See Services/MPV.
+  # Nuvio's fork of MPVKit (same LGPL product): upstream's iOS video output
+  # only reads the surface size when a video starts, so going fullscreen
+  # drew the picture in a quarter of the screen. The fork resizes whenever
+  # the surface changes, and carries Nuvio's iOS audio / VideoToolbox fixes.
   MPVKit:
-    url: https://github.com/mpvkit/MPVKit
-    exactVersion: 1.1.1
+    url: https://github.com/NuvioMedia/MPVKit
+    # Tag 0.41.0-n8.1.2-nuvio.6 (mpv 0.41, FFmpeg 8.1.2).
+    revision: 635f0d7096c4c35993bbcb0a0aaa3050e61fb54b
 
 settings:
   base:

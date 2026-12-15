@@ -206,6 +206,27 @@ enum Torrentio {
             }
     }
 
+    /// Up to six SubDL subtitles, the best match for `release` first. Listed
+    /// before OpenSubtitles (better coverage of new releases).
+    static func subdlSubtitles(_ list: [SubDL.Candidate], for release: String) -> [ExternalSubtitle] {
+        let mine = words(release)
+        let myGroup = group(release.split(separator: " ").last.map(String.init) ?? release)
+        let scored = list.enumerated().map { index, candidate -> (candidate: SubDL.Candidate, index: Int, score: Int, same: Bool) in
+            let score = words(candidate.releases.joined(separator: " ")).intersection(mine).count
+            let same = myGroup != nil && candidate.releases.contains { group($0) == myGroup || $0.lowercased() == myGroup }
+            return (candidate, index, score + (same ? 10 : 0), same)
+        }
+        return scored
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .prefix(6)
+            .enumerated()
+            .compactMap { position, item in
+                guard let url = SubDL.url(for: item.candidate) else { return nil }
+                let label = "English · SubDL \(position + 1)\(item.same ? " (this release)" : "")\(item.candidate.hearingImpaired ? " · SDH" : "")"
+                return ExternalSubtitle(label: label, url: url, referer: "")
+            }
+    }
+
     private static func words(_ text: String) -> Set<String> {
         let stop: Set<String> = ["the", "and", "mkv", "mp4", "srt", "zip"]
         return Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 && !stop.contains($0) })

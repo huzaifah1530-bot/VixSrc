@@ -974,6 +974,8 @@ final class CatalogViewModel {
     @ObservationIgnored private var torrentioSources: [URL: Torrentio.Source] = [:]
     /// OpenSubtitles' English subtitles for the current movie / episode.
     @ObservationIgnored private var torrentioSubtitles: [Torrentio.OpenSubtitle] = []
+    /// SubDL's English subtitles for it, when a SubDL key is set.
+    @ObservationIgnored private var torrentioSubDL: [SubDL.Candidate] = []
 
     /// Lists the Real-Debrid-cached files for the current movie / episode.
     /// Each file's playable link is only fetched when it's played.
@@ -1008,13 +1010,16 @@ final class CatalogViewModel {
                     throw UserFacingError("TMDB has no IMDb id for this title, which Torrentio needs.")
                 }
                 async let subtitles = Torrentio.openSubtitles(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
+                async let subdl = SubDL.search(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
                 let found = try await Torrentio.sources(imdbId: imdb, season: numbers?.season, episode: numbers?.episode, token: token)
                 let subtitleList = await subtitles
+                let subdlList = await subdl
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 guard !found.isEmpty else {
                     throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
                 }
                 self.torrentioSubtitles = subtitleList
+                self.torrentioSubDL = subdlList
                 self.torrentioSources = Dictionary(found.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
                 self.nativeSources = found.map {
                     var stream = StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
@@ -1061,7 +1066,8 @@ final class CatalogViewModel {
                 var stream = StreamURLExtractor.ResolvedStream(id: pendingID, name: pending.name, url: url)
                 stream.usesMPV = true
                 stream.release = pending.release
-                stream.subtitles = Torrentio.subtitles(self.torrentioSubtitles, for: pending.release)
+                stream.subtitles = Torrentio.subdlSubtitles(self.torrentioSubDL, for: pending.release)
+                    + Torrentio.subtitles(self.torrentioSubtitles, for: pending.release)
                 self.nativeSources[index] = stream
                 self.loadNativeSource(at: index)
             } catch {
