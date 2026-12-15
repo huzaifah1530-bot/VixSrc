@@ -248,9 +248,9 @@ private struct PlayerSurface: View {
                 // A window recognizer sees both fingers even when one lands on
                 // a tap/hold zone and the other lands on a visible control.
                 // It sits on the canvas so its coordinates match the video's.
-                PlayerPinchCapture(isActive: isFullscreen || !playerManager.wantsFullscreen) { event in
-                    zoom.handlePinch(event)
-                }
+                PlayerPinchCapture(isActive: isFullscreen || !playerManager.wantsFullscreen,
+                                   onPinch: { event in zoom.handlePinch(event) },
+                                   onSafeInsets: { insets in zoom.updateSafeInsets(insets) })
                 .allowsHitTesting(false)
             }
             .onAppear { zoom.canvasSize = geo.size; zoom.reapply() }
@@ -1174,6 +1174,9 @@ private struct PlayerScrubber: View {
 private struct PlayerPinchCapture: UIViewRepresentable {
     let isActive: Bool
     let onPinch: (PlayerPinchEvent) -> Void
+    /// The parts of the player canvas outside the window's safe area (the
+    /// notch / Dynamic Island strip), for the "clear of notch" zoom.
+    let onSafeInsets: (UIEdgeInsets) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -1187,7 +1190,9 @@ private struct PlayerPinchCapture: UIViewRepresentable {
     func updateUIView(_ view: AttachmentView, context: Context) {
         context.coordinator.isActive = isActive
         context.coordinator.onPinch = onPinch
+        view.onSafeInsets = onSafeInsets
         context.coordinator.attach(to: view.window)
+        view.reportSafeInsets()
     }
 
     static func dismantleUIView(_ view: AttachmentView, coordinator: Coordinator) {
@@ -1197,9 +1202,40 @@ private struct PlayerPinchCapture: UIViewRepresentable {
 
     final class AttachmentView: UIView {
         weak var coordinator: Coordinator?
+        var onSafeInsets: ((UIEdgeInsets) -> Void)?
+        private var lastInsets: UIEdgeInsets?
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             coordinator?.attach(to: window)
+            reportSafeInsets()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            reportSafeInsets()
+        }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            reportSafeInsets()
+        }
+
+        /// How far the window's safe area reaches into this view on each
+        /// side. The view fills the player canvas, so in fullscreen these are
+        /// the notch / Dynamic Island and home indicator strips. Reported on
+        /// the next main-actor turn so the zoom isn't changed mid-layout.
+        func reportSafeInsets() {
+            guard let window, bounds.width > 0, bounds.height > 0 else { return }
+            let frame = convert(bounds, to: window)
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            let insets = UIEdgeInsets(top: max(0, safe.minY - frame.minY),
+                                      left: max(0, safe.minX - frame.minX),
+                                      bottom: max(0, frame.maxY - safe.maxY),
+                                      right: max(0, frame.maxX - safe.maxX))
+            guard insets != lastInsets else { return }
+            lastInsets = insets
+            Task { @MainActor [weak self] in self?.onSafeInsets?(insets) }
         }
     }
 
