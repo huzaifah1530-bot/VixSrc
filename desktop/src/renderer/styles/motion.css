@@ -53,6 +53,9 @@
 .episode-list, .prefs-body, .ts-body { overscroll-behavior: contain; }
 .content { will-change: scroll-position; }
 .row-scroller { scroll-behavior: smooth; }
+/* Snapping aligns each card's edge with the scroller's edge, which scrolled the
+   row's own 4px padding away and clipped the first card on load. */
+.row-scroller { scroll-padding-inline: 4px; }
 
 /* While scrolling: no hover restyles, no preview pop-ups. */
 body.is-scrolling .poster, body.is-scrolling .cast, body.is-scrolling .episode { pointer-events: none; }
