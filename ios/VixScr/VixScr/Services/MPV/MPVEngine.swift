@@ -71,6 +71,12 @@ final class MPVEngine: @unchecked Sendable {
         let options: [(String, String)] = [
             ("vo", "gpu-next"), ("gpu-api", "vulkan"), ("gpu-context", "moltenvk"),
             ("hwdec", "videotoolbox"), ("video-rotate", "no"),
+            // Colour: without the hint, libplacebo assumes an sRGB swapchain and
+            // converts BT.1886 video to sRGB, which lifts the shadows (a bright,
+            // washed-out picture). With it, the swapchain takes the video's own
+            // colour space (BT.709 for SDR, PQ for HDR on the EDR layer) and iOS
+            // does the display mapping, as AVPlayer would. Same as Nuvio.
+            ("target-colorspace-hint", "yes"), ("tone-mapping", "auto"), ("hdr-compute-peak", "yes"),
             // Stay on the last frame at the end (Vela moves on itself).
             ("keep-open", "yes"),
             // Vela draws captions itself (its caption style, above the zoom).

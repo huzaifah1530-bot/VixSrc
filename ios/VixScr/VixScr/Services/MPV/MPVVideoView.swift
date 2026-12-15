@@ -32,6 +32,8 @@ final class MPVVideoView: UIView {
         metalLayer.framebufferOnly = true
         metalLayer.backgroundColor = UIColor.black.cgColor
         metalLayer.contentsGravity = .resizeAspect
+        // Lets HDR files (PQ swapchain from mpv's colour-space hint) show in HDR.
+        metalLayer.wantsExtendedDynamicRangeContent = true
         layer.addSublayer(metalLayer)
     }
 
