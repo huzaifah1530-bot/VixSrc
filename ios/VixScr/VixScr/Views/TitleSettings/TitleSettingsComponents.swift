@@ -122,6 +122,8 @@ struct ChoiceList<Value: Hashable>: View {
 /// Moves captions earlier or later in tenth-second steps.
 struct CaptionOffsetControl: View {
     @Binding var offset: Double
+    @State private var text = ""
+    @FocusState private var typing: Bool
 
     var body: some View {
         VStack(spacing: 14) {
@@ -131,6 +133,23 @@ struct CaptionOffsetControl: View {
                 .animation(.snappy, value: offset)
                 .frame(maxWidth: .infinity)
                 .accessibilityHidden(true)
+
+            // Any number of seconds: negative shows captions earlier, positive later.
+            HStack(spacing: 8) {
+                TextField("0", text: $text)
+                    .keyboardType(.numbersAndPunctuation)
+                    .multilineTextAlignment(.center)
+                    .font(.body.monospacedDigit())
+                    .focused($typing)
+                    .frame(width: 96, height: 36)
+                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onSubmit(commitText)
+                    .accessibilityLabel("Caption timing in seconds")
+                Text("seconds").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .onAppear { text = Self.format(offset) }
+            .onChange(of: offset) { _, value in if !typing { text = Self.format(value) } }
+            .onChange(of: typing) { _, isTyping in if !isTyping { commitText() } }
 
             HStack(spacing: 8) {
                 step("−1 s", by: -1)
@@ -155,6 +174,20 @@ struct CaptionOffsetControl: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private static func format(_ value: Double) -> String {
+        value == value.rounded() ? String(format: "%.0f", value) : String(format: "%.1f", value)
+    }
+
+    /// Takes what was typed ("2.5", "-3", "1,5"); anything else goes back to the current value.
+    private func commitText() {
+        let cleaned = text.replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: "−", with: "-")
+            .trimmingCharacters(in: .whitespaces)
+        if let typed = Double(cleaned), typed.isFinite {
+            offset = min(max((typed * 10).rounded() / 10, CaptionTiming.range.lowerBound), CaptionTiming.range.upperBound)
+        }
+        text = Self.format(offset)
     }
 
     private func step(_ title: String, by amount: Double) -> some View {

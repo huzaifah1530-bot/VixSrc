@@ -3,7 +3,7 @@
 // play/pause centre, thickening timeline, hold for 2×, Next Episode in the
 // last five minutes. Falls back to the server's web player in a sandboxed
 // <webview> when no direct stream can be resolved.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
 import { recordProgress, sourcePending, usePlayer } from '@/stores/player'
@@ -21,6 +21,15 @@ import { useSystemCaptionStyle } from './useSystemCaptionStyle'
 import { PlayerSettingsMenu, type SettingsPage } from './PlayerSettingsMenu'
 import { guardPartyLeave } from '../party/ConfirmDialog'
 import { CAPTION_SIZES } from '@/stores/settings'
+import { useDock } from '@/stores/dock'
+import { activeSegments, describeTiming, titleKey, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
+import { useSegmentStatus } from '@/stores/segmentStatus'
+import { bestCaption } from '@/lib/captionLanguage'
+import { SegmentRecorder } from './SegmentRecorder'
+import { CaptionOffsetControl } from '../titlesettings/CaptionOffsetControl'
+import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
+import { useRecorderRequest } from '../titlesettings/recorderRequest'
+import { useDockLayout } from './useDockLayout'
 
 type Caption =
   | { kind: 'off' }
@@ -95,6 +104,20 @@ export function Player() {
   const minimized = p.minimized
   const zoom = useZoom(root, video, rotation)
   const captionStyle = useSystemCaptionStyle()
+  // Inline on the details page (the picture slot), or full window.
+  const slotEl = useDock(s => s.el)
+  const docked = p.docked && !minimized && !!slotEl
+  const compact = docked && !fullscreen
+  // The show's own settings (Show Settings): default captions, caption timing, next episode.
+  const savedTitle = useTitleSettings(s => (p.item ? s.byTitle[titleKey(p.item)] : undefined))
+  const titleSettings = savedTitle && p.item ? titleSettingsOf(p.item) : null
+  const captionOffset = titleSettings?.captionTiming.enabled ? titleSettings.captionTiming.offset : 0
+  const captionOffsetRef = useRef(0)
+  captionOffsetRef.current = captionOffset
+  const [recording, setRecording] = useState(false)
+  const [segmentsReadable, setSegmentsReadable] = useState(false)
+  const [titleMatch, setTitleMatch] = useState<{ label: string; confidence: number } | null>(null)
+  const pendingTitleLanguage = useRef<{ language: string; label?: string; minimum: number } | null>(null)
   const [spin, setSpin] = useState<{ back: number; fwd: number }>({ back: 0, fwd: 0 })
   const [caption, setCaption] = useState<Caption>({ kind: 'off' })
   const [cues, setCues] = useState<Cue[]>([])
@@ -119,6 +142,32 @@ export function Player() {
       localStorage.setItem(lastCaptionKey, JSON.stringify(lastCaption))
     }
     setCaption(choice)
+  }
+
+  /**
+   * The show's default captions (Show Settings), when it has them on: picks
+   * the track in this episode that best fits. True when it chose captions.
+   * A language not among the video's own tracks may still turn up in the
+   * stream's tracks, which arrive later (`pendingTitleLanguage`).
+   */
+  const applyTitleCaption = (labels: string[], hlsNames: string[] = []): boolean => {
+    pendingTitleLanguage.current = null
+    setTitleMatch(null)
+    const tc = titleSettingsOf(usePlayer.getState().item)?.caption
+    if (!tc?.enabled) return false
+    const c = tc.choice
+    if (c.kind === 'off') { setCaption({ kind: 'off' }); return true }
+    if (c.kind === 'generated') {
+      const japanese = c.language === 'ja' && p.kind === 'anime'
+      setCaption({ kind: 'generated', language: japanese ? 'ja' : 'en', translate: japanese && c.translate })
+      return true
+    }
+    const external = bestCaption(labels, c.language, c.label, tc.minimumConfidence)
+    if (external) { setTitleMatch({ label: external.label, confidence: external.confidence }); setCaption({ kind: 'external', index: external.index }); return true }
+    const stream = bestCaption(hlsNames, c.language, c.label, tc.minimumConfidence)
+    if (stream) { setTitleMatch({ label: stream.label, confidence: stream.confidence }); setCaption({ kind: 'hls', index: stream.index }); return true }
+    pendingTitleLanguage.current = { language: c.language, label: c.label, minimum: tc.minimumConfidence }
+    return false
   }
 
   /** The Captions button: off, or back to whatever was on last time. */
@@ -168,6 +217,17 @@ export function Player() {
       h.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
         const names = d.subtitleTracks.map(t => t.name || t.lang || 'Subtitles')
         setHlsTracks(names)
+        // The show's default captions, when they weren't among the video's own tracks.
+        const want = pendingTitleLanguage.current
+        if (want) {
+          const m = bestCaption(names, want.language, want.label, want.minimum)
+          if (m) {
+            pendingTitleLanguage.current = null
+            setTitleMatch({ label: m.label, confidence: m.confidence })
+            setCaption({ kind: 'hls', index: m.index }); h.subtitleTrack = m.index
+            return
+          }
+        }
         if (captionPreference?.kind === 'hls') {
           const selected = names.findIndex(n => n === captionPreference?.label)
           const index = selected >= 0 ? selected : captionPreference.index ?? -1
@@ -208,7 +268,9 @@ export function Player() {
 
     // Soft subs switch on automatically for the subtitled track only.
     const english = source.subtitles.findIndex(t => /english/i.test(t.label))
-    if (captionPreference?.kind === 'external') {
+    if (applyTitleCaption(source.subtitles.map(t => t.label))) {
+      // The show's own default captions are on: they decide.
+    } else if (captionPreference?.kind === 'external') {
       const match = source.subtitles.findIndex(t => t.label === captionPreference?.label)
       const index = match >= 0 ? match : captionPreference.index ?? -1
       setCaption(index >= 0 && index < source.subtitles.length ? { kind: 'external', index } : { kind: 'off' })
@@ -317,7 +379,7 @@ export function Player() {
   const poke = useCallback(() => {
     setControls(true)
     clearTimeout(hideTimer.current)
-    hideTimer.current = setTimeout(() => { if (!video.current?.paused && !root.current?.querySelector('.popover')) setControls(false) }, 2600)
+    hideTimer.current = setTimeout(() => { if (!video.current?.paused && !root.current?.querySelector('.popover, .recorder')) setControls(false) }, 2600)
   }, [])
   useEffect(() => { poke(); return () => clearTimeout(hideTimer.current) }, [poke, playing])
 
@@ -403,6 +465,53 @@ export function Player() {
   }, [save])
   playNextRef.current = playNext
 
+  /** Show Settings opens over the page, so leave full screen first (it can't show over it). */
+  const openShowSettings = () => {
+    const item = usePlayer.getState().item
+    if (!item) return
+    const go = () => openTitleSettings(item, usePlayer.getState().tv?.seasons.map(s => s.seasonNumber))
+    if (document.fullscreenElement) document.exitFullscreen().then(go, go); else go()
+  }
+
+  // ── Show Settings: segments, captions, status ───────────────────────
+  useEffect(() => { window.vela.segments.available().then(setSegmentsReadable).catch(() => {}) }, [])
+  // "Record from the playing episode" in Show Settings.
+  const recorderAsks = useRecorderRequest(s => s.token)
+  const firstAsk = useRef(recorderAsks)
+  useEffect(() => { if (recorderAsks !== firstAsk.current) { firstAsk.current = recorderAsks; if (native && segmentsReadable) setRecording(true) } }, [recorderAsks, native, segmentsReadable])
+  useEffect(() => { setRecording(false) }, [p.loadToken])
+  // Editing the default captions while an episode plays applies to it straight away.
+  const captionSetting = JSON.stringify(titleSettings?.caption ?? null)
+  const firstCaptionSetting = useRef(captionSetting)
+  useEffect(() => {
+    if (captionSetting === firstCaptionSetting.current) return
+    firstCaptionSetting.current = captionSetting
+    if (source && native) applyTitleCaption(source.subtitles.map(t => t.label), hlsTracks)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [captionSetting])
+  // What the Show Settings window reads about the playing episode.
+  useEffect(() => {
+    useSegmentStatus.setState({
+      key: p.item ? titleKey(p.item) : null,
+      starts: introSkip.recorded.starts, searching: introSkip.recorded.searching, failed: introSkip.recorded.failed, captionMatch: titleMatch,
+      online: introSkip.segments.filter(s => s.source !== 'recorded').map(s => ({ kind: s.kind, start: s.start, end: s.end }))
+    })
+  }, [p.item, introSkip.recorded, introSkip.segments, titleMatch])
+  useEffect(() => () => useSegmentStatus.setState({ key: null, starts: {}, searching: [], failed: null, captionMatch: null, online: [] }), [])
+
+  // ── Docked on the details page ──────────────────────────────────────
+  const dockSince = useRef(0)
+  // Set before the layout hook below first measures: the page is still scrolling the picture into view.
+  useLayoutEffect(() => { if (docked) dockSince.current = Date.now() }, [docked])
+  useDockLayout(root, slotEl, docked || (minimized && !!slotEl), useCallback((visible: number) => {
+    const st = usePlayer.getState()
+    // The picture scrolled away: carry on in the corner. Back in view: carry on in the page.
+    if (st.docked && visible < 0.15 && Date.now() - dockSince.current > 1500 && !document.fullscreenElement) st.undockToMini()
+    else if (st.minimized && visible >= 0.6) st.redock()
+  }, []))
+  // The picture's size changed with the layout: the zoom maths re-measures.
+  useEffect(() => { window.dispatchEvent(new Event('resize')) }, [docked, minimized])
+
   // Caption list for the remote: side-loaded tracks first, then HLS tracks.
   const captionApi = useRef({ list: [] as string[], index: -1, set: (_i: number) => {} })
   captionApi.current = {
@@ -445,7 +554,8 @@ export function Player() {
   // ── Keyboard ────────────────────────────────────────────────────────
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(target?.tagName ?? '') || target?.closest?.('.recorder, .sheet') || e.ctrlKey || e.metaKey || e.altKey) return
       // The mini-player leaves the keyboard to the page being browsed.
       if (minimized) return
       const v = video.current
@@ -453,8 +563,9 @@ export function Player() {
         case ' ': case 'k': case 'K': if (native) { e.preventDefault(); toggle() } break
         case 'ArrowLeft': case 'j': case 'J': if (native) { e.preventDefault(); skip(-1) } break
         case 'ArrowRight': case 'l': case 'L': if (native) { e.preventDefault(); skip(1) } break
-        case 'ArrowUp': e.preventDefault(); setSettings({ volume: Math.min(1, volume + 0.1), muted: false }); break
-        case 'ArrowDown': e.preventDefault(); setSettings({ volume: Math.max(0, volume - 0.1) }); break
+        // On the details page the arrow keys keep scrolling the page.
+        case 'ArrowUp': if (docked && !document.fullscreenElement) return; e.preventDefault(); setSettings({ volume: Math.min(1, volume + 0.1), muted: false }); break
+        case 'ArrowDown': if (docked && !document.fullscreenElement) return; e.preventDefault(); setSettings({ volume: Math.max(0, volume - 0.1) }); break
         case 'm': case 'M': setSettings({ muted: !muted }); break
         case 'f': case 'F': toggleFullscreen(); break
         case 'n': case 'N': if (usePlayer.getState().hasNext()) playNext(); break
@@ -462,7 +573,7 @@ export function Player() {
         case 'c': case 'C': if (native) toggleCaptions(); break
         case 'z': case 'Z': if (native) zoom.toggleFill(); break
         case 'r': case 'R': if (native) rotate(); break
-        case 'Escape': if (!document.fullscreenElement) minimize(); break
+        case 'Escape': if (!document.fullscreenElement && !docked) minimize(); break
         default: if (/^[0-9]$/.test(e.key) && v?.duration) seekTo((Number(e.key) / 10) * v.duration)
       }
       poke()
@@ -470,7 +581,7 @@ export function Player() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, minimized, toggle, skip, seekTo, toggleFullscreen, minimize, playNext, poke, setSettings, volume, muted, source, caption, hlsTracks, zoom.toggleFill, rotate])
+  }, [native, minimized, docked, toggle, skip, seekTo, toggleFullscreen, minimize, playNext, poke, setSettings, volume, muted, source, caption, hlsTracks, zoom.toggleFill, rotate])
 
   // ── Click / double-click / hold-for-2× on the video surface ─────────
   const holdTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -537,9 +648,9 @@ export function Player() {
   }
 
   const shown = scrub !== null ? scrub * duration : time
-  const caption_text = caption.kind === 'external' ? captionAt(cues, time)
+  const caption_text = caption.kind === 'external' ? captionAt(cues, time - captionOffset)
     : caption.kind === 'hls' ? hlsCaption
-      : caption.kind === 'generated' ? captionAt(genCues, time)
+      : caption.kind === 'generated' ? captionAt(genCues, time - captionOffset)
         : null
   const captionLabel = caption.kind === 'off' ? 'Captions off'
     : caption.kind === 'external' ? source?.subtitles[caption.index]?.label ?? 'Captions'
@@ -550,7 +661,38 @@ export function Player() {
       ? genState.detail ?? 'Auto-generated captions are unavailable for this video.'
       : `${genState.detail ?? 'Preparing on-device captions…'}${genState.progress != null && genState.progress < 1 ? ` ${Math.round(genState.progress * 100)}%` : ''}`
     : null
-  const showNext = native && Number.isFinite(duration) && duration > 0 && duration - time <= 300 && usePlayer.getState().hasNext()
+  // When the Next Episode button appears: the show's own timing (Show Settings), else five minutes before the end.
+  const nextTiming = titleSettings?.nextEpisode.enabled ? titleSettings.nextEpisode : null
+  const nextAt = (() => {
+    if (!(duration > 0)) return Infinity
+    const trigger = nextTiming?.trigger
+    if (trigger?.kind === 'onlineCredits' && introSkip.onlineOutroStart != null) return introSkip.onlineOutroStart
+    if (trigger?.kind === 'segment' && titleSettings) {
+      const wanted = trigger.name.trim().toLowerCase()
+      const starts = activeSegments(titleSettings, p.tv?.season ?? null)
+        .filter(x => x.isEnabled && x.name.trim().toLowerCase() === wanted)
+        .map(x => introSkip.recorded.starts[x.id]).filter((x): x is number => x !== undefined)
+      if (starts.length) return Math.max(0, Math.min(...starts))
+    }
+    return duration - (nextTiming?.secondsBeforeEnd ?? 300)
+  })()
+  const showNext = native && Number.isFinite(duration) && duration > 0 && time >= nextAt && usePlayer.getState().hasNext()
+
+  // Play Next Automatically: a countdown once the button appears. Not in a
+  // watch party, where the room decides what plays next.
+  const [autoNext, setAutoNext] = useState<number | null>(null)
+  const autoNextCancelled = useRef('')
+  useEffect(() => {
+    if (!showNext || !nextTiming?.autoPlay || partyActive() || p.error || autoNextCancelled.current === p.progressId) { setAutoNext(null); return }
+    let left = nextTiming.countdown
+    setAutoNext(left)
+    const timer = setInterval(() => {
+      left -= 1
+      if (left <= 0) { clearInterval(timer); setAutoNext(null); playNextRef.current() } else setAutoNext(left)
+    }, 1000)
+    return () => clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNext, nextTiming?.autoPlay, nextTiming?.countdown, p.progressId, p.error])
 
   const grouped = useMemo(() => {
     const sub = p.sources.map((s, i) => ({ s, i })).filter(x => x.s.audio === 'Sub')
@@ -613,12 +755,47 @@ export function Player() {
         ] }]
       }
     ] : []),
+    ...(native && p.item ? [
+      {
+        id: 'caption-timing', icon: 'clock' as const, label: 'Caption timing', value: describeTiming(captionOffset),
+        render: () => <CaptionOffsetControl offset={captionOffset} onChange={offset => p.item && useTitleSettings.getState().update(p.item, s => ({ ...s, captionTiming: { enabled: offset !== 0, offset } }))} />
+      },
+      ...(segmentsReadable ? [{ id: 'record', icon: 'plus' as const, label: 'Record a segment…', onSelect: () => setRecording(true) }] : []),
+      { id: 'title-settings', icon: 'gear' as const, label: `${titleKind(p.item)[0].toUpperCase()}${titleKind(p.item).slice(1)} settings`, onSelect: openShowSettings }
+    ] : []),
     { id: 'more', icon: 'gear', label: 'More settings', external: true, onSelect: () => window.vela.window.openSettings() }
   ]
 
+  /** Party, picture-in-picture, rotate, captions, settings and full screen. */
+  const rightControls = (
+    <>
+      <PartyButton />
+      {native && document.pictureInPictureEnabled && (
+        <button className="ctl" aria-label="Picture in picture" title="Picture in picture" onClick={() => {
+          if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {})
+          else video.current?.requestPictureInPicture().catch(() => {})
+        }}><Icon name="pip" size={18} /></button>
+      )}
+      {native && (
+        <button className="ctl" aria-label={`Rotate ${rotateClockwise ? 'clockwise' : 'counterclockwise'}`} title="Rotate (R)" onClick={rotate}>
+          <Icon name={rotateClockwise ? 'rotate' : 'rotateLeft'} size={18} />
+        </button>
+      )}
+      {native && (
+        <button className={cx('ctl', caption.kind !== 'off' && 'is-on')} aria-label="Captions" aria-pressed={caption.kind !== 'off'} title={`Captions (C) · ${caption.kind === 'off' ? 'Off' : captionLabel}`} onClick={() => { toggleCaptions(); poke() }}>
+          <Icon name="captions" size={19} />
+        </button>
+      )}
+      <PlayerSettingsMenu pages={settingsPages} placement={native ? 'up' : 'down'} onOpenChange={open => { if (!open) poke() }} />
+      <button className="ctl" aria-label={fullscreen ? 'Exit full screen' : 'Full screen'} title="Full screen (F)" onClick={toggleFullscreen}>
+        <Icon name={fullscreen ? 'exitFullscreen' : 'fullscreen'} size={18} />
+      </button>
+    </>
+  )
+
   return (
     <div ref={root}
-      className={cx('player', !controls && !minimized && 'is-idle', fullscreen && 'is-fullscreen', minimized && 'is-mini', zoom.adjusting && 'is-zooming')}
+      className={cx('player', !controls && !minimized && 'is-idle', fullscreen && 'is-fullscreen', minimized && 'is-mini', docked && 'is-docked', compact && 'is-compact', zoom.adjusting && 'is-zooming')}
       onMouseMove={minimized ? undefined : poke}
       style={{ '--caption-scale': captionScale, ...captionStyle } as React.CSSProperties}
       role={minimized ? 'region' : 'dialog'} aria-label={minimized ? `Mini player: ${p.item?.title ?? ''}` : `Playing ${p.item?.title ?? ''}`}>
@@ -645,9 +822,13 @@ export function Player() {
             setTime(v.currentTime)
             if (caption.kind === 'hls') {
               const lines: string[] = []
+              // With the show's caption timing on, cues are shifted by the offset.
+              const shift = captionOffsetRef.current
               for (const track of Array.from(v.textTracks)) {
-                if (track.mode === 'disabled' || !track.activeCues) continue
-                for (const cue of Array.from(track.activeCues)) {
+                const list = shift === 0 ? track.activeCues : track.cues
+                if (track.mode === 'disabled' || !list) continue
+                for (const cue of Array.from(list)) {
+                  if (shift !== 0 && !(cue.startTime + shift <= v.currentTime && v.currentTime < cue.endTime + shift)) continue
                   const text = (cue as VTTCue).text?.replace(/<[^>]+>/g, '').trim()
                   if (text) lines.push(text)
                 }
@@ -670,7 +851,7 @@ export function Player() {
       ) : <div className="player-video" />}
 
       {native && <div className="player-surface" onMouseDown={onDown} onMouseUp={onUp} onMouseLeave={onUp} onClick={onClick}
-        onWheel={minimized ? undefined : e => { zoom.onWheel(e); poke() }} />}
+        onWheel={minimized || compact ? undefined : e => { zoom.onWheel(e); poke() }} />}
 
       {minimized && (
         <div className="mini-controls">
@@ -714,90 +895,74 @@ export function Player() {
           onDone={key => setSkipFx(fx => (fx[side]?.key === key ? { ...fx, [side]: null } : fx))} />
       ))}
 
-      {/* Top bar */}
+      {/* Top bar: just where you are. Everything you press lives in the bottom bar. */}
       <div className="player-top">
-        <button className="round-btn" aria-label="Back" title="Back (Esc) · keeps playing in the corner" onClick={minimize}><Icon name="chevronLeft" size={18} stroke={2.2} /></button>
+        {!compact && (
+          <button className="ctl" aria-label="Back" title="Back (Esc) · keeps playing in the corner" onClick={minimize}><Icon name="chevronLeft" size={20} stroke={2} /></button>
+        )}
         <div className="player-titles">
           <div className="player-title clamp-1">{p.item?.title}</div>
           {p.subtitle && <div className="player-subtitle clamp-1">{p.subtitle}</div>}
         </div>
-        <div className="player-menus">
-          <PartyButton />
-          {native && document.pictureInPictureEnabled && (
-            <button className="round-btn" aria-label="Picture in picture" title="Picture in picture" onClick={() => {
-              if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {})
-              else video.current?.requestPictureInPicture().catch(() => {})
-            }}><Icon name="pip" size={16} /></button>
-          )}
-          {native && (
-            <button className="round-btn" aria-label={`Rotate ${rotateClockwise ? 'clockwise' : 'counterclockwise'}`} title="Rotate (R)" onClick={rotate}>
-              <Icon name={rotateClockwise ? 'rotate' : 'rotateLeft'} size={16} />
-            </button>
-          )}
-          {native && (
-            <button className={cx('round-btn', caption.kind !== 'off' && 'is-on')} aria-label="Captions" aria-pressed={caption.kind !== 'off'} title={`Captions (C) · ${caption.kind === 'off' ? 'Off' : captionLabel}`} onClick={() => { toggleCaptions(); poke() }}>
-              <Icon name="captions" size={17} />
-            </button>
-          )}
-          <PlayerSettingsMenu pages={settingsPages} onOpenChange={open => { if (!open) poke() }} />
-          <button className="round-btn" aria-label={fullscreen ? 'Exit full screen' : 'Full screen'} title="Full screen (F)" onClick={toggleFullscreen}>
-            <Icon name={fullscreen ? 'exitFullscreen' : 'fullscreen'} size={16} />
-          </button>
-        </div>
+        {!native && <div className="player-menus">{rightControls}</div>}
+        {compact && <button className="ctl" aria-label="Close player" title="Close" onClick={close}><Icon name="close" size={16} stroke={2.2} /></button>}
       </div>
 
       {introSkip.segment && !partyLocked && !p.error && (
         <button className={cx('btn btn-primary skip-intro', (introSkip.segment.kind === 'outro' || introSkip.segment.kind === 'preview') && 'is-secondary')} onClick={() => { introSkip.skip(); poke() }}>
-          <span key={introSkip.segment.kind} className="skip-action-label"><Icon name="next" size={13} fill />Skip {introSkip.segment.kind[0].toUpperCase() + introSkip.segment.kind.slice(1)}</span>
+          <span key={introSkip.segment.label ?? introSkip.segment.kind} className="skip-action-label"><Icon name="next" size={13} fill />{introSkip.segment.label ?? `Skip ${introSkip.segment.kind[0].toUpperCase() + introSkip.segment.kind.slice(1)}`}</span>
         </button>
       )}
 
       {native && (
-        <>
-          {/* Centre transport */}
-          <div className={cx('player-transport', partyLocked && 'is-locked')} title={partyLocked ? 'The host is controlling playback' : undefined}>
-            <button className="round-btn big" aria-label={`Back ${seekInterval} seconds`} onClick={() => skip(-1)}>
-              <SkipGlyph dir={-1} seconds={seekInterval} spin={spin.back} />
-            </button>
-            <button className="round-btn huge" aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
-              <span key={String(playing)} className="play-icon"><Icon name={playing ? 'pause' : 'play'} size={30} fill stroke={0} /></span>
-            </button>
-            <button className="round-btn big" aria-label={`Forward ${seekInterval} seconds`} onClick={() => skip(1)}>
-              <SkipGlyph dir={1} seconds={seekInterval} spin={spin.fwd} />
-            </button>
-          </div>
-
-          {/* Bottom */}
-          <div className="player-bottom">
-            {showNext && (
-              <button className="btn btn-primary next-ep" onClick={playNext}>
-                <Icon name="next" size={13} fill />Next Episode
+        <div className={cx('player-bottom', partyLocked && 'is-locked')} title={partyLocked ? 'The host is controlling playback' : undefined}>
+          {showNext && (
+            <div className="next-ep">
+              {autoNext !== null && <button className="btn" onClick={() => { autoNextCancelled.current = p.progressId; setAutoNext(null) }}>Cancel</button>}
+              <button className="btn btn-primary" onClick={playNext}>
+                <Icon name="next" size={13} fill />{autoNext !== null ? `Next Episode in ${autoNext}` : 'Next Episode'}
               </button>
-            )}
-            <div className="timeline-row">
-              <span className="time">{formatTime(shown)}</span>
-              <div
-                ref={bar}
-                className={cx('timeline', scrub !== null && 'is-scrubbing')}
-                role="slider" aria-label="Seek" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(shown)} aria-valuetext={formatTime(shown)} tabIndex={0}
-                onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp}
-                onPointerEnter={onBarMove} onPointerLeave={() => setHover(null)} onPointerCancel={() => { setScrub(null); setHover(null) }}
-              >
-                {hover !== null && duration > 0 && <div className="timeline-preview" style={{ left: `clamp(25px, ${hover * 100}%, calc(100% - 25px))` }} aria-hidden="true">{formatTime(hover * duration)}</div>}
-                <div className="timeline-track">
-                  <div className="timeline-buffer" style={{ width: duration ? `${(buffered / duration) * 100}%` : 0 }} />
-                  <div className="timeline-fill" style={{ width: duration ? `${(shown / duration) * 100}%` : 0 }} />
-                </div>
+            </div>
+          )}
+          <div className="timeline-row">
+            <div
+              ref={bar}
+              className={cx('timeline', scrub !== null && 'is-scrubbing')}
+              role="slider" aria-label="Seek" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(shown)} aria-valuetext={formatTime(shown)} tabIndex={0}
+              onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp}
+              onPointerEnter={onBarMove} onPointerLeave={() => setHover(null)} onPointerCancel={() => { setScrub(null); setHover(null) }}
+            >
+              {hover !== null && duration > 0 && <div className="timeline-preview" style={{ left: `clamp(25px, ${hover * 100}%, calc(100% - 25px))` }} aria-hidden="true">{formatTime(hover * duration)}</div>}
+              <div className="timeline-track">
+                <div className="timeline-buffer" style={{ width: duration ? `${(buffered / duration) * 100}%` : 0 }} />
+                <div className="timeline-fill" style={{ width: duration ? `${(shown / duration) * 100}%` : 0 }} />
               </div>
-              <span className="time">-{formatTime(Math.max(0, duration - shown))}</span>
-              <div className="volume">
-                <button className="round-btn small" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setSettings({ muted: !muted })}><Icon name={muted || volume === 0 ? 'mute' : 'volume'} size={15} /></button>
-                <input type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} aria-label="Volume" onChange={e => setSettings({ volume: Number(e.target.value), muted: false })} />
-              </div>
+              <div className="timeline-thumb" style={{ left: duration ? `${(shown / duration) * 100}%` : 0 }} aria-hidden="true" />
             </div>
           </div>
-        </>
+          <div className="controls-row">
+            <div className="controls-left">
+              <button className="ctl ctl-play" aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+                <span key={String(playing)} className="play-icon"><Icon name={playing ? 'pause' : 'play'} size={22} fill stroke={0} /></span>
+              </button>
+              <button className="ctl" aria-label={`Back ${seekInterval} seconds`} onClick={() => skip(-1)}>
+                <SkipGlyph dir={-1} seconds={seekInterval} spin={spin.back} />
+              </button>
+              <button className="ctl" aria-label={`Forward ${seekInterval} seconds`} onClick={() => skip(1)}>
+                <SkipGlyph dir={1} seconds={seekInterval} spin={spin.fwd} />
+              </button>
+              <div className="volume">
+                <button className="ctl" aria-label={muted ? 'Unmute' : 'Mute'} onClick={() => setSettings({ muted: !muted })}><Icon name={muted || volume === 0 ? 'mute' : 'volume'} size={18} /></button>
+                <input type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} aria-label="Volume" style={{ '--fill': `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+                  onChange={e => setSettings({ volume: Number(e.target.value), muted: false })} />
+              </div>
+              <span className="time"><span>{formatTime(shown)}</span><span className="time-sep">/</span><span className="time-total">{formatTime(duration)}</span></span>
+            </div>
+            <div className="controls-right">{rightControls}</div>
+          </div>
+        </div>
       )}
+      {recording && native && p.item && <SegmentRecorder video={() => video.current} seekTo={seekTo} onClose={() => setRecording(false)} />}
       {fast && <span className="sr-only" aria-live="polite">Playing at double speed</span>}
     </div>
   )
@@ -830,7 +995,7 @@ function SkipIndicator({ side, fx, onLeave, onDone }: { side: SkipSide; fx: Skip
 function SkipGlyph({ dir, seconds, spin }: { dir: -1 | 1; seconds: number; spin: number }) {
   return (
     <span className="skip-glyph" style={{ transform: `rotate(${dir * spin * 360}deg)` }}>
-      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
         style={dir < 0 ? undefined : { transform: 'scaleX(-1)' }}>
         <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3" /><path d="M4 3.5v4h4" />
       </svg>

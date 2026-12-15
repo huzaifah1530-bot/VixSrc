@@ -281,8 +281,17 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // The file's own subtitle tracks first (timed for it), then OpenSubtitles.
   const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
   if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
-  return { url: await openRemux(target.href, plan), format: 'hls', subtitles }
+  const local = await openRemux(target.href, plan)
+  lastDirect = { local, file: target.href }
+  return { url: local, format: 'hls', subtitles }
+}
+
+/** The Real-Debrid file behind the local stream last opened, so readers that
+ *  aren't the player (segment matching) can use it instead of the converter. */
+let lastDirect: { local: string; file: string } | null = null
+export function directFileFor(url: string): string | null {
+  return lastDirect && lastDirect.local === url ? lastDirect.file : null
 }
 
 /** The player moved off Torrentio: stop any local conversion. */
-export function torrentioRelease(): void { closeRemux() }
+export function torrentioRelease(): void { lastDirect = null; closeRemux() }

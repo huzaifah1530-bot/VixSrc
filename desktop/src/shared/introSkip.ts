@@ -34,7 +34,7 @@ export function validSegments(list: SkipSegment[], duration: number): SkipSegmen
   const out: SkipSegment[] = []
   for (const s of list) {
     const v = validSegment(s, duration)
-    if (v && !out.some(o => o.kind === v.kind && Math.abs(o.start - v.start) < 1)) out.push(v)
+    if (v && !out.some(o => o.kind === v.kind && o.label === v.label && Math.abs(o.start - v.start) < 1)) out.push(v)
   }
   return out.sort((a, b) => a.start - b.start)
 }
@@ -266,6 +266,27 @@ export function activeIntro(segments: SkipSegment[], t: number): SkipSegment | n
   return segments.find(s => s.kind === 'intro' && t >= s.start && t < s.end - 1) ?? null
 }
 
+/** The two cover the same stretch: they overlap by at least half of the shorter one. */
+export function coversSameStretch(a: SkipSegment, b: SkipSegment): boolean {
+  const overlap = Math.min(a.end, b.end) - Math.max(a.start, b.start)
+  const shorter = Math.min(a.end - a.start, b.end - b.start)
+  return shorter > 0 && overlap >= shorter / 2
+}
+
+/**
+ * The viewer's own segments (mine) against online skips. Without the
+ * fallback they replace online skips outright. With it, online skips come
+ * first; a segment fills where online has nothing for that stretch, or
+ * replaces the online skip in its stretch when it's set to override.
+ */
+export function mergeRecorded(online: SkipSegment[], mine: SkipSegment[], asFallback: boolean): SkipSegment[] {
+  if (!asFallback) return [...mine].sort((a, b) => a.start - b.start)
+  const overriding = mine.filter(s => s.overridesOnline)
+  const keptOnline = online.filter(skip => !overriding.some(o => coversSameStretch(o, skip)))
+  const fillers = mine.filter(s => s.overridesOnline || !keptOnline.some(k => coversSameStretch(k, s)))
+  return [...keptOnline, ...fillers].sort((a, b) => a.start - b.start)
+}
+
 /** One visible skip action at a time; the latest-started segment owns overlap. */
 export function activeSegment(segments: SkipSegment[], t: number): SkipSegment | null {
   return segments.filter(s => t >= s.start && t < s.end)
@@ -300,13 +321,16 @@ export class AutoSkipTracker {
    * Call on every time update. Returns the time to seek to, or null.
    * `allowed` = setting on and (not in a party, or this device is the host).
    */
-  step(episodeKey: string, segments: SkipSegment[], t: number, allowed: boolean): number | null {
+  step(episodeKey: string, segments: SkipSegment[], t: number, allowed: boolean, customAllowed = false): number | null {
     const prev = this.last
     const fresh = this.fresh
     this.last = t
     this.fresh = false
-    const intro = activeIntro(segments, t)
+    // Intros follow the app-wide setting; a viewer's own segment skips when it's set to.
+    const custom = segments.find(s => s.kind === 'custom' && s.autoSkip === true && t >= s.start && t < s.end - 1) ?? null
+    const intro = activeIntro(segments, t) ?? custom
     if (!intro) return null
+    const permitted = intro.kind === 'custom' ? customAllowed : allowed
     const key = segmentKey(episodeKey, intro)
     if (this.handled.has(key)) return null
     // Normal playback = small forward step since the last tick.
@@ -319,6 +343,6 @@ export class AutoSkipTracker {
       return null
     }
     this.handled.add(key)
-    return allowed ? intro.end : null
+    return permitted ? intro.end : null
   }
 }

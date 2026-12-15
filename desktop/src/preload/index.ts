@@ -38,6 +38,11 @@ const api: VelaApi & { account: AccountApi } = {
     movie: (imdbId, duration, title, year) => ipcRenderer.invoke('skip:movie', imdbId, duration, title, year),
     anime: (identity, episode, duration, credential) => ipcRenderer.invoke('skip:anime', identity, episode, duration, credential)
   },
+  segments: {
+    available: () => ipcRenderer.invoke('segments:available'),
+    read: req => ipcRenderer.invoke('segments:read', req),
+    cancel: id => ipcRenderer.send('segments:cancel', id)
+  },
   fetchText: (url, headers) => ipcRenderer.invoke('fetch-text', url, headers),
   checkServer: url => ipcRenderer.invoke('check-server', url),
   setPlaybackHeaders: h => ipcRenderer.invoke('playback-headers', h),

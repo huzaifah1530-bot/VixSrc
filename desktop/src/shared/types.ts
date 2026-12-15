@@ -53,13 +53,20 @@ export interface ExternalSubtitle {
 
 /** A skippable part of an episode, in seconds. See shared/introSkip.ts. */
 export interface SkipSegment {
-  kind: 'intro' | 'recap' | 'outro' | 'preview'
+  kind: 'intro' | 'recap' | 'outro' | 'preview' | 'custom'
   start: number
   end: number
-  source: 'stream' | 'skipdb' | 'theintrodb' | 'aniskip' | 'custom'
+  source: 'stream' | 'skipdb' | 'theintrodb' | 'aniskip' | 'custom' | 'recorded'
   /** false: offer the Skip button but never skip automatically (timing uncertain). */
   autoSkip?: boolean
+  /** Button text for the viewer's own segments (`custom` kind), e.g. "Skip Opening". */
+  label?: string
+  /** With My Segments as a fallback: use this one even where an online skip covers the same part. */
+  overridesOnline?: boolean
 }
+
+export interface SegmentReadRequest { id: string; url: string; headers?: Record<string, string>; from: number; to: number; audio: boolean; visual: boolean }
+export interface SegmentReadResult { from: number; pcm: Uint8Array | null; rate: number; frames: Uint8Array | null; fps: number }
 
 /** Intro times the user set for a whole show (overrides found ones). */
 export interface IntroOverride {
@@ -223,6 +230,12 @@ export interface VelaApi {
     tv(tmdbId: string, imdbId: string, season: number, episode: number, duration: number, title?: string, year?: string): Promise<SkipSegment[]>
     movie(imdbId: string, duration: number, title?: string, year?: string): Promise<SkipSegment[]>
     anime(identity: import('./introSkip').AnimeIdentity, episode: string, duration: number, credential?: string): Promise<SkipSegment[]>
+  }
+  /** Reads a stretch of a stream's picture and sound for segment matching (FFmpeg, in main). */
+  segments: {
+    available(): Promise<boolean>
+    read(req: SegmentReadRequest): Promise<SegmentReadResult>
+    cancel(id: string): void
   }
   fetchText(url: string, headers: Record<string, string>): Promise<string>
   checkServer(url: string): Promise<boolean>

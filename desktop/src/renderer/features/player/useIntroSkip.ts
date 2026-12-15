@@ -3,10 +3,12 @@
 // playback never waits for them, and any failure just means no button.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SkipSegment } from '@shared/types'
-import { AutoSkipTracker, activeSegment, mergeSegmentSources, showKey, skipTarget, validSegments, withOverride } from '@shared/introSkip'
+import { AutoSkipTracker, activeSegment, mergeRecorded, mergeSegmentSources, showKey, skipTarget, validSegments, withOverride } from '@shared/introSkip'
 import { usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { partyActive, useParty } from '@/lib/party'
+import { titleKey, useTitleSettings } from '@/stores/titleSettings'
+import { useRecordedSegments } from './useRecordedSegments'
 
 /** Fetched timestamps per episode key (the progress id), this session. */
 const fetched = new Map<string, SkipSegment[]>()
@@ -28,6 +30,12 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
   const auto = useSettings(s => s.autoSkipIntro)
   const isHost = useParty(s => s.active && s.isHost)
   const [remote, setRemote] = useState<SkipSegment[]>([])
+  // A title using only its own segments never asks the online sources.
+  const titleItem = usePlayer(s => s.item)
+  const titleSkipping = useTitleSettings(s => (titleItem ? s.byTitle[titleKey(titleItem)]?.skipping : undefined))
+  const ownSegments = !!titleSkipping?.enabled && titleSkipping.source === 'recorded'
+  const ownOnly = ownSegments && !titleSkipping!.segmentsAsFallback
+  const recorded = useRecordedSegments(native, duration)
 
   // ── Background lookup (SkipDB, then the older provider) ─────────────
   const known = duration > 0 && Number.isFinite(duration)
@@ -41,7 +49,7 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
 
   useEffect(() => {
     setRemote(fetched.get(cacheKey) ?? [])
-    if (!native || !episodeKey || fetched.has(cacheKey) || (!known && !graceOver)) return
+    if (!native || !episodeKey || ownOnly || fetched.has(cacheKey) || (!known && !graceOver)) return
     const p = usePlayer.getState()
     const len = known ? duration : 0
     const credential = useSettings.getState().credential
@@ -69,18 +77,20 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
     }).catch(() => {})
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [episodeKey, cacheKey, native, known, graceOver])
+  }, [episodeKey, cacheKey, native, known, graceOver, ownOnly])
 
   // ── Per-show custom intro (overrides whatever was found) ─────────────
   const item = usePlayer(s => s.item)
   const key = item && (kind === 'anime' || item.type === 'tv') ? showKey(item) : null
-  // Set in the table on the show's page (components/IntroTimes.tsx).
+  // Custom intro times saved before Show Settings' recorded segments replaced them still apply.
   const override = useSettings(s => (key ? s.introOverrides?.[key] ?? null : null))
 
-  const segments = useMemo(
-    () => validSegments(withOverride(mergeSegmentSources(known ? duration : 0, remote, source?.segments ?? []), override), known ? duration : 0),
-    [source, remote, override, known, duration]
-  )
+  const segments = useMemo(() => {
+    const length = known ? duration : 0
+    const online = ownOnly ? [] : validSegments(withOverride(mergeSegmentSources(length, remote, source?.segments ?? []), override), length)
+    if (!ownSegments) return online
+    return validSegments(mergeRecorded(online, validSegments(recorded.segments, length), !!titleSkipping?.segmentsAsFallback), length)
+  }, [source, remote, override, known, duration, ownOnly, ownSegments, recorded.segments, titleSkipping?.segmentsAsFallback])
 
   // ── Auto-skip ─────────────────────────────────────────────────────────
   const tracker = useRef<AutoSkipTracker | null>(null)
@@ -93,7 +103,7 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
     // In a watch party only the host skips, through the room's seek.
     const allowed = auto && (!partyActive() || isHost)
     // Timings from a different cut of the episode only get the button.
-    const to = tracker.current.step(episodeKey, segments.filter(s => s.autoSkip !== false), time, allowed)
+    const to = tracker.current.step(episodeKey, segments.filter(s => s.autoSkip !== false), time, allowed, !partyActive() || isHost)
     if (to !== null) seekTo(to)
   }, [time, native, episodeKey, segments, auto, isHost, seekTo])
 
@@ -101,6 +111,9 @@ export function useIntroSkip(opts: { native: boolean; time: number; duration: nu
   return {
     segment,
     skip: () => { if (segment) seekTo(skipTarget(segment, segments, time)) },
-    segments
+    segments,
+    recorded,
+    /** Online outro start (for "when credits start"). */
+    onlineOutroStart: segments.find(s => s.kind === 'outro' && s.source !== 'recorded')?.start ?? null
   }
 }

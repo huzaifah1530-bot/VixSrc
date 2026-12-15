@@ -8,8 +8,11 @@ import { usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/ui'
 import { cx } from '@/lib/format'
-import { IntroTimes } from '@/components/IntroTimes'
+import { showKey } from '@shared/introSkip'
 import { guardPartyLeave } from '../party/ConfirmDialog'
+import { PlayerSlot, revealPlayer } from '../details/PlayerSlot'
+import { openTitleSettings } from '../titlesettings/TitleSettingsDialog'
+import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
 
 export function AnimeDetailsPage({ item }: { item: MediaItem }) {
   const [details, setDetails] = useState<AnimeDetails | null>(null)
@@ -49,13 +52,17 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
       (!q || e.number === q || e.title.toLowerCase().includes(q)))
   }, [details, query, audio])
 
-  const play = (ep: AnimeEpisode) => details && guardPartyLeave(`Playing ${item.title} episode ${ep.number}`, () => playAnime(full, details, ep, 0))
+  const play = (ep: AnimeEpisode) => details && guardPartyLeave(`Playing ${item.title} episode ${ep.number}`, () => { playAnime(full, details, ep, 0); revealPlayer() })
+  const playingTitle = usePlayer(s => s.open && !!s.item && showKey(s.item) === showKey(item))
+  const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
   const resumeEp = details?.episodes.find(e => Math.floor(Number(e.number)) === recent?.resumeEpisode) ?? details?.episodes[0]
 
   return (
     <div className="page details has-inspector">
+      <PlayerSlot item={item} />
+      <div className="details-layout">
       <div className="details-main">
-        <section className="details-hero anime">
+        <section className={cx('details-hero anime', playingTitle && 'is-compact')}>
           {full.posterPath && <img className="details-backdrop blurred" src={full.posterPath} alt="" />}
           <div className="hero-scrim" />
           <div className="details-hero-body">
@@ -72,10 +79,10 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
                 <button className="btn" onClick={() => toast(toggle(full) ? 'Added to favourites' : 'Removed from favourites')}>
                   <Icon name="heart" size={14} fill={favorite} />{favorite ? 'In Favourites' : 'Favourite'}
                 </button>
+                <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(full)}>
+                  <Icon name="gear" size={14} />Anime Settings
+                </button>
               </div>
-              <IntroTimes item={item}
-                episodeLabel={resumeEp ? `E${resumeEp.number}` : null}
-                lookup={details?.identity && resumeEp ? () => window.vela.skip.anime(details.identity!, resumeEp.number, 0) : null} />
             </div>
           </div>
         </section>
@@ -111,6 +118,7 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
           })}
         </div>
       </aside>
+      </div>
     </div>
   )
 }

@@ -8,8 +8,11 @@ import { usePlayer } from '@/stores/player'
 import { toast } from '@/stores/ui'
 import { seasonsOf } from './actions'
 import { cx } from '@/lib/format'
-import { IntroTimes } from '@/components/IntroTimes'
+import { showKey } from '@shared/introSkip'
 import { guardPartyLeave } from '../party/ConfirmDialog'
+import { PlayerSlot, revealPlayer } from './PlayerSlot'
+import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
+import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
 
 export function DetailsPage({ item }: { item: MediaItem }) {
   const [tv, setTv] = useState<TvDetails | null>(null)
@@ -23,7 +26,9 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   const progress = useLibrary(s => s.watchProgress)
   const recent = useLibrary(s => s.recents.find(r => r.tmdbId === item.tmdbId && r.type === item.type))
   const startTmdb = usePlayer(s => s.playTmdb)
-  const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => startTmdb(...args))
+  const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => { startTmdb(...args); revealPlayer() })
+  const playing = usePlayer(s => s.open && !!s.item && showKey(s.item) === showKey(item))
+  const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
 
   useEffect(() => {
     let live = true
@@ -70,8 +75,10 @@ export function DetailsPage({ item }: { item: MediaItem }) {
 
   return (
     <div className={cx('page details', item.type === 'tv' && 'has-inspector')}>
+      <PlayerSlot item={item} />
+      <div className="details-layout">
       <div className="details-main">
-        <section className="details-hero">
+        <section className={cx('details-hero', playing && 'is-compact')}>
           {item.backdropPath && <img className="details-backdrop" src={imageUrl(item.backdropPath, 'w1280')} alt="" />}
           <div className="hero-scrim" />
           <div className="details-hero-body">
@@ -86,17 +93,11 @@ export function DetailsPage({ item }: { item: MediaItem }) {
                 <button className="btn" onClick={() => toast(toggle(item) ? 'Added to favourites' : 'Removed from favourites')}>
                   <Icon name="heart" size={14} fill={favorite} />{favorite ? 'In Favourites' : 'Favourite'}
                 </button>
+                <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons.map(s => s.seasonNumber))}>
+                  <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie' : 'Show'} Settings
+                </button>
                 <button className="btn btn-icon" aria-label="View on TMDB" title="View on TMDB" onClick={() => window.vela.openExternal(`https://www.themoviedb.org/${item.type}/${item.tmdbId}`)}><Icon name="info" size={15} /></button>
               </div>
-              {item.type === 'tv' && (() => {
-                // Found times are per episode: show the one you'd resume.
-                const s = recent?.resumeSeason ?? seasons[0]?.seasonNumber ?? 1
-                const e = recent?.resumeEpisode ?? 1
-                return <IntroTimes item={item} episodeLabel={`S${s} · E${e}`} lookup={async () => {
-                  const ids = await tmdb<{ imdb_id?: string }>(`/tv/${item.tmdbId}/external_ids`).catch((): { imdb_id?: string } => ({}))
-                  return window.vela.skip.tv(item.tmdbId, ids.imdb_id ?? '', s, e, 0, item.title, item.year)
-                }} />
-              })()}
             </div>
           </div>
         </section>
@@ -155,6 +156,7 @@ export function DetailsPage({ item }: { item: MediaItem }) {
           </div>
         </aside>
       )}
+      </div>
     </div>
   )
 }

@@ -17,6 +17,7 @@ import { aniSkip, movieSkip, skipDb, skipDbAnimeId, tmdbAnimeId, tvSkip } from '
 import { mergeSegmentSources } from '@shared/introSkip'
 import { accountCall, accountStatus } from './account'
 import { openSystemCaptionSettings, systemCaptionStyle } from './captionStyle'
+import { cancelRead, readFeatures, segmentReaderAvailable } from './segments/reader'
 
 const DEFAULT_TMDB_CREDENTIAL = 'ce5e1892fe2fdf9006a6b4dfabe1fea4'
 const PROTOCOLS = ['vela', 'vixscr'] // vixscr:// kept so old links still open
@@ -211,6 +212,9 @@ function registerIpc() {
     const fallback = await aniSkip(clean, String(episode).slice(0, 10), length)
     return mergeSegmentSources(length, primary, fallback)
   })
+  ipcMain.handle('segments:available', () => segmentReaderAvailable())
+  ipcMain.handle('segments:read', (_e, req: unknown) => readFeatures(req as Parameters<typeof readFeatures>[0]))
+  ipcMain.on('segments:cancel', (_e, id: unknown) => cancelRead(id))
   ipcMain.handle('fetch-text', (_e, url: string, headers: Record<string, string>) => getText(url, { 'User-Agent': DESKTOP_UA, ...headers }))
   ipcMain.handle('check-server', async (_e, url: string) => {
     try { const r = await getResponse(url, { 'User-Agent': DESKTOP_UA }, 8000); r.body?.cancel().catch(() => {}); return true } catch { return false }

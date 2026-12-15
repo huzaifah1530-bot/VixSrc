@@ -23,6 +23,7 @@ import { UpdateDialog, useUpdate } from './features/update/UpdateDialog'
 import { ConfirmDialog } from './features/party/ConfirmDialog'
 import { StatusPill } from './components/StatusPill'
 import { requestSync } from './lib/syncStatus'
+import { TitleSettingsHost } from './features/titlesettings/TitleSettingsDialog'
 
 const useJoinDialog = create<{ open: boolean }>(() => ({ open: false }))
 
@@ -30,7 +31,7 @@ function runCommand(cmd: MenuCommand) {
   const nav = useNav.getState()
   const player = usePlayer.getState()
   // Browsing while a video is open shrinks it into the mini-player.
-  const playerOpen = player.open && !player.minimized
+  const playerOpen = player.open && !player.minimized && !player.docked
   switch (cmd) {
     case 'home': case 'anime': case 'favorites':
       if (cmd === 'anime' && !useSettings.getState().animeEnabled) return
@@ -69,7 +70,7 @@ export function App() {
   const perf = useSettings(s => s.performanceMode)
   const ultra = useSettings(s => s.ultraPerformanceMode)
   const animeEnabled = useSettings(s => s.animeEnabled)
-  const playerOpen = usePlayer(s => s.open && !s.minimized)
+  const playerOpen = usePlayer(s => s.open && !s.minimized && !s.docked)
   const miniPlayer = usePlayer(s => s.open && s.minimized)
   const playerMounted = usePlayer(s => s.open)
   const joinOpen = useJoinDialog(s => s.open)
@@ -150,6 +151,7 @@ export function App() {
       <OfferDialog />
       <UpdateDialog />
       {joinOpen && <JoinPartyDialog onClose={() => useJoinDialog.setState({ open: false })} />}
+      <TitleSettingsHost />
       <ContextMenuHost />
       <Toast />
       <StatusPill />

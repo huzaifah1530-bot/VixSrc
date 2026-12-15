@@ -225,7 +225,8 @@ struct CaptionTiming: Codable, Hashable, Sendable {
     var enabled = false
     var offset: Double = 0
 
-    static let range: ClosedRange<Double> = -30...30
+    /// Wide enough for any real mismatch; the box in the timing control takes any value in it.
+    static let range: ClosedRange<Double> = -600...600
 
     static func describe(_ offset: Double) -> String {
         let value = abs(offset)

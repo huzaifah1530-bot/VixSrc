@@ -14,13 +14,15 @@ export interface SettingsPage {
   /** Current value shown on the right of the row. */
   value?: string
   sections?: MenuSection[]
+  /** A page with its own controls (e.g. a number box) instead of a list of choices. */
+  render?: (close: () => void) => ReactNode
   /** Rows without pages act immediately (e.g. a toggle or an external link). */
   onSelect?: () => void
   external?: boolean
   toggle?: boolean
 }
 
-export function PlayerSettingsMenu({ pages, onOpenChange }: { pages: SettingsPage[]; onOpenChange?: (open: boolean) => void }) {
+export function PlayerSettingsMenu({ pages, onOpenChange, placement = 'down' }: { pages: SettingsPage[]; onOpenChange?: (open: boolean) => void; placement?: 'down' | 'up' }) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -46,18 +48,19 @@ export function PlayerSettingsMenu({ pages, onOpenChange }: { pages: SettingsPag
   const current = pages.find(p => p.id === page)
   return (
     <div className="menu-anchor" ref={ref}>
-      <button className={cx('round-btn', open && 'is-open')} aria-label="Settings" title="Settings" aria-haspopup="menu" aria-expanded={open}
+      <button className={cx('ctl', open && 'is-open')} aria-label="Settings" title="Settings" aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpenState(!open)}>
-        <Icon name="gear" size={17} />
+        <Icon name="gear" size={18} />
       </button>
       {open && (
-        <div className="menu popover glass-strong player-settings" role="menu">
-          {current?.sections ? (
+        <div className={cx('menu popover glass-strong player-settings', placement === 'up' && 'is-up')} role="menu">
+          {current?.sections || current?.render ? (
             <div key={current.id} className="player-settings-page is-sub">
               <button className="player-settings-back" onClick={() => setPage(null)}>
                 <Icon name="chevronLeft" size={14} stroke={2.4} /><span>{current.label}</span>
               </button>
-              {current.sections.map((section, i) => (
+              {current.render?.(() => setOpenState(false))}
+              {current.sections?.map((section, i) => (
                 <div key={i}>
                   {section.title && <div className="menu-label">{section.title}</div>}
                   {section.choices.map(c => (
@@ -75,7 +78,7 @@ export function PlayerSettingsMenu({ pages, onOpenChange }: { pages: SettingsPag
               {pages.map(p => (
                 <button key={p.id} role="menuitem" className="player-settings-row"
                   onClick={() => {
-                    if (p.sections) { setPage(p.id); return }
+                    if (p.sections || p.render) { setPage(p.id); return }
                     p.onSelect?.()
                     if (!p.toggle) setOpenState(false)
                   }}>
@@ -84,7 +87,7 @@ export function PlayerSettingsMenu({ pages, onOpenChange }: { pages: SettingsPag
                   {p.toggle
                     ? <span className={cx('switch small', p.value === 'On' && 'is-on')} aria-hidden="true"><span /></span>
                     : p.value && <span className="player-settings-value">{p.value}</span>}
-                  {p.sections && <Icon name="chevronRight" size={12} stroke={2.4} />}
+                  {(p.sections || p.render) && <Icon name="chevronRight" size={12} stroke={2.4} />}
                   {p.external && <Icon name="external" size={13} />}
                 </button>
               ))}

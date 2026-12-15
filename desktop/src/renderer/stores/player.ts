@@ -9,6 +9,9 @@ import { toast } from './ui'
 import { animeSlug, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
 import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
+import { titleSettingsOf } from './titleSettings'
+import { showKey } from '@shared/introSkip'
+import { useDock } from './dock'
 
 /** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
 export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
@@ -32,6 +35,8 @@ interface PlayerState {
   open: boolean
   /** Playing in the corner while the user browses (the player stays mounted). */
   minimized: boolean
+  /** Laid over the details page's picture instead of filling the window. */
+  docked: boolean
   kind: 'tmdb' | 'anime'
   item: MediaItem | null
   subtitle: string | null
@@ -62,6 +67,10 @@ interface PlayerState {
   /** Leave the full player but keep watching in the mini-player. */
   minimize: () => void
   expand: () => void
+  /** The page's picture scrolled away or the page was left: carry on in the corner. */
+  undockToMini: () => void
+  /** The page's picture is back in view: carry on inside the page. */
+  redock: () => void
   close: () => void
 }
 
@@ -109,6 +118,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const keys = Object.keys(prefs)
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_SOURCE_PREFS))) delete prefs[k]
     useSettings.getState().set({ sourcePrefs: prefs })
+  }
+
+  /** Inline on the details page when it's open for this title; a viewer already in the full window stays there. */
+  const dockFor = (item: MediaItem) => {
+    const s = get()
+    if (s.open && !s.minimized && !s.docked) return false
+    return useDock.getState().key === showKey(item)
   }
 
   const resetPlayback = () => {
@@ -196,10 +212,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     try {
       const sources = await window.vela.anime.streams(server.base, anime.episode.ids)
       if (gen !== generation) return
+      // The show's own Sub / Dub choice (Show Settings) wins over the last one picked in the player.
+      const titleSettings = titleSettingsOf(get().item)
+      const audio = titleSettings?.audio.enabled ? titleSettings.audio.track : preferredAudio
       const idx = Math.max(0,
-        sources.findIndex(s => s.audio === preferredAudio && s.quality === preferredQuality) >= 0
-          ? sources.findIndex(s => s.audio === preferredAudio && s.quality === preferredQuality)
-          : sources.findIndex(s => s.audio === preferredAudio))
+        sources.findIndex(s => s.audio === audio && s.quality === preferredQuality) >= 0
+          ? sources.findIndex(s => s.audio === audio && s.quality === preferredQuality)
+          : sources.findIndex(s => s.audio === audio))
       set({ resolving: false, status: null, sources })
       loadSource(idx)
     } catch (err) {
@@ -209,7 +228,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   return {
-    open: false, minimized: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
+    open: false, minimized: false, docked: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
     serverIndex: 0, sources: [], sourceIndex: 0, embedUrl: null, resolving: false,
     status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0,
 
@@ -221,7 +240,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // on the first server in Settings (the user's order).
       const sameTitle = get().kind === 'tmdb' && get().item?.tmdbId === item.tmdbId && get().item?.type === item.type
       set({
-        ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
+        docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
         serverIndex: serverIndex ?? (sameTitle ? get().serverIndex : 0),
         progressId, resumeAt: resumeFor(progressId)
       })
@@ -235,7 +254,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const generic = episode.title === `Episode ${episode.number}`
       useLibrary.getState().addRecent(item, 1, n, generic ? null : episode.title)
       set({
-        ...resetPlayback(), open: true, minimized: false, kind: 'anime', item, tv: null,
+        docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'anime', item, tv: null,
         anime: { details, episode, serverIndex, slugs: slugs ?? { [serverIndex]: animeSlug(item) ?? details.show.slug } },
         serverIndex,
         subtitle: generic ? `Episode ${episode.number}` : `E${episode.number} — ${episode.title}`,
@@ -347,9 +366,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
       get().playTmdb(item, nextTv, serverIndex)
     },
 
-    minimize: () => { if (get().open) set({ minimized: true }) },
-    expand: () => { if (get().open) set({ minimized: false }) },
-    close: () => set({ ...resetPlayback(), open: false, minimized: false })
+    // Leaving the full window goes back into the page when it's the one for this title, else to the corner.
+    minimize: () => {
+      const { open, item } = get()
+      if (!open) return
+      if (item && useDock.getState().key === showKey(item)) set({ docked: true, minimized: false })
+      else set({ minimized: true, docked: false })
+    },
+    expand: () => { if (get().open) set({ minimized: false, docked: false }) },
+    undockToMini: () => { if (get().open && get().docked) set({ docked: false, minimized: true }) },
+    redock: () => {
+      const { open, item, minimized } = get()
+      if (open && minimized && item && useDock.getState().key === showKey(item)) set({ docked: true, minimized: false })
+    },
+    close: () => set({ ...resetPlayback(), open: false, minimized: false, docked: false })
   }
 })
 
