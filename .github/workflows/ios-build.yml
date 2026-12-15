@@ -8,12 +8,18 @@ on:
       - ".github/workflows/ios-build.yml"
   workflow_dispatch: {}
 
+# A newer push to the same branch replaces a build still running.
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ipa:
     name: Build unsigned .ipa
-    # Intel macOS 26 image: shorter queues than the xcode-27 (arm64) image.
-    # The app only needs the iOS 26 SDK (Liquid Glass, SpeechAnalyzer); the
-    # iOS 27 decoded-audio API is no longer used (see HLSStreamReader.swift).
+    # Intel macOS 26 image: the arm64 images often wait 15+ minutes for a
+    # runner (or fail to get one). Homebrew no longer ships Intel bottles,
+    # so nothing below is installed with brew.
+    # The app only needs the iOS 26 SDK (Liquid Glass, SpeechAnalyzer).
     runs-on: macos-26-intel
 
     steps:
@@ -29,12 +35,32 @@ jobs:
           swift --version
           xcodebuild -showsdks | grep -i "iphoneos26"
 
+      # XcodeGen's own prebuilt (universal) release, pinned and checksummed,
+      # instead of Homebrew, which can spend half an hour updating/compiling.
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          XCODEGEN_VERSION: "2.49.1"
+          XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate Xcode project
         working-directory: ios/VixScr
         run: xcodegen generate
+
+      # Swift packages (MPVKit's FFmpeg / mpv frameworks are ~100+ MB) are
+      # kept between runs instead of downloaded every build.
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: ios/VixScr/build/SourcePackages
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/VixScr/project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
 
       - name: Build for iOS (unsigned, no code signing)
         working-directory: ios/VixScr

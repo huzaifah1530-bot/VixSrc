@@ -287,11 +287,19 @@ final class VideoPlayerManager {
         let track = externalSubtitles[index]
         if remember { rememberCaption(.external(track.label)) }
         subtitleTask = Task { [weak self] in
-            var request = URLRequest(url: track.url)
-            request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
-            if !track.referer.isEmpty { request.setValue(track.referer, forHTTPHeaderField: "Referer") }
-            guard let (data, _) = try? await URLSession.shared.data(for: request), !Task.isCancelled else { return }
-            let cues = WebVTT.parse(String(decoding: data, as: UTF8.self))
+            let text: String
+            if track.url.scheme == SubDL.scheme {
+                // SubDL: a zip (or one file of a season pack), unpacked here.
+                guard let downloaded = try? await SubDL.text(for: track.url), !Task.isCancelled else { return }
+                text = downloaded
+            } else {
+                var request = URLRequest(url: track.url)
+                request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
+                if !track.referer.isEmpty { request.setValue(track.referer, forHTTPHeaderField: "Referer") }
+                guard let (data, _) = try? await URLSession.shared.data(for: request), !Task.isCancelled else { return }
+                text = String(decoding: data, as: UTF8.self)
+            }
+            let cues = WebVTT.parse(text)
             guard let self, self.selectedExternalSubtitleIndex == index else { return }
             self.externalCues = cues
             self.updateCaption(at: self.currentTime)
