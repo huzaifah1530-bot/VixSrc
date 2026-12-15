@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { AnimeServer, IntroOverride, StreamServer } from '@shared/types'
+import type { AnimeServer, IntroOverride, SourcePreference, StreamServer } from '@shared/types'
 import { legacySettings } from '@/lib/legacy'
 import { uuid } from '@/lib/format'
 
@@ -56,6 +56,8 @@ export interface SettingsState {
   introOverrides: Record<string, IntroOverride>
   /** Direction of the player's Rotate button. */
   rotateClockwise: boolean
+  /** Last source chosen per movie / show, keyed `movie:<tmdbId>` or `tv:<tmdbId>`. */
+  sourcePrefs: Record<string, SourcePreference>
   set: (patch: Partial<Omit<SettingsState, 'set'>>) => void
 }
 
@@ -81,6 +83,7 @@ export const useSettings = create<SettingsState>()(
       autoSkipIntro: false,
       introOverrides: {},
       rotateClockwise: true,
+      sourcePrefs: {},
       ...(fresh ? legacySettings() : {}),
       set: patch => set(patch)
     }),

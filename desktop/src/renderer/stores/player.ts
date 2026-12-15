@@ -7,6 +7,7 @@ import { isTorrentio, useSettings } from './settings'
 import { useLibrary } from './library'
 import { toast } from './ui'
 import { animeSlug, tmdb } from '@/lib/tmdb'
+import { closestSource } from '@shared/sourceMatch'
 
 /** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
 export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
@@ -79,7 +80,36 @@ function embedFor(item: MediaItem, tv: TvContext | null, index: number): string 
   return item.type === 'movie' ? `${base}/movie/${item.tmdbId}` : tv ? `${base}/tv/${item.tmdbId}/${tv.season}/${tv.episode}` : null
 }
 
+/** One remembered source per movie / show (not per episode). */
+const sourcePrefKey = (item: MediaItem) => `${item.type}:${item.tmdbId}`
+const MAX_SOURCE_PREFS = 500
+
 export const usePlayer = create<PlayerState>((set, get) => {
+  /** The source closest to the one last chosen for this title on this server, else the top one. */
+  const preferredIndex = (sources: ResolvedStream[]) => {
+    const { item, kind, serverIndex } = get()
+    if (!item || kind !== 'tmdb') return 0
+    const server = useSettings.getState().servers[serverIndex]
+    const pref = useSettings.getState().sourcePrefs?.[sourcePrefKey(item)]
+    if (!server || pref?.server !== server.id) return 0
+    return Math.max(0, closestSource(sources, pref))
+  }
+
+  /** The viewer chose `source`: remember it for this movie / show. */
+  const rememberSource = (source: ResolvedStream) => {
+    const { item, kind, serverIndex } = get()
+    const server = useSettings.getState().servers[serverIndex]
+    if (!item || kind !== 'tmdb' || !server) return
+    const key = sourcePrefKey(item)
+    const prefs = { ...useSettings.getState().sourcePrefs }
+    delete prefs[key]
+    prefs[key] = { server: server.id, name: source.name, ...(source.release ? { release: source.release } : {}) }
+    // Oldest first in insertion order: keep the most recent ones.
+    const keys = Object.keys(prefs)
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_SOURCE_PREFS))) delete prefs[k]
+    useSettings.getState().set({ sourcePrefs: prefs })
+  }
+
   const resetPlayback = () => {
     generation++
     window.vela.setPlaybackHeaders(null)
@@ -129,7 +159,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (gen !== generation) return
       if (!sources.length) throw new Error('Real-Debrid has no cached copy of this yet. Try another server.')
       set({ resolving: false, status: null, sources })
-      loadSource(0)
+      loadSource(preferredIndex(sources))
     } catch (err) {
       if (gen === generation) set({ resolving: false, status: null, error: `${name}: ${ipcMessage(err)}` })
     }
@@ -149,7 +179,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (gen !== generation) return
     if (sources.length) {
       set({ resolving: false, status: null, sources })
-      loadSource(0)
+      loadSource(preferredIndex(sources))
     } else {
       set({ resolving: false, status: null, embedUrl: url })
     }
@@ -242,6 +272,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!s) return
       if (s.audio) preferredAudio = s.audio
       if (s.quality) preferredQuality = s.quality
+      rememberSource(s)
       set({ resumeAt: resumeFor(get().progressId) })
       loadSource(index)
     },

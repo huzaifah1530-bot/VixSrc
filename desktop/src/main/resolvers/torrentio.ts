@@ -158,7 +158,7 @@ function describe(s: TorrentioStream, order: number) {
   const ext = /\.([a-z0-9]{2,4})$/i.exec(filename)?.[1]?.toLowerCase() ?? ''
 
   const resolution = ((s.name ?? '').split('\n')[1] ?? '').trim().replace(/^4k/i, '4K')
-  const source = /\b(WEB-?DL|WEB-?Rip|Blu-?Ray|BDRip|BRRip|HDTV|DVDRip|HDRip)\b/i.exec(text)?.[1]
+  const source = sourceTag(text)
   const codec = /\b(x265|h\.?265|HEVC)\b/i.test(text) ? 'HEVC' : /\bAV1\b/i.test(text) ? 'AV1' : /\b(x264|h\.?264|AVC)\b/i.test(text) ? 'H.264' : undefined
   const good = GOOD_AUDIO.test(text) || /\bYTS\b/i.test(text) // YTS encodes are AAC
   const bad = BAD_AUDIO.test(text)
@@ -178,9 +178,32 @@ function describe(s: TorrentioStream, order: number) {
     ext,
     foreign,
     release: text,
-    label: [resolution || 'Unknown quality', source, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
-    rank: [resRank, (direct ? 0 : 0.5) + (codec === 'HEVC' ? 0.25 : 0), order]
+    label: [resolution || 'Unknown quality', source?.label, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
+    // Resolution first, then how the release was made (BluRay > WEB-DL >
+    // WEBRip > HDTV), then audio Chromium plays as it is and video codec.
+    rank: [resRank, source?.tier ?? UNTAGGED_TIER, (direct ? 0 : 0.5) + (codec === 'HEVC' ? 0.25 : 0), order]
   }
+}
+
+/**
+ * How a release was made, best first. Remuxes are dropped (too big) and
+ * cam / telesync copies are filtered by Torrentio.
+ */
+const SOURCE_TIERS: [RegExp, string, number][] = [
+  [/\b(Blu-?Ray|BDRip)\b/i, 'BluRay', 0],
+  [/\bBRRip\b/i, 'BRRip', 0.5],
+  [/\bWEB-?DL\b/i, 'WEB-DL', 1],
+  [/\bWEB-?Rip\b/i, 'WEBRip', 2],
+  // Scene "WEB" releases are untouched streaming-service downloads.
+  [/[\s.[(_-]WEB[\s.\])_-]/i, 'WEB', 1],
+  [/\bHDTV\b/i, 'HDTV', 3],
+  [/\b(DVDRip|HDRip)\b/i, 'DVDRip', 3.5]
+]
+const UNTAGGED_TIER = 2.5
+
+function sourceTag(text: string): { label: string; tier: number } | undefined {
+  for (const [re, label, tier] of SOURCE_TIERS) if (re.test(text)) return { label, tier }
+  return undefined
 }
 
 export async function torrentioStreams(imdbId: unknown, season: unknown, episode: unknown): Promise<ResolvedStream[]> {
@@ -209,7 +232,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
   // Dubbed / multi-language files only when there's no English-only one.
   const english = all.filter(x => !x.d.foreign)
   return (english.length ? english : all)
-    .sort((a, b) => a.d.rank[0] - b.d.rank[0] || a.d.rank[1] - b.d.rank[1] || a.d.rank[2] - b.d.rank[2])
+    .sort((a, b) => a.d.rank[0] - b.d.rank[0] || a.d.rank[1] - b.d.rank[1] || a.d.rank[2] - b.d.rank[2] || a.d.rank[3] - b.d.rank[3])
     // Re-uploads of the same release look identical in the menu; keep the best-ranked one.
     .filter(x => !seen.has(x.d.label) && !!seen.add(x.d.label))
     .slice(0, MAX_SOURCES)
@@ -217,7 +240,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
       const id = `torrentio:${++nextId}`
       const format: ResolvedStream['format'] = d.ext === 'mkv' ? 'mkv' : d.ext === 'webm' ? 'webm' : 'mp4'
       links.set(id, { link: st.url!, format, release: d.release })
-      return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format } satisfies ResolvedStream
+      return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format, release: d.release } satisfies ResolvedStream
     })
 }
 

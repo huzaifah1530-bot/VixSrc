@@ -86,6 +86,16 @@ export interface ResolvedStream {
    * returns its link, `url` equals `id` (a placeholder, not playable).
    */
   debrid?: boolean
+  /** Release and file name (Torrentio), for matching a remembered source. */
+  release?: string
+}
+
+/** The source a viewer last chose for a movie or show (see shared/sourceMatch.ts). */
+export interface SourcePreference {
+  /** Server id the source belongs to. */
+  server: string
+  name: string
+  release?: string
 }
 
 /** What the player gets for a Torrentio source once Real-Debrid has the file. */
