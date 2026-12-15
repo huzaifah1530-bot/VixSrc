@@ -6,8 +6,11 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DebridStatus, ResolvedStream } from '@shared/types'
+import type { DebridStatus, ExternalSubtitle, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
+import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
+import { closeRemux, embeddedSubtitles, focusFile, openRemux, remoteSubtitle } from '../media/remux'
+import { subdlSearch, subdlText, type SubdlCandidate } from '../subtitles/subdl'
 
 const BASE = 'https://torrentio.strem.fun'
 // Remuxes are huge and carry TrueHD/DTS; Dolby Vision-only, 3D and cam
@@ -43,33 +46,6 @@ async function rdJson<T>(path: string, key: string): Promise<T> {
 }
 const rdUser = (key: string) => rdJson<RdUser>('user', key)
 
-/**
- * Real-Debrid's HLS conversion of a download (H.264 + AAC), for files whose
- * audio Chromium can't decode. Same as the iOS app (RealDebrid.appleStream).
- */
-async function appleStream(download: URL, key: string): Promise<string> {
-  // Download links look like https://…download.real-debrid.com/d/<id>/<file>.
-  const direct = /^\/d\/([A-Za-z0-9]+)\//.exec(download.pathname)?.[1]
-  if (direct) { const url = await transcode(direct, key).catch(() => null); if (url) return url }
-  const list = await rdJson<{ id?: string; download?: string }[]>('downloads?limit=50', key)
-  const id = list.find(d => d.download === download.href)?.id
-  if (!id) throw new Error('Real-Debrid couldn’t find this download.')
-  return transcode(id, key)
-}
-
-/**
- * Real-Debrid's "original" HLS stream: the same video with the audio
- * converted to AAC. It starts in a couple of seconds. (The other qualities,
- * "high", "medium"…, re-encode the video and take a minute or more to start.)
- */
-async function transcode(id: string, key: string): Promise<string> {
-  if (!/^[A-Za-z0-9]+$/.test(id)) throw new Error('Invalid Real-Debrid download id.')
-  const apple = (await rdJson<{ apple?: Record<string, string> }>(`streaming/transcode/${id}`, key)).apple ?? {}
-  const url = apple.original
-  if (!url || !url.startsWith('https://')) throw new Error('Real-Debrid can’t convert this file.')
-  return url
-}
-
 const statusFor = (u: RdUser): DebridStatus =>
   ({ connected: true, username: u.username, premium: u.type === 'premium', expiration: u.expiration ?? null })
 
@@ -99,11 +75,60 @@ export function clearDebridToken(): void {
 // ── Streams ──────────────────────────────────────────────────────────
 interface TorrentioStream { name?: string; title?: string; url?: string; behaviorHints?: { filename?: string } }
 
-/**
- * Opaque source id → Torrentio /resolve/ URL, and whether the file can play
- * as-is (otherwise Real-Debrid's HLS conversion is used). Replaced on every lookup.
- */
-const links = new Map<string, { link: string; direct: boolean; h264: boolean; format: ResolvedStream['format'] }>()
+/** Opaque source id → Torrentio /resolve/ URL. Replaced on every lookup. */
+const links = new Map<string, { link: string; format: ResolvedStream['format']; release: string }>()
+
+// ── Subtitles from OpenSubtitles (Stremio's addon) ──────────────────
+// For files with no subtitle track of their own. Ones made for the same
+// release are listed first, since their timing matches.
+interface OpenSubtitle { url?: string; lang?: string; movieReleaseName?: string; subtitleFileName?: string; releaseGroup?: string }
+let openSubtitles: OpenSubtitle[] = []
+const MAX_OPEN_SUBTITLES = 6
+
+async function fetchOpenSubtitles(path: string): Promise<OpenSubtitle[]> {
+  try {
+    const res = await fetch(`https://opensubtitles-v3.strem.io/subtitles/${path}.json`, {
+      headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000)
+    })
+    const json = (await res.json()) as { subtitles?: OpenSubtitle[] }
+    return (json.subtitles ?? []).filter(s => s.lang === 'eng' && typeof s.url === 'string' && /^https:\/\//.test(s.url))
+  } catch { return [] }
+}
+
+const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !/^(the|and|mkv|mp4|srt|zip)$/.test(w)))
+/** Release group: "…WEB.H264-CAKES[EZTVx.to].mkv" → "cakes". */
+const group = (s: string) => /-([a-z0-9]+)(?:\[[^\]]*\])?(?:\.[a-z0-9]{2,4})?\s*$/i.exec(s.trim())?.[1]?.toLowerCase()
+
+/** Orders subtitles by how well their release names match the playing file; same group first. */
+function byRelease<T>(release: string, items: T[], names: (t: T) => string[]): { item: T; same: boolean }[] {
+  const mine = words(release)
+  const myGroup = group(release.split(' ').pop() ?? release)
+  return items.map((item, i) => {
+    const list = names(item)
+    let score = 0
+    for (const w of words(list.join(' '))) if (mine.has(w)) score++
+    const same = !!myGroup && list.some(n => group(n) === myGroup || n.toLowerCase() === myGroup)
+    return { item, i, score: score + (same ? 10 : 0), same }
+  }).sort((a, b) => b.score - a.score || a.i - b.i)
+}
+
+const MAX_SUBDL = 6
+let subdlCandidates: SubdlCandidate[] = []
+
+/** SubDL (when a key is set) then OpenSubtitles, best match for this file first. */
+async function subtitlesFor(release: string, fileUrl: string): Promise<ExternalSubtitle[]> {
+  const subdl = await Promise.all(byRelease(release, subdlCandidates, c => c.releases).slice(0, MAX_SUBDL).map(async ({ item, same }, i) => ({
+    label: `English · SubDL ${i + 1}${same ? ' (this release)' : ''}${item.hi ? ' · SDH' : ''}`,
+    url: await remoteSubtitle(fileUrl, () => subdlText(item)),
+    referer: ''
+  })))
+  const seen = new Set<string>()
+  const open = byRelease(release, openSubtitles, s => [s.movieReleaseName ?? '', s.subtitleFileName ?? '', s.releaseGroup ?? ''])
+    .filter(x => !seen.has(x.item.url!) && !!seen.add(x.item.url!))
+    .slice(0, MAX_OPEN_SUBTITLES)
+    .map(({ item, same }, i) => ({ label: `English · OpenSubtitles ${i + 1}${same ? ' (this release)' : ''}`, url: item.url!, referer: '' }))
+  return [...subdl, ...open]
+}
 let nextId = 0
 
 const GOOD_AUDIO = /\b(AAC|Opus|MP3|FLAC)\b/i
@@ -141,8 +166,8 @@ function describe(s: TorrentioStream, order: number) {
   const size = /💾\s*([\d.]+\s*[KMGT]B)/u.exec(info)?.[1]
   const foreign = isForeign(text, languages)
 
-  // Known-good audio plays as the original file; anything else goes through
-  // Real-Debrid's conversion, so it ranks a little lower (lower quality).
+  // Known-good audio plays as the original file; anything else needs FFmpeg
+  // to convert the audio, so it ranks a little lower (more work, same picture).
   const direct = good && !bad
   const resRank = (/1080/.test(resolution) ? 0 : /720/.test(resolution) ? 1 : /4K|2160/i.test(resolution) ? 2 : /480/.test(resolution) ? 3 : 4) +
     (/HDR|DV/i.test(resolution) ? 0.5 : 0) // HDR looks washed out on most SDR screens
@@ -152,9 +177,7 @@ function describe(s: TorrentioStream, order: number) {
     playable: !!s.url && !UNPLAYABLE.has(ext) && !/\bREMUX\b/i.test(text),
     ext,
     foreign,
-    direct,
-    // Untagged releases are almost always H.264.
-    h264: codec === undefined || codec === 'H.264',
+    release: text,
     label: [resolution || 'Unknown quality', source, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
     rank: [resRank, (direct ? 0 : 0.5) + (codec === 'HEVC' ? 0.25 : 0), order]
   }
@@ -169,12 +192,14 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
   if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
   const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
 
+  const subs = Promise.all([fetchOpenSubtitles(path), episodePath ? subdlSearch(imdbId, s, e) : subdlSearch(imdbId)])
   const res = await fetch(`${BASE}/${OPTIONS}|realdebrid=${key}/stream/${path}.json`, {
     headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
     signal: AbortSignal.timeout(25_000)
   })
   if (!res.ok) throw new Error(`Torrentio returned HTTP ${res.status}.`)
   const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
+  ;[openSubtitles, subdlCandidates] = await subs
 
   links.clear()
   const seen = new Set<string>()
@@ -191,7 +216,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
     .map(({ st, d }) => {
       const id = `torrentio:${++nextId}`
       const format: ResolvedStream['format'] = d.ext === 'mkv' ? 'mkv' : d.ext === 'webm' ? 'webm' : 'mp4'
-      links.set(id, { link: st.url!, direct: d.direct, h264: d.h264, format })
+      links.set(id, { link: st.url!, format, release: d.release })
       return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format } satisfies ResolvedStream
     })
 }
@@ -205,7 +230,7 @@ function placeholderError(path: string): string {
   return 'Real-Debrid couldn’t prepare this file.'
 }
 
-export async function torrentioResolve(id: unknown): Promise<{ url: string; format: ResolvedStream['format'] }> {
+export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> {
   const entry = typeof id === 'string' ? links.get(id) : undefined
   const key = savedToken()
   if (!entry || !key) throw new Error('This stream has expired. Reload to try again.')
@@ -217,10 +242,24 @@ export async function torrentioResolve(id: unknown): Promise<{ url: string; form
   const target = new URL(location, entry.link)
   if (target.hostname.endsWith('strem.fun')) throw new Error(placeholderError(target.pathname))
   if (target.protocol !== 'https:') throw new Error('Real-Debrid returned an insecure link.')
-  if (!entry.direct && entry.h264) {
-    // Audio Chromium may not decode: play Real-Debrid's AAC version, else the file itself.
-    const hls = await appleStream(target, key).catch(() => null)
-    if (hls) return { url: hls, format: 'hls' }
+
+  // Read the file's real tracks. Chromium plays it directly when it can
+  // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
+  // converts just the audio into a local HLS stream.
+  focusFile(target.href)
+  const external = await subtitlesFor(entry.release, target.href)
+  if (!ffmpegDir()) return { url: target.href, format: entry.format, subtitles: external }
+  let plan: PlaybackPlan
+  try { plan = planPlayback(await probe(target.href)) } catch (err) {
+    // An unplayable codec is final; a failed probe still gets a direct try.
+    if (/can’t play|no video/.test((err as Error).message)) throw err
+    return { url: target.href, format: entry.format, subtitles: external }
   }
-  return { url: target.href, format: entry.format }
+  // The file's own subtitle tracks first (timed for it), then OpenSubtitles.
+  const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
+  if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
+  return { url: await openRemux(target.href, plan), format: 'hls', subtitles }
 }
+
+/** The player moved off Torrentio: stop any local conversion. */
+export function torrentioRelease(): void { closeRemux() }

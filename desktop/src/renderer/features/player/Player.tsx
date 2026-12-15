@@ -160,7 +160,10 @@ export function Player() {
     // Probed streams say what they are; others are guessed from the URL.
     const isHls = sourceIsHls(source)
     if (isHls && Hls.isSupported()) {
-      const h = new Hls({ enableWorker: true, maxBufferLength: 45, startFragPrefetch: true })
+      // Torrentio's local stream makes segments on request: start loading at
+      // the resume point, not at 0:00 followed by a seek.
+      const resumeAt = usePlayer.getState().resumeAt
+      const h = new Hls({ enableWorker: true, maxBufferLength: 45, startFragPrefetch: true, ...(source.debrid && resumeAt > 0 ? { startPosition: resumeAt } : {}) })
       hls.current = h
       h.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
         const names = d.subtitleTracks.map(t => t.name || t.lang || 'Subtitles')
@@ -241,8 +244,21 @@ export function Player() {
     const track = source.subtitles[caption.index]
     if (!track) return
     let live = true
-    window.vela.fetchText(track.url, { Referer: track.referer }).then(t => live && setCues(parseVtt(t))).catch(() => {})
-    return () => { live = false }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // Subtitles inside a Torrentio file are read by FFmpeg in main, starting
+    // where the viewer is; keep fetching until it has read the whole file.
+    const local = track.url.startsWith('http://127.0.0.1:')
+    const load = () => {
+      const now = video.current?.currentTime ?? 0
+      const at = Math.floor(now > 1 ? now : usePlayer.getState().resumeAt)
+      window.vela.fetchText(local ? `${track.url}?at=${at}` : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
+        if (!live) return
+        setCues(parseVtt(t))
+        if (local && t.includes('NOTE vela-incomplete')) timer = setTimeout(load, 3000)
+      }).catch(() => { if (live && local) timer = setTimeout(load, 5000) })
+    }
+    load()
+    return () => { live = false; clearTimeout(timer) }
   }, [caption, source])
 
   useEffect(() => { if (video.current) { video.current.volume = volume; video.current.muted = muted } }, [volume, muted, p.loadToken])

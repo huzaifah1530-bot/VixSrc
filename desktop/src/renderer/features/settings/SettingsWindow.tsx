@@ -77,7 +77,7 @@ export function SettingsWindow() {
             {pane === 'general' && <General />}
             {pane === 'playback' && <Playback />}
             {pane === 'appearance' && <Appearance />}
-            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid /></>}
+            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid /><SubDL /></>}
             {pane === 'anime' && <AnimePane />}
             {pane === 'devices' && <DevicesPane />}
             {pane === 'data' && <DataPane />}
@@ -457,6 +457,43 @@ function RealDebrid() {
             onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connect()} />
           <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
           <button className="btn btn-primary small" disabled={busy || !token.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
+        </Field>
+      )}
+    </Group>
+  )
+}
+
+/** SubDL API key: subtitles for Torrentio files. Stored encrypted by main. */
+function SubDL() {
+  const [status, setStatus] = useState<{ connected: boolean; error?: string } | null>(null)
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { window.vela.subdl.status().then(setStatus).catch(() => setStatus({ connected: false })) }, [])
+  const connect = async () => {
+    setBusy(true)
+    try {
+      setStatus(await window.vela.subdl.setKey(key))
+      setKey('')
+      toast('SubDL connected')
+    } catch (err) {
+      toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    } finally { setBusy(false) }
+  }
+  const disconnect = async () => { await window.vela.subdl.clear(); setStatus({ connected: false }); toast('SubDL disconnected') }
+  return (
+    <Group title="SubDL subtitles" footer="Adds subtitles from SubDL to Torrentio files, alongside the file’s own tracks and OpenSubtitles. The free key allows 2,000 lookups a day. It’s stored encrypted on this PC and isn’t synced or included in backups.">
+      {status === null ? (
+        <div className="form-row"><span className="muted">Checking…</span></div>
+      ) : status.connected ? (
+        <Field label="Connected" hint={status.error}>
+          <button className="btn small" onClick={disconnect}>Disconnect</button>
+        </Field>
+      ) : (
+        <Field label="API key" hint="Free from your subdl.com account panel">
+          <input className="text-input" type="password" value={key} placeholder="Paste key" spellCheck={false} autoComplete="off"
+            onChange={e => setKey(e.target.value)} onKeyDown={e => e.key === 'Enter' && key.trim() && !busy && connect()} />
+          <button className="btn small" onClick={() => window.vela.openExternal('https://subdl.com/panel')}>Get key<Icon name="external" size={12} /></button>
+          <button className="btn btn-primary small" disabled={busy || !key.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
         </Field>
       )}
     </Group>

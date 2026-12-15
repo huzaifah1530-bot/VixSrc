@@ -2,3 +2,5 @@ node_modules/
 out/
 release/
 scripts/*.cjs
+# Downloaded by scripts/fetch-ffmpeg.mjs
+resources/ffmpeg/

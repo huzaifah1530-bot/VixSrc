@@ -83,6 +83,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const resetPlayback = () => {
     generation++
     window.vela.setPlaybackHeaders(null)
+    window.vela.torrentio.release()
     return { sources: [], sourceIndex: 0, embedUrl: null, resolving: false, status: null, error: null, rejected: [] }
   }
 
@@ -102,11 +103,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const still = () => gen === generation && get().sourceIndex === index && get().sources[index]?.id === id
     set({ resolving: true, status: 'Getting the file from Real-Debrid…' })
     try {
-      const { url, format } = await window.vela.torrentio.resolve(id)
+      const { url, format, subtitles } = await window.vela.torrentio.resolve(id)
       if (!still()) return
       set(s => ({
         resolving: false, status: null, loadToken: s.loadToken + 1,
-        sources: s.sources.map((x, i) => (i === index ? { ...x, url, format } : x))
+        sources: s.sources.map((x, i) => (i === index ? { ...x, url, format, subtitles } : x))
       }))
     } catch (err) {
       if (!still()) return

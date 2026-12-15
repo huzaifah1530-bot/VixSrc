@@ -1,7 +1,7 @@
 {
   "name": "vela",
   "productName": "Vela",
-  "version": "1.10.3",
+  "version": "1.10.4",
   "description": "Vela desktop",
   "main": "out/main/index.js",
   "private": true,
@@ -13,7 +13,8 @@
     "test:sync": "npx --yes esbuild@0.25.0 scripts/sync-test.ts --bundle --platform=node --outfile=scripts/sync-test.cjs --log-level=warning && node scripts/sync-test.cjs",
     "test:intro": "npx --yes esbuild@0.25.0 scripts/intro-skip-test.ts --bundle --platform=node --outfile=scripts/intro-skip-test.cjs --log-level=warning --alias:@shared=./src/shared && node scripts/intro-skip-test.cjs",
     "start": "electron-vite preview",
-    "dist": "electron-vite build && electron-builder --win nsis --publish never"
+    "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
+    "dist": "node scripts/fetch-ffmpeg.mjs && electron-vite build && electron-builder --win nsis --publish never"
   },
   "dependencies": {
     "@ghostery/adblocker-electron": "2.20.1",
@@ -54,6 +55,10 @@
       {
         "from": "resources/icon.png",
         "to": "icon.png"
+      },
+      {
+        "from": "resources/ffmpeg",
+        "to": "ffmpeg"
       }
     ],
     "protocols": [

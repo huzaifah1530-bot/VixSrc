@@ -18,7 +18,13 @@ const api: VelaApi & { account: AccountApi } = {
   },
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
-    resolve: id => ipcRenderer.invoke('torrentio:resolve', id)
+    resolve: id => ipcRenderer.invoke('torrentio:resolve', id),
+    release: () => ipcRenderer.send('torrentio:release')
+  },
+  subdl: {
+    status: () => ipcRenderer.invoke('subdl:status'),
+    setKey: key => ipcRenderer.invoke('subdl:set-key', key),
+    clear: () => ipcRenderer.invoke('subdl:clear')
   },
   anime: {
     list: (base, path) => ipcRenderer.invoke('anime:list', base, path),

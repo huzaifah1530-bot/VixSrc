@@ -88,6 +88,17 @@ export interface ResolvedStream {
   debrid?: boolean
 }
 
+/** What the player gets for a Torrentio source once Real-Debrid has the file. */
+export interface TorrentioPlayable {
+  url: string
+  format: ResolvedStream['format']
+  /**
+   * The file's own subtitle tracks (local WebVTT, still being read while the
+   * text ends with "NOTE vela-incomplete"), then OpenSubtitles matches.
+   */
+  subtitles: ExternalSubtitle[]
+}
+
 /** Real-Debrid account linked on this PC. The token itself stays in main. */
 export interface DebridStatus {
   connected: boolean
@@ -176,8 +187,20 @@ export interface VelaApi {
   torrentio: {
     /** Real-Debrid-cached files for a movie, or an episode when season and episode are set. */
     streams(imdbId: string, season?: number, episode?: number): Promise<ResolvedStream[]>
-    /** Playable link for a source returned by `streams`: the file, or Real-Debrid's HLS conversion. */
-    resolve(id: string): Promise<{ url: string; format: ResolvedStream['format'] }>
+    /**
+     * Playable link for a source returned by `streams`: the file itself when
+     * Chromium can play it, else a local HLS stream (FFmpeg converts the audio).
+     */
+    resolve(id: string): Promise<TorrentioPlayable>
+    /** Stops the local HLS stream, if any. */
+    release(): void
+  }
+  /** SubDL API key for Torrentio subtitles; stored encrypted in main. */
+  subdl: {
+    status(): Promise<{ connected: boolean; error?: string }>
+    /** Checks the key with SubDL, then stores it. Throws if rejected. */
+    setKey(key: string): Promise<{ connected: boolean; error?: string }>
+    clear(): Promise<void>
   }
   anime: {
     list(base: string, path: string): Promise<AnimeShow[]>
