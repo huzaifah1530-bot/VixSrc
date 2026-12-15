@@ -43,6 +43,6 @@ a { color: inherit; }
 .clamp-1 { -webkit-line-clamp: 1; } .clamp-2 { -webkit-line-clamp: 2; } .clamp-3 { -webkit-line-clamp: 3; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
-}
+/* Motion is part of how Vela feels, so Windows' "animation effects" switch
+   doesn't turn it off (it is often off by default on VMs and remote desktops).
+   Ultra performance mode in Settings still removes decorative motion. */

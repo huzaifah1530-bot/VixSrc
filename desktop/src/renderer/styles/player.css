@@ -4,10 +4,10 @@
    useDockLayout), and a corner mini-player (.is-mini). */
 .player {
   --mini-w: 360px; --mini-h: 203px; --mini-gap: 22px;
-  position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 100; background: #000; overflow: hidden; animation: player-in .34s var(--ease);
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 100; background: #000; overflow: hidden; animation: player-in .7s var(--spring-soft);
   transition: top .46s var(--ease), left .46s var(--ease), right .46s var(--ease), bottom .46s var(--ease), border-radius .46s var(--ease), box-shadow .46s var(--ease);
 }
-@keyframes player-in { from { opacity: 0; transform: scale(.992); } }
+@keyframes player-in { from { opacity: 0; transform: scale(.985); } }
 .player.is-idle { cursor: none; }
 .player-video, .player-embed { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; border: 0; }
 /* Zoom / rotate. Transitions only when settling, so the wheel tracks 1:1. */
@@ -19,19 +19,19 @@
 /* Docked: the page's own picture. Position follows the slot every frame, so no transition. */
 .player.is-docked {
   top: var(--dock-y, 0); left: var(--dock-x, 0); right: auto; bottom: auto; width: var(--dock-w, 100%); height: var(--dock-h, 100%);
-  border-radius: 20px; clip-path: var(--dock-clip, none); transition: none; animation: dock-in .4s var(--ease);
+  border-radius: 20px; clip-path: var(--dock-clip, none); transition: none; animation: dock-in .8s var(--spring-soft);
   box-shadow: 0 0 0 1px var(--hairline), 0 28px 70px rgba(0,0,0,.5);
 }
-@keyframes dock-in { from { opacity: 0; transform: scale(.985); } }
+@keyframes dock-in { from { opacity: 0; transform: scale(.97); } }
 .player.is-docked.is-fullscreen { border-radius: 0; clip-path: none; box-shadow: none; animation: none; }
 
 /* Soft shade behind the controls only while they show. */
-.player::before, .player::after { content: ''; position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; transition: opacity .3s var(--ease); }
+.player::before, .player::after { content: ''; position: absolute; left: 0; right: 0; z-index: 2; pointer-events: none; transition: opacity .5s var(--ease-in-out); }
 .player::before { top: 0; height: 120px; background: linear-gradient(rgba(0,0,0,.6), transparent); }
 .player::after { bottom: 0; height: 190px; background: linear-gradient(transparent, rgba(0,0,0,.78)); }
 .player.is-idle::before, .player.is-idle::after { opacity: 0; }
 
-.player-top, .player-bottom { position: absolute; z-index: 5; transition: opacity .26s var(--ease), transform .34s var(--ease); }
+.player-top, .player-bottom { position: absolute; z-index: 5; transition: opacity .4s var(--ease-in-out), transform .6s var(--ease); }
 .player.is-idle .player-top, .player.is-idle .player-bottom { opacity: 0; pointer-events: none; }
 .player.is-idle .player-top { transform: translateY(-6px); }
 .player.is-idle .player-bottom { transform: translateY(6px); }
@@ -48,10 +48,10 @@
 .ctl {
   position: relative; width: 36px; height: 36px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 10px;
   background: transparent; color: rgba(255,255,255,.92);
-  transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease), opacity var(--t-base);
+  transition: background-color .25s var(--ease-in-out), color .25s var(--ease-in-out), transform .5s var(--spring), opacity .3s;
 }
 .ctl:hover, .ctl.is-open { background: rgba(255,255,255,.14); color: #fff; }
-.ctl:active { transform: scale(.92); }
+.ctl:active { transform: scale(.9); transition-duration: .12s, .12s, .12s, .3s; }
 .ctl.is-on { background: #fff; color: #000; }
 .ctl.is-on:hover { background: rgba(255,255,255,.86); }
 .ctl:focus-visible { outline-offset: 0; }
@@ -95,17 +95,16 @@
 .volume input::-webkit-slider-thumb, .form-box input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); }
 .form-box input[type=range] { width: 160px; --fill: 100%; background: rgba(255,255,255,.22); }
 
-.next-ep { position: absolute; right: 20px; bottom: 76px; display: flex; gap: 8px; animation: rise-in .38s var(--ease); }
+.next-ep { position: absolute; right: 20px; bottom: 76px; display: flex; gap: 8px; animation: rise-in .7s var(--spring-soft); }
 /* Stays up while the controls auto-hide, like the platform players. */
-.skip-intro { position: absolute; z-index: 6; right: 20px; bottom: 84px; animation: rise-in .38s var(--ease); transition: bottom .34s var(--ease), opacity .24s ease, filter .24s ease; }
+.skip-intro { position: absolute; z-index: 6; right: 20px; bottom: 84px; animation: rise-in .7s var(--spring-soft); transition: bottom .6s var(--ease), opacity .4s ease, filter .4s ease; }
 .player.is-idle .skip-intro { bottom: 26px; }
 .skip-intro.is-secondary { opacity: .72; filter: saturate(.72); }
 .player.is-idle .skip-intro.is-secondary { opacity: 0; pointer-events: none; }
 .skip-intro.is-secondary:hover { opacity: 1; filter: none; }
 .skip-action-label { display: inline-flex; align-items: center; gap: 7px; animation: skip-action-change .42s var(--ease) both; }
 @keyframes skip-action-change { from { opacity: .3; transform: translateY(6px); filter: blur(3px); } 60% { opacity: 1; filter: blur(0); } to { transform: translateY(0); } }
-@keyframes rise-in { from { opacity: 0; transform: translateY(8px) scale(.97); } }
-@media (prefers-reduced-motion: reduce) { .skip-action-label { animation: none; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
 
 .player-center-status { position: absolute; z-index: 4; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--text-2); font-weight: 600; pointer-events: none; }
 .player-error { position: absolute; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, 90%); padding: 22px; border-radius: var(--r-lg); text-align: center; }
@@ -131,8 +130,8 @@
 .zoom-badge { position: absolute; z-index: 7; top: 64px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; animation: badge-drop .3s var(--ease); }
 @keyframes badge-drop { from { opacity: 0; transform: translate(-50%, -10px); } }
 /* Quick centre flash when a click on the picture plays or pauses. */
-.play-fx { position: absolute; z-index: 4; left: 50%; top: 50%; width: 72px; height: 72px; margin: -36px 0 0 -36px; display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.42); color: #fff; backdrop-filter: blur(10px); pointer-events: none; animation: play-fx .5s var(--ease) forwards; }
-@keyframes play-fx { 0% { opacity: 0; transform: scale(.7); } 28% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.25); } }
+.play-fx { position: absolute; z-index: 4; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.42); color: #fff; backdrop-filter: blur(10px); pointer-events: none; animation: play-fx .7s var(--ease) forwards; opacity: 0; }
+@keyframes play-fx { 0% { opacity: 0; transform: scale(.72); } 30% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.3); } }
 .play-icon { display: grid; place-items: center; animation: icon-swap .18s var(--ease); }
 @keyframes icon-swap { from { opacity: 0; transform: scale(.7); } }
 .fast-badge { position: absolute; z-index: 6; top: 64px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 14px; border-radius: 999px; font-weight: 700; animation: rise-in .26s var(--ease); }
@@ -190,8 +189,8 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 .player-settings { width: 300px; padding: 6px; overflow-x: hidden; max-height: min(480px, 70vh); }
 .player.is-docked:not(.is-fullscreen) .player-settings { max-height: max(180px, calc(var(--dock-h, 500px) - 96px)); }
 .popover.is-up { top: auto; bottom: calc(100% + 10px); transform-origin: bottom right; }
-.player-settings-page { animation: settings-root-in .24s var(--ease); }
-.player-settings-page.is-sub { animation: settings-page-in .26s var(--ease); }
+.player-settings-page { animation: settings-root-in .45s var(--ease); }
+.player-settings-page.is-sub { animation: settings-page-in .5s var(--ease); }
 @keyframes settings-page-in { from { opacity: 0; transform: translateX(18px); } }
 @keyframes settings-root-in { from { opacity: 0; transform: translateX(-18px); } }
 .player-settings-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; text-align: left; transition: background-color var(--t-fast); }
@@ -232,7 +231,7 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 .app.has-mini-player .party-dock-panel .party-panel { bottom: calc(74px + 203px + 12px); }
 
 /* ── Segment recorder (Record a segment…) ─────────────────────────── */
-.recorder { position: absolute; z-index: 30; right: 16px; bottom: 74px; width: min(380px, calc(100% - 32px)); max-height: calc(100% - 130px); overflow-y: auto; padding: 16px; border-radius: var(--r-lg); display: flex; flex-direction: column; gap: 12px; animation: rise-in .3s var(--ease); cursor: default; }
+.recorder { position: absolute; z-index: 30; right: 16px; bottom: 74px; width: min(380px, calc(100% - 32px)); max-height: calc(100% - 130px); overflow-y: auto; padding: 16px; border-radius: var(--r-lg); display: flex; flex-direction: column; gap: 12px; animation: rise-in .7s var(--spring-soft); cursor: default; }
 .recorder-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .recorder-title { font-size: var(--fs-title3); font-weight: 700; }
 .recorder-now { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -250,7 +249,3 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 .spinner.small { width: 13px; height: 13px; border-width: 2px; }
 .recorder select.text-input { min-width: 0; }
 
-@media (prefers-reduced-motion: reduce) {
-  .player, .player-video { transition: none; }
-  .play-fx, .zoom-badge, .play-icon, .player-settings-page, .recorder, .player.is-docked { animation: none; }
-}

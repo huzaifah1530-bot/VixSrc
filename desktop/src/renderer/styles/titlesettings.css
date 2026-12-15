@@ -2,7 +2,7 @@
    The player (position: fixed) lays itself over .player-slot. It opens like
    a curtain: the row animates from 0 to full height and the player follows
    it frame by frame. */
-.player-slot { display: grid; grid-template-rows: 0fr; margin-bottom: 0; transition: grid-template-rows .55s var(--ease), margin-bottom .55s var(--ease); }
+.player-slot { display: grid; grid-template-rows: 0fr; margin-bottom: 0; transition: grid-template-rows .9s var(--ease), margin-bottom .9s var(--ease); }
 .player-slot.is-active { grid-template-rows: 1fr; margin-bottom: 22px; }
 .player-slot-inner { min-height: 0; overflow: hidden; }
 .player-slot-frame { width: 100%; aspect-ratio: 16 / 9; max-height: min(64vh, 700px); min-height: 260px; border-radius: 20px; background: #000; }
@@ -10,13 +10,12 @@
 .details-hero.is-compact .details-hero-body { min-height: 0; padding: 24px 28px; align-items: center; }
 .details-hero.is-compact .details-poster { width: 104px; }
 .details-hero.is-compact .details-desc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.details-hero-body > div > * { animation: hero-rise .6s var(--ease) backwards; }
-.details-hero-body > div > :nth-child(2) { animation-delay: .04s; }
-.details-hero-body > div > :nth-child(3) { animation-delay: .08s; }
-.details-hero-body > div > :nth-child(4) { animation-delay: .12s; }
-.details-hero-body > div > :nth-child(5) { animation-delay: .16s; }
-@keyframes hero-rise { from { opacity: 0; transform: translateY(10px); } }
-@media (prefers-reduced-motion: reduce) { .player-slot { transition: none; } .details-hero-body > div > * { animation: none; } }
+.details-hero-body > div > * { animation: hero-rise .9s var(--ease) backwards; }
+.details-hero-body > div > :nth-child(2) { animation-delay: .07s; }
+.details-hero-body > div > :nth-child(3) { animation-delay: .14s; }
+.details-hero-body > div > :nth-child(4) { animation-delay: .21s; }
+.details-hero-body > div > :nth-child(5) { animation-delay: .28s; }
+@keyframes hero-rise { from { opacity: 0; transform: translateY(16px); } }
 
 /* ── Show / Movie / Anime Settings ────────────────────────────────── */
 .sheet-wide { width: min(640px, 94vw); max-height: 82vh; padding: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -55,3 +54,19 @@ select.text-input { height: 28px; padding-right: 4px; min-width: 190px; }
 .offset-steps .btn { min-width: 52px; font-variant-numeric: tabular-nums; }
 .offset-hint { text-align: center; }
 .player-settings .offset-control { padding: 10px 8px 6px; }
+
+/* The slot's resting state: artwork and a Play button, until something plays. */
+.player-slot-frame { position: relative; overflow: hidden; border: 1px solid var(--hairline); animation: slot-in .9s var(--ease) backwards; }
+@keyframes slot-in { from { opacity: 0; transform: translateY(16px) scale(.99); } }
+.slot-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: fade-in .9s var(--ease-in-out); }
+.slot-shade { position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,.12), rgba(0,0,0,.58)), linear-gradient(transparent 55%, rgba(0,0,0,.62)); }
+.slot-play { position: absolute; inset: 0; width: 100%; display: grid; place-content: center; justify-items: center; gap: 14px; border: 0; background: transparent; color: #fff; }
+.slot-play:disabled { opacity: .5; }
+.slot-play-disc { width: 76px; height: 76px; display: grid; place-items: center; padding-left: 4px; border-radius: 50%; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.3); backdrop-filter: blur(18px); box-shadow: 0 12px 44px rgba(0,0,0,.45); transition: transform .65s var(--spring), background-color .3s var(--ease-in-out); }
+.slot-play:hover:not(:disabled) .slot-play-disc { transform: scale(1.09); background: rgba(255,255,255,.26); }
+.slot-play:active:not(:disabled) .slot-play-disc { transform: scale(.95); transition-duration: .14s; }
+.slot-play-label { font-size: 13px; font-weight: 600; letter-spacing: .01em; text-shadow: 0 1px 14px rgba(0,0,0,.6); }
+body.perf .slot-play-disc, body.ultra .slot-play-disc { backdrop-filter: none; }
+/* Under the slot the title's own backdrop only tints the info card. */
+.details-hero.is-compact .details-backdrop { filter: blur(34px) saturate(1.2) brightness(.42); transform: scale(1.15); }
+.details-hero.is-compact .hero-scrim { background: linear-gradient(90deg, rgba(0,0,0,.35), transparent 70%); }

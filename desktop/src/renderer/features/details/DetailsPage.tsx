@@ -27,7 +27,6 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   const recent = useLibrary(s => s.recents.find(r => r.tmdbId === item.tmdbId && r.type === item.type))
   const startTmdb = usePlayer(s => s.playTmdb)
   const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => { startTmdb(...args); revealPlayer() })
-  const playing = usePlayer(s => s.open && !!s.item && showKey(s.item) === showKey(item))
   const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
 
   useEffect(() => {
@@ -75,10 +74,11 @@ export function DetailsPage({ item }: { item: MediaItem }) {
 
   return (
     <div className={cx('page details', item.type === 'tv' && 'has-inspector')}>
-      <PlayerSlot item={item} />
+      <PlayerSlot item={item} image={item.backdropPath ? imageUrl(item.backdropPath, 'w1280') : item.posterPath ? imageUrl(item.posterPath, 'w780') : null}
+        label={resumeLabel} disabled={item.type === 'tv' && !seasons.length} onPlay={play} />
       <div className="details-layout">
       <div className="details-main">
-        <section className={cx('details-hero', playing && 'is-compact')}>
+        <section className="details-hero is-compact">
           {item.backdropPath && <img className="details-backdrop" src={imageUrl(item.backdropPath, 'w1280')} alt="" />}
           <div className="hero-scrim" />
           <div className="details-hero-body">

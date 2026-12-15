@@ -332,4 +332,3 @@ body.window-inactive .traffic:not(:hover) .tl { background: rgba(255,255,255,.18
 .status-pill-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; animation: spin .7s linear infinite; }
 .status-pill-icon { display: grid; place-items: center; animation: icon-swap .2s var(--spring); }
 .status-pill-text { animation: fade-in .2s ease; }
-@media (prefers-reduced-motion: reduce) { .status-pill, .prefs-pane, .status-pill-spinner { animation: none; } }
