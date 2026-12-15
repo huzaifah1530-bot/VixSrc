@@ -3,6 +3,7 @@ import SwiftUI
 struct PlayerSheet: View {
     @Bindable var viewModel: CatalogViewModel
     @Environment(\.glassFidelity) private var fidelity
+    @State private var showSourcePicker = false
 
     var body: some View {
         NavigationStack {
@@ -111,6 +112,9 @@ struct PlayerSheet: View {
         }
     }
 
+    // A sheet with a list, not a `Menu`: a Menu is rebuilt every time the
+    // player redraws (several times a second while playing), which jumps a
+    // long list (Torrentio's 25 files) back to the top mid-scroll.
     @ViewBuilder private var nativeSourceSelectorView: some View {
         if viewModel.nativeSources.count > 1 {
             HStack {
@@ -118,30 +122,26 @@ struct PlayerSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Menu {
-                    ForEach(Array(viewModel.nativeSources.enumerated()), id: \.offset) { index, source in
-                        sourceButton(source.name, index: index)
-                    }
+                Button {
+                    showSourcePicker = true
                 } label: {
-                    Label(viewModel.nativeSources[viewModel.selectedNativeSourceIndex].name,
+                    Label(viewModel.nativeSources.indices.contains(viewModel.selectedNativeSourceIndex)
+                          ? viewModel.nativeSources[viewModel.selectedNativeSourceIndex].name : "Select",
                           systemImage: "chevron.up.chevron.down")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.blue)
+                        .lineLimit(1)
                 }
+                .buttonStyle(.plain)
             }
             .padding(14)
             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-    }
-
-    private func sourceButton(_ title: String, index: Int) -> some View {
-        Button {
-            viewModel.switchNativeSource(to: index)
-        } label: {
-            if index == viewModel.selectedNativeSourceIndex {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
+            .sheet(isPresented: $showSourcePicker) {
+                SourcePickerSheet(
+                    names: viewModel.nativeSources.map(\.name),
+                    selectedIndex: viewModel.selectedNativeSourceIndex,
+                    onSelect: { viewModel.switchNativeSource(to: $0) }
+                )
             }
         }
     }
@@ -377,6 +377,57 @@ struct NextEpisodeButton: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(Color.white.opacity(0.15), lineWidth: 1)
             )
+    }
+}
+
+// MARK: - Source picker
+
+/// Scrollable list of a title's sources. Its rows only change when the
+/// sources do, so it keeps its scroll position while the video plays.
+struct SourcePickerSheet: View {
+    let names: [String]
+    let selectedIndex: Int
+    let onSelect: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                        Button {
+                            if index != selectedIndex { onSelect(index) }
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.blue)
+                                    .opacity(index == selectedIndex ? 1 : 0)
+                                    .frame(width: 20)
+                                Text(name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
+                        .id(index)
+                    }
+                }
+                .onAppear { proxy.scrollTo(selectedIndex, anchor: .center) }
+            }
+            .navigationTitle("Source")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
     }
 }
 
