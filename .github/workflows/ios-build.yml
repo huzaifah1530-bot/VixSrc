@@ -16,11 +16,11 @@ concurrency:
 jobs:
   build-ipa:
     name: Build unsigned .ipa
-    # Apple silicon macOS 26 image (Xcode 26.6 is its default). The Intel
-    # image was dropped: Homebrew no longer ships Intel bottles, so tools
-    # were compiled from source, and its Swift builds were slower.
+    # Intel macOS 26 image: the arm64 images often wait 15+ minutes for a
+    # runner (or fail to get one). Homebrew no longer ships Intel bottles,
+    # so nothing below is installed with brew.
     # The app only needs the iOS 26 SDK (Liquid Glass, SpeechAnalyzer).
-    runs-on: macos-26
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout
