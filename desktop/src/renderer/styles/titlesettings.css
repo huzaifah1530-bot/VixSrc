@@ -55,18 +55,35 @@ select.text-input { height: 28px; padding-right: 4px; min-width: 190px; }
 .offset-hint { text-align: center; }
 .player-settings .offset-control { padding: 10px 8px 6px; }
 
-/* The slot's resting state: artwork and a Play button, until something plays. */
+/* The slot's resting state, until something plays: the artwork, slowly
+   settling, with what Play starts and a Play button at the bottom left, the
+   way a paused video sits in the iOS app. */
 .player-slot-frame { position: relative; overflow: hidden; border: 1px solid var(--hairline); animation: slot-in .9s var(--ease) backwards; }
 @keyframes slot-in { from { opacity: 0; transform: translateY(16px) scale(.99); } }
-.slot-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: fade-in .9s var(--ease-in-out); }
-.slot-shade { position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,.12), rgba(0,0,0,.58)), linear-gradient(transparent 55%, rgba(0,0,0,.62)); }
-.slot-play { position: absolute; inset: 0; width: 100%; display: grid; place-content: center; justify-items: center; gap: 14px; border: 0; background: transparent; color: #fff; }
+.slot-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 1.2s var(--ease); animation: slot-art-in 1.6s var(--ease) backwards; }
+@keyframes slot-art-in { from { opacity: 0; transform: scale(1.06); } }
+.slot-shade { position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(to top, rgba(0,0,0,.78) 0%, rgba(0,0,0,.35) 32%, transparent 58%),
+              linear-gradient(to right, rgba(0,0,0,.45), transparent 55%); }
+.slot-cover { position: absolute; inset: 0; width: 100%; border: 0; padding: 0; background: transparent; }
+.slot-cover:not(:disabled) { cursor: pointer; }
+.player-slot-frame:has(.slot-cover:hover) .slot-art { transform: scale(1.015); }
+.slot-info { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 12px; padding: 0 30px 26px; pointer-events: none; }
+.slot-info > * { animation: hero-rise .9s var(--ease) backwards; }
+.slot-info > :nth-child(2) { animation-delay: .08s; }
+.slot-detail { max-width: 70%; font-size: 13px; font-weight: 600; color: rgba(255,255,255,.82); text-shadow: 0 1px 12px rgba(0,0,0,.6); }
+.slot-actions { display: flex; align-items: center; gap: 18px; }
+.slot-play {
+  pointer-events: auto; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 22px 0 18px; border: 0; border-radius: 999px;
+  background: #fff; color: #000; font-size: 14px; font-weight: 650; box-shadow: 0 8px 30px rgba(0,0,0,.35);
+  transition: transform .6s var(--spring), background-color .25s var(--ease-in-out), box-shadow .4s var(--ease);
+}
+.slot-play:hover:not(:disabled) { background: rgba(255,255,255,.9); transform: translateY(-1px); box-shadow: 0 12px 36px rgba(0,0,0,.45); }
+.slot-play:active:not(:disabled) { transform: scale(.96); transition-duration: .14s; }
 .slot-play:disabled { opacity: .5; }
-.slot-play-disc { width: 76px; height: 76px; display: grid; place-items: center; padding-left: 4px; border-radius: 50%; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.3); backdrop-filter: blur(18px); box-shadow: 0 12px 44px rgba(0,0,0,.45); transition: transform .65s var(--spring), background-color .3s var(--ease-in-out); }
-.slot-play:hover:not(:disabled) .slot-play-disc { transform: scale(1.09); background: rgba(255,255,255,.26); }
-.slot-play:active:not(:disabled) .slot-play-disc { transform: scale(.95); transition-duration: .14s; }
-.slot-play-label { font-size: 13px; font-weight: 600; letter-spacing: .01em; text-shadow: 0 1px 14px rgba(0,0,0,.6); }
-body.perf .slot-play-disc, body.ultra .slot-play-disc { backdrop-filter: none; }
+.slot-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: rgba(255,255,255,.75); text-shadow: 0 1px 10px rgba(0,0,0,.6); font-variant-numeric: tabular-nums; }
+.slot-progress-bar { width: 140px; height: 3px; border-radius: 2px; background: rgba(255,255,255,.28); overflow: hidden; }
+.slot-progress-bar > div { height: 100%; border-radius: 2px; background: #fff; }
 /* Under the slot the title's own backdrop only tints the info card. */
 .details-hero.is-compact .details-backdrop { filter: blur(34px) saturate(1.2) brightness(.42); transform: scale(1.15); }
 .details-hero.is-compact .hero-scrim { background: linear-gradient(90deg, rgba(0,0,0,.35), transparent 70%); }

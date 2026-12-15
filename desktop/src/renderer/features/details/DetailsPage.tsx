@@ -75,7 +75,12 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   return (
     <div className={cx('page details', item.type === 'tv' && 'has-inspector')}>
       <PlayerSlot item={item} image={item.backdropPath ? imageUrl(item.backdropPath, 'w1280') : item.posterPath ? imageUrl(item.posterPath, 'w780') : null}
-        label={resumeLabel} disabled={item.type === 'tv' && !seasons.length} onPlay={play} />
+        label={resumeLabel.startsWith('Resume') ? 'Resume' : 'Play'}
+        detail={item.type === 'tv' && recent?.resumeEpisode
+          ? `S${recent.resumeSeason} · E${recent.resumeEpisode}${recent.resumeTitle ? ` · ${recent.resumeTitle}` : ''}`
+          : [item.type === 'movie' ? 'Movie' : 'Series', item.year].filter(Boolean).join(' · ')}
+        progress={progress.find(p => p.id === (item.type === 'movie' ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${recent?.resumeSeason}:${recent?.resumeEpisode}`) && !p.completed)}
+        disabled={item.type === 'tv' && !seasons.length} onPlay={play} />
       <div className="details-layout">
       <div className="details-main">
         <section className="details-hero is-compact">

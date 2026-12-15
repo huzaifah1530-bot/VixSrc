@@ -59,7 +59,10 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
   return (
     <div className="page details has-inspector">
       <PlayerSlot item={item} image={full.posterPath || null}
-        label={recent?.resumeEpisode ? `Resume Episode ${recent.resumeEpisode}` : 'Play'} disabled={!resumeEp} onPlay={() => resumeEp && play(resumeEp)} />
+        label={recent?.resumeEpisode ? 'Resume' : 'Play'}
+        detail={resumeEp ? `Episode ${resumeEp.number}${resumeEp.title && resumeEp.title !== `Episode ${resumeEp.number}` ? ` · ${resumeEp.title}` : ''}` : 'Anime'}
+        progress={recent?.resumeEpisode ? progress.find(p => p.id === `tv:${item.tmdbId}:1:${recent.resumeEpisode}` && !p.completed) : undefined}
+        disabled={!resumeEp} onPlay={() => resumeEp && play(resumeEp)} />
       <div className="details-layout">
       <div className="details-main">
         <section className="details-hero anime is-compact">

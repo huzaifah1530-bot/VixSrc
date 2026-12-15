@@ -202,7 +202,9 @@ body.window-inactive .traffic:not(:hover) .tl { background: rgba(255,255,255,.18
 .cast { flex: none; width: 96px; border: 0; background: transparent; padding: 0; text-align: center; }
 .cast-photo { width: 84px; height: 84px; margin: 0 auto 8px; border-radius: 50%; overflow: hidden; background: #151515; border: 1px solid var(--hairline); display: grid; place-items: center; font-size: 24px; font-weight: 800; color: var(--text-3); transition: transform .2s var(--ease); }
 .cast:hover .cast-photo { transform: scale(1.05); border-color: rgba(255,255,255,.4); }
-.cast-photo img { width: 100%; height: 100%; object-fit: cover; }
+/* TMDB profile photos are tall portraits with the face in the upper part;
+   cropping them square from the middle left faces low or half out of frame. */
+.cast-photo img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
 .cast-name { font-size: 12px; font-weight: 600; }
 .cast-role { font-size: 11px; color: var(--text-3); }
 
