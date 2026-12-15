@@ -190,7 +190,7 @@ private struct MiniPlayerCard: View {
     var body: some View {
         ZStack {
             Color.black
-            VideoPlayerLayer(player: manager.player, isFullscreen: false, fillsFrame: true)
+            PlayerVideoSurface(manager: manager, isFullscreen: false, fillsFrame: true, attachesPictureInPicture: false)
                 .allowsHitTesting(false)
             if manager.isLoading {
                 ProgressView().tint(.white)

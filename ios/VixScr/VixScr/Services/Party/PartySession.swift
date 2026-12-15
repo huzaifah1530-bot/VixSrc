@@ -393,7 +393,7 @@ final class PartySession {
             core.tick()
             return
         }
-        guard let pm = host?.playerManager, pm.player != nil, pm.duration > 0 || pm.currentTime > 0 else {
+        guard let pm = host?.playerManager, pm.hasPlayback, pm.duration > 0 || pm.currentTime > 0 else {
             core.setLoading(!quiet)
             core.tick()
             return

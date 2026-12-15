@@ -551,7 +551,7 @@ final class AnimeViewModel {
 
     /// Native playback that can carry on in the mini player.
     private var canMinimize: Bool {
-        playerManager.player != nil && playerManager.error == nil && !DeviceLink.shared.routesPlayback
+        playerManager.hasPlayback && playerManager.error == nil && !DeviceLink.shared.routesPlayback
     }
 
     /// The player sheet appeared (opened, or expanded from the mini player).

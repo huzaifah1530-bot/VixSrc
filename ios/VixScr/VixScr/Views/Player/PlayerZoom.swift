@@ -290,8 +290,9 @@ final class PlayerZoomModel {
         var first = true
         while !Task.isCancelled {
             let item = manager.player?.currentItem
-            let id = item.map { ObjectIdentifier($0) }
-            let size = item?.presentationSize ?? .zero
+            // mpv (Torrentio files) reports its own video size.
+            let id = manager.mpvView.map { ObjectIdentifier($0) } ?? item.map { ObjectIdentifier($0) }
+            let size = manager.mpvView != nil ? manager.mpvVideoSize : (item?.presentationSize ?? .zero)
             if first || id != lastItem {
                 // New item: reapply where the viewer left the zoom.
                 first = false
@@ -311,12 +312,11 @@ final class PlayerZoomModel {
 /// redraws while pinching.
 struct ZoomedVideoLayer: View {
     let zoom: PlayerZoomModel
-    let player: AVPlayer?
     let isFullscreen: Bool
     let manager: VideoPlayerManager
 
     var body: some View {
-        VideoPlayerLayer(player: player, isFullscreen: isFullscreen, manager: manager)
+        PlayerVideoSurface(manager: manager, isFullscreen: isFullscreen)
             .scaleEffect(zoom.scale, anchor: .center)
             .offset(zoom.offset)
             .allowsHitTesting(false)

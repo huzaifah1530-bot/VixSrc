@@ -115,7 +115,7 @@ struct TitleSettingsView: View {
                 }
                 if case .language = settings.caption.choice {
                     CaptionConfidenceControl(value: binding(\.caption.minimumConfidence))
-                    if context.playerManager.player != nil {
+                    if context.playerManager.hasPlayback {
                         LabeledContent("This Episode", value: captionMatchSummary)
                     }
                 }
@@ -335,7 +335,7 @@ struct TitleSettingsView: View {
     /// What the online sources found for the playing episode.
     private var foundOnlineSummary: String {
         let found = context.playerManager.skipSegments.filter { $0.source != .recorded }
-        guard !found.isEmpty else { return context.playerManager.player == nil ? "Not playing" : "Nothing found" }
+        guard !found.isEmpty else { return context.playerManager.hasPlayback ? "Nothing found" : "Not playing" }
         return found.map { "\($0.kind.rawValue.capitalized) \(clockString($0.start))–\(clockString($0.end))" }
             .joined(separator: ", ")
     }

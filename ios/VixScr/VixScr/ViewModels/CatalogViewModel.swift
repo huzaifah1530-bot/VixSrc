@@ -701,8 +701,9 @@ final class CatalogViewModel {
             switch mode {
             case .native(let sources):
                 self.nativeSources = sources
-                self.selectedNativeSourceIndex = 0
-                self.loadNativeSource(at: 0)
+                let start = self.preferredSourceIndex()
+                self.selectedNativeSourceIndex = start
+                self.loadNativeSource(at: start)
             case .embed where self.currentStreamIsProvider:
                 self.playerManager.cleanup()
                 self.streamErrorMessage = "\(self.currentServerName) found no streams. Try another server."
@@ -723,7 +724,28 @@ final class CatalogViewModel {
         guard nativeSources.indices.contains(index) else { return }
         PartySession.shared.personalReload()
         selectedNativeSourceIndex = index
+        rememberSource(nativeSources[index])
         loadNativeSource(at: index)
+    }
+
+    // MARK: - Remembered source (one per movie / show)
+
+    /// "movie:<tmdbId>" or "tv:<tmdbId>": the whole show, not the episode.
+    private var sourcePreferenceKey: String? {
+        selected.map { "\($0.type.rawValue):\($0.tmdbId)" }
+    }
+
+    /// The source closest to the one last chosen for this title on this server, else the top one.
+    private func preferredSourceIndex() -> Int {
+        guard let key = sourcePreferenceKey, let server = activeServer,
+              let preference = SourcePreferences.load(key), preference.server == server.id.uuidString else { return 0 }
+        return SourcePreferences.closest(in: nativeSources, to: preference) ?? 0
+    }
+
+    /// The viewer chose `source`: remember it for this movie / show.
+    private func rememberSource(_ source: StreamURLExtractor.ResolvedStream) {
+        guard let key = sourcePreferenceKey, let server = activeServer else { return }
+        SourcePreferences.save(SourcePreference(server: server.id.uuidString, name: source.name, release: source.release), for: key)
     }
 
     private func loadNativeSource(at index: Int) {
@@ -741,16 +763,29 @@ final class CatalogViewModel {
         playerManager.onProgressUpdate = { [weak self] position, duration in
             self?.recordPlaybackProgress(position: position, duration: duration, progressID: progressID)
         }
-        playerManager.load(
-            url: source.url,
-            requestHeaders: source.requestHeaders,
-            httpCookies: source.httpCookies,
-            startPosition: playbackResumePosition,
-            progressId: progressID,
-            mediaTitle: selected?.title,
-            subtitle: nowPlayingEpisodeSubtitle,
-            artworkURL: selected?.posterURL
-        )
+        if source.usesMPV {
+            playerManager.loadWithMPV(
+                url: source.url,
+                startPosition: playbackResumePosition,
+                progressId: progressID,
+                mediaTitle: selected?.title,
+                subtitle: nowPlayingEpisodeSubtitle,
+                artworkURL: selected?.posterURL
+            )
+        } else {
+            playerManager.load(
+                url: source.url,
+                requestHeaders: source.requestHeaders,
+                httpCookies: source.httpCookies,
+                startPosition: playbackResumePosition,
+                progressId: progressID,
+                mediaTitle: selected?.title,
+                subtitle: nowPlayingEpisodeSubtitle,
+                artworkURL: selected?.posterURL
+            )
+        }
+        // Side-loaded subtitles (OpenSubtitles for Torrentio files); `load` cleared the old ones.
+        if !source.subtitles.isEmpty { playerManager.setExternalSubtitles(source.subtitles, autoSelect: false) }
         configureIntroSkip(progressID: progressID)
     }
 
@@ -932,9 +967,11 @@ final class CatalogViewModel {
 
     // MARK: - Torrentio (Real-Debrid)
 
-    /// The listed Torrentio files, by their /resolve/ link (holds whether
-    /// Real-Debrid can stream the video without re-encoding).
+    /// The listed Torrentio files, by their /resolve/ link (holds each
+    /// file's release name, for matching subtitles).
     @ObservationIgnored private var torrentioSources: [URL: Torrentio.Source] = [:]
+    /// OpenSubtitles' English subtitles for the current movie / episode.
+    @ObservationIgnored private var torrentioSubtitles: [Torrentio.OpenSubtitle] = []
 
     /// Lists the Real-Debrid-cached files for the current movie / episode.
     /// Each file's playable link is only fetched when it's played.
@@ -968,17 +1005,23 @@ final class CatalogViewModel {
                 guard let imdb = await client.imdbID(type: type, tmdbId: tmdbId, credential: credential) else {
                     throw UserFacingError("TMDB has no IMDb id for this title, which Torrentio needs.")
                 }
+                async let subtitles = Torrentio.openSubtitles(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
                 let found = try await Torrentio.sources(imdbId: imdb, season: numbers?.season, episode: numbers?.episode, token: token)
+                let subtitleList = await subtitles
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 guard !found.isEmpty else {
                     throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
                 }
+                self.torrentioSubtitles = subtitleList
                 self.torrentioSources = Dictionary(found.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
                 self.nativeSources = found.map {
-                    StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
+                    var stream = StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
+                    stream.release = $0.release
+                    return stream
                 }
-                self.selectedNativeSourceIndex = 0
-                self.loadNativeSource(at: 0)
+                let start = self.preferredSourceIndex()
+                self.selectedNativeSourceIndex = start
+                self.loadNativeSource(at: start)
             } catch {
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 self.isResolvingStream = false
@@ -997,7 +1040,7 @@ final class CatalogViewModel {
         playerManager.cleanup()
         currentNativeVideoURL = nil
         streamErrorMessage = nil
-        guard let token = RealDebrid.token() else {
+        guard RealDebrid.token() != nil else {
             isResolvingStream = false
             nativeSources = []
             streamErrorMessage = "Connect Real-Debrid in Settings › Servers to use Torrentio."
@@ -1005,17 +1048,19 @@ final class CatalogViewModel {
         }
         let key = currentProgressID
         isResolvingStream = true
-        if pending.needsReencode {
-            showToast("Real-Debrid is converting this file for iPhone. It can take a minute or two to start.")
-        }
         streamResolutionTask?.cancel()
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
-                let url = try await Torrentio.playableURL(for: pending, token: token)
+                let url = try await Torrentio.playableURL(for: pending)
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
                 self.isResolvingStream = false
-                self.nativeSources[index] = StreamURLExtractor.ResolvedStream(id: pendingID, name: pending.name, url: url)
+                // The file itself, through mpv (MKV, any audio), with this release's best subtitles.
+                var stream = StreamURLExtractor.ResolvedStream(id: pendingID, name: pending.name, url: url)
+                stream.usesMPV = true
+                stream.release = pending.release
+                stream.subtitles = Torrentio.subtitles(self.torrentioSubtitles, for: pending.release)
+                self.nativeSources[index] = stream
                 self.loadNativeSource(at: index)
             } catch {
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
@@ -1077,7 +1122,7 @@ final class CatalogViewModel {
     /// Native playback that can carry on in the mini player (not the web
     /// player, the computer, or a failed stream).
     private var canMinimize: Bool {
-        playerManager.player != nil && playerManager.error == nil && !DeviceLink.shared.routesPlayback
+        playerManager.hasPlayback && playerManager.error == nil && !DeviceLink.shared.routesPlayback
     }
 
     /// The player sheet appeared (opened, or expanded from the mini player).

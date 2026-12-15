@@ -11,13 +11,18 @@ packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio
     exactVersion: 0.18.4
+  # libmpv + FFmpeg (LGPL build) for Torrentio files AVPlayer can't open:
+  # MKV with Dolby / DTS audio. See Services/MPV.
+  MPVKit:
+    url: https://github.com/mpvkit/MPVKit
+    exactVersion: 1.1.1
 
 settings:
   base:
     SWIFT_VERSION: "6.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "1.10.3"
-    CURRENT_PROJECT_VERSION: "11"
+    MARKETING_VERSION: "1.10.4"
+    CURRENT_PROJECT_VERSION: "12"
 
 targets:
   VixScr:
@@ -45,4 +50,6 @@ targets:
     dependencies:
       - package: FluidAudio
         product: FluidAudio
+      - package: MPVKit
+        product: MPVKit
     capabilities: []

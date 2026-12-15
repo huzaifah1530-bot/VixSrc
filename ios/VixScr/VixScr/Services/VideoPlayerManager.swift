@@ -13,6 +13,30 @@ import Translation
 final class VideoPlayerManager {
     private(set) var player: AVPlayer?
     private(set) var currentURL: URL?
+
+    // MARK: mpv (Torrentio files AVPlayer can't open)
+    //
+    // Torrentio files are mostly MKV with Dolby or DTS audio. AVPlayer can't
+    // open them, so they play through libmpv instead (`loadWithMPV`), the
+    // way Nuvio does: straight from Real-Debrid, with range requests, so
+    // resuming and seeking are quick. `player` stays nil meanwhile.
+    @ObservationIgnored private var mpv: MPVEngine?
+    /// The surface mpv draws into, while mpv plays.
+    private(set) var mpvView: MPVVideoView?
+    /// Subtitle tracks inside the file mpv is playing (text ones only).
+    private(set) var mpvSubtitleTracks: [MPVTrack] = []
+    /// mpv is waiting for the network.
+    private(set) var mpvBuffering = false
+    /// Display size of mpv's video, for the zoom.
+    private(set) var mpvVideoSize: CGSize = .zero
+    @ObservationIgnored private var mpvGeneration = 0
+    @ObservationIgnored private var mpvTickTask: Task<Void, Never>?
+    @ObservationIgnored private var mpvEnded = false
+
+    /// A file plays through mpv rather than AVPlayer.
+    var usesMPV: Bool { mpv != nil }
+    /// Something is loaded in either engine (the web player doesn't count).
+    var hasPlayback: Bool { player != nil || mpv != nil }
     /// Fullscreen player is up. Kept here (not in the view) so it survives
     /// switching episodes; cleared when the player sheet closes.
     var wantsFullscreen = false
@@ -72,16 +96,52 @@ final class VideoPlayerManager {
     @ObservationIgnored private var generatedToRestore: (locale: String, translated: Bool)?
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
 
-    /// Vela decodes the stream's sound itself, so this works on every iOS
-    /// version it runs on.
-    var canGenerateCaptions: Bool { true }
+    /// Vela decodes the stream's sound itself (HLS streams), so this works on
+    /// every iOS version it runs on. Files mpv plays aren't HLS.
+    var canGenerateCaptions: Bool { mpv == nil }
     /// Shown in the captions menu when generated captions can't be offered.
-    var generatedCaptionsUnavailableReason: String? { nil }
+    var generatedCaptionsUnavailableReason: String? {
+        mpv != nil ? "Auto-generated captions aren’t available for Torrentio files on iPhone yet. Use the file’s own subtitles or one below." : nil
+    }
     /// The menu stays available whenever this device can play a native item:
     /// auto-generated captions are relevant even when the stream ships no
     /// subtitle tracks of its own.
     var hasAnySubtitles: Bool {
-        player != nil || canGenerateCaptions || !subtitleOptions.isEmpty || !externalSubtitles.isEmpty
+        hasPlayback || canGenerateCaptions || !subtitleOptions.isEmpty || !externalSubtitles.isEmpty
+    }
+
+    /// Names of the subtitle tracks inside the stream or file, for the
+    /// captions menus (AVPlayer's options, or mpv's tracks).
+    var embeddedSubtitleNames: [String] {
+        mpv != nil ? mpvSubtitleTracks.map { Self.trackName($0) } : subtitleOptions.map(\.displayName)
+    }
+
+    /// Whether embedded track `index` is English (for the captions toggle).
+    func embeddedSubtitleIsEnglish(at index: Int) -> Bool {
+        if mpv != nil {
+            guard mpvSubtitleTracks.indices.contains(index) else { return false }
+            let track = mpvSubtitleTracks[index]
+            return ["en", "eng"].contains(track.lang.lowercased()) || track.title.lowercased().contains("english")
+        }
+        guard subtitleOptions.indices.contains(index) else { return false }
+        let option = subtitleOptions[index]
+        if let tag = option.extendedLanguageTag?.lowercased(), tag == "en" || tag.hasPrefix("en-") { return true }
+        if option.locale?.language.languageCode?.identifier.lowercased() == "en" { return true }
+        return option.displayName.lowercased().contains("english")
+    }
+
+    /// "English (SDH)", "Spanish (Forced)", "Commentary"…
+    private static func trackName(_ track: MPVTrack) -> String {
+        let code = track.lang.lowercased()
+        let language = code.isEmpty || code == "und" ? nil
+            : Locale.current.localizedString(forLanguageCode: code) ?? track.lang.uppercased()
+        let title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var notes: [String] = []
+        if track.isForced { notes.append("Forced") }
+        if !title.isEmpty, title.lowercased() != language?.lowercased(), title.count <= 40 { notes.append(title) }
+        let base = language ?? (title.isEmpty ? "Track \(track.id)" : title)
+        let extra = notes.filter { $0 != base }
+        return extra.isEmpty ? base : "\(base) (\(extra.joined(separator: ", ")))"
     }
     /// HLS audio tracks usually identify their spoken language. When a host
     /// omits it, the menu offers both languages instead of guessing.
@@ -133,6 +193,8 @@ final class VideoPlayerManager {
         // Pause only this device; in a watch party, leaving the app must not
         // pause everyone (we re-sync on return).
         rawPause()
+        // mpv draws with Metal, which isn't allowed in the background.
+        mpv?.setVideoEnabled(false)
         // Transcription cannot keep running for a paused item, and leaving it
         // attached holds the audio output. Restart from the saved choice when
         // the viewer comes back.
@@ -154,6 +216,7 @@ final class VideoPlayerManager {
 
     private func handleEnterForeground() {
         try? AVAudioSession.sharedInstance().setActive(true)
+        mpv?.setVideoEnabled(true)
         guard restoreGeneratedOnForeground else { return }
         restoreGeneratedOnForeground = false
         // Keep the viewer's chosen caption source across app switches.
@@ -226,7 +289,7 @@ final class VideoPlayerManager {
         subtitleTask = Task { [weak self] in
             var request = URLRequest(url: track.url)
             request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue(track.referer, forHTTPHeaderField: "Referer")
+            if !track.referer.isEmpty { request.setValue(track.referer, forHTTPHeaderField: "Referer") }
             guard let (data, _) = try? await URLSession.shared.data(for: request), !Task.isCancelled else { return }
             let cues = WebVTT.parse(String(decoding: data, as: UTF8.self))
             guard let self, self.selectedExternalSubtitleIndex == index else { return }
@@ -302,6 +365,7 @@ final class VideoPlayerManager {
         guard clamped != captionOffset else { return }
         captionOffset = clamped
         if clamped == 0 { embeddedEvents = [] }
+        mpv?.setSubtitleDelay(clamped)
         applyLegibleAdvance()
         updateCaption(at: currentTime)
     }
@@ -311,7 +375,8 @@ final class VideoPlayerManager {
         let cueTime = time - captionOffset
         if generatedCaptionLocale == nil, selectedSubtitleIndex != nil {
             var text = embeddedCaption
-            if captionOffset != 0 {
+            // mpv applies the offset itself (sub-delay).
+            if captionOffset != 0, mpv == nil {
                 // The last stream caption at or before the shifted time. One
                 // older than 12 s is stale (a gap AVFoundation never filled).
                 if let event = embeddedEvents.last(where: { $0.time <= cueTime }), cueTime - event.time < 12 {
@@ -446,6 +511,112 @@ final class VideoPlayerManager {
         }
     }
     
+    // MARK: - mpv playback
+
+    /// Plays `url` through mpv (see `usesMPV`). Same contract as `load`:
+    /// starts at `startPosition`, reports progress through `onProgressUpdate`,
+    /// and sets `error` if the file can't be played.
+    func loadWithMPV(url: URL, startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil,
+                     subtitle: String? = nil, artworkURL: URL? = nil) {
+        cleanup()
+        currentURL = url
+        self.progressId = progressId
+        lastSavedSecond = -1
+        lastNowPlayingSecond = -1
+        setNowPlayingMetadata(title: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+        isLoading = true
+        error = nil
+        setupAudioSession()
+
+        mpvGeneration += 1
+        let generation = mpvGeneration
+        let view = MPVVideoView()
+        let engine = MPVEngine(layer: view.metalLayer) { [weak self] event in
+            Task { @MainActor [weak self] in self?.handleMPV(event, generation: generation) }
+        }
+        guard let engine else {
+            isLoading = false
+            error = "Vela couldn’t start its video player for this file."
+            return
+        }
+        mpv = engine
+        mpvView = view
+        mpvEnded = false
+        if captionOffset != 0 { engine.setSubtitleDelay(captionOffset) }
+        let start = max(0, startPosition)
+        currentTime = start
+        isPlaying = true
+        // mpv sets its swapchain up from the surface's size when the file
+        // opens, so wait until a player view is showing it.
+        view.whenReady { [weak self, weak engine] in
+            guard let self, let engine, self.mpv === engine else { return }
+            engine.load(url: url, start: start)
+        }
+        mpvTickTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, self.mpvGeneration == generation else { return }
+                if let t = self.mpv?.timePosition { self.tick(t) }
+            }
+        }
+    }
+
+    private func handleMPV(_ event: MPVEvent, generation: Int) {
+        guard generation == mpvGeneration, mpv != nil else { return }
+        switch event {
+        case .fileLoaded:
+            refreshMPVTracks()
+        case .playbackRestart:
+            isLoading = false
+        case .duration(let seconds):
+            guard seconds.isFinite, seconds > 0, seconds != duration else { return }
+            durationKnown(seconds)
+        case .paused(let paused):
+            isPlaying = !paused
+        case .buffering(let waiting):
+            mpvBuffering = waiting
+        case .endReached(let ended):
+            if ended, !mpvEnded {
+                mpvEnded = true
+                handlePlaybackEnd()
+            } else if !ended {
+                mpvEnded = false
+            }
+        case .subtitleText(let text):
+            embeddedCaption = text
+            updateCaption(at: currentTime)
+        case .tracksChanged:
+            refreshMPVTracks()
+        case .videoSize(let size):
+            mpvVideoSize = size
+        case .failed(let message):
+            isLoading = false
+            error = "This file couldn’t be played (\(message))."
+        }
+    }
+
+    /// Text subtitle tracks in the file (picture-based ones like PGS have no
+    /// text for Vela to draw), and the viewer's remembered choice.
+    private func refreshMPVTracks() {
+        guard let mpv else { return }
+        let pictureCodecs: Set<String> = ["hdmv_pgs_subtitle", "pgs", "dvd_subtitle", "dvdsub", "dvb_subtitle", "xsub"]
+        let subs = mpv.tracks.filter { $0.type == "sub" && !pictureCodecs.contains($0.codec.lowercased()) }
+        let selectedID = selectedSubtitleIndex.flatMap { mpvSubtitleTracks.indices.contains($0) ? mpvSubtitleTracks[$0].id : nil }
+        guard subs.map(\.id) != mpvSubtitleTracks.map(\.id) else { return }
+        mpvSubtitleTracks = subs
+        if let selectedID, let index = subs.firstIndex(where: { $0.id == selectedID }) {
+            selectedSubtitleIndex = index
+            return
+        }
+        selectedSubtitleIndex = nil
+        // The title's own default caption first (Show / Movie Settings), then the app-wide choice.
+        if let choice = titleConfig?.captionDefault, applyTitleCaption(choice) { return }
+        if case .embedded(let name) = captionPreference,
+           let index = subs.firstIndex(where: { Self.trackName($0) == name }) {
+            selectSubtitle(at: index, remember: false)
+        }
+    }
+
     // MARK: - Watch Together hooks
     //
     // While in a party, the user's play / pause / seek go to the room first
@@ -458,7 +629,7 @@ final class VideoPlayerManager {
     /// Called when the current item plays to the end.
     var onEnded: (() -> Void)?
 
-    var isWaiting: Bool { player?.timeControlStatus == .waitingToPlayAtSpecifiedRate || isLoading }
+    var isWaiting: Bool { player?.timeControlStatus == .waitingToPlayAtSpecifiedRate || (mpv != nil && mpvBuffering) || isLoading }
 
     // MARK: - Intro skipping
     //
@@ -656,7 +827,11 @@ final class VideoPlayerManager {
         case .language(let code, let label):
             // The best-scoring track in this episode, if it's confident enough.
             let minimum = titleConfig?.captionConfidence ?? 0.5
-            let embedded = CaptionMatcher.best(subtitleOptions.map { CaptionMatcher.candidate($0) }, code: code, label: label, minimum: minimum)
+            // mpv's tracks are matched by their names (no AVMediaSelectionOption).
+            let embeddedCandidates = mpv != nil
+                ? embeddedSubtitleNames.map { CaptionMatcher.candidate(label: $0) }
+                : subtitleOptions.map { CaptionMatcher.candidate($0) }
+            let embedded = CaptionMatcher.best(embeddedCandidates, code: code, label: label, minimum: minimum)
             let external = CaptionMatcher.best(externalSubtitles.map { CaptionMatcher.candidate(label: $0.label) },
                                                code: code, label: label, minimum: minimum)
             if let embedded, embedded.confidence >= (external?.confidence ?? 0) {
@@ -800,11 +975,12 @@ final class VideoPlayerManager {
         searchingSegmentIDs = []
     }
 
-    func rawPlay() { player?.play(); isPlaying = true }
-    func rawPause() { player?.pause(); isPlaying = false }
+    func rawPlay() { player?.play(); mpv?.setPaused(false); isPlaying = true }
+    func rawPause() { player?.pause(); mpv?.setPaused(true); isPlaying = false }
     func rawSeek(to seconds: Double) {
         let clamped = max(0, duration > 0 ? min(seconds, duration - 0.5) : seconds)
         player?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        mpv?.seek(to: clamped)
         currentTime = clamped
         pendingResumePosition = 0
         segmentDetector?.noteSeek()
@@ -815,12 +991,22 @@ final class VideoPlayerManager {
     /// the periodic observer, so it lags by up to its interval; syncing
     /// against it made the party "correct" drift that wasn't there.
     var livePosition: Double {
+        if let mpv { return mpv.timePosition ?? currentTime }
         guard let player else { return currentTime }
         let t = player.currentTime().seconds
         return t.isFinite ? t : currentTime
     }
 
+    /// mpv's playback speed (AVPlayer keeps its own in `rate`).
+    @ObservationIgnored private var mpvRate: Float = 1
+
     func setRate(_ rate: Float) {
+        if let mpv {
+            guard isPlaying, !isSpeedBoosted, mpvRate != rate else { return }
+            mpvRate = rate
+            mpv.setSpeed(Double(rate))
+            return
+        }
         guard let player, player.timeControlStatus != .paused, !isSpeedBoosted, player.rate != rate else { return }
         player.rate = rate
     }
@@ -829,6 +1015,8 @@ final class VideoPlayerManager {
         if let gate = partyGate, !gate(.play) { return }
         if let player {
             player.play()
+        } else if let mpv {
+            mpv.setPaused(false)
         } else {
             postWebRemoteCommand("play")
         }
@@ -840,6 +1028,8 @@ final class VideoPlayerManager {
         if let gate = partyGate, !gate(.pause) { return }
         if let player {
             player.pause()
+        } else if let mpv {
+            mpv.setPaused(true)
         } else {
             postWebRemoteCommand("pause")
         }
@@ -859,15 +1049,18 @@ final class VideoPlayerManager {
 
     func beginSpeedBoost() {
         // 2× would pull this viewer off a watch party's timeline.
-        guard let player, !isSpeedBoosted, partyGate == nil else { return }
+        guard hasPlayback, !isSpeedBoosted, partyGate == nil else { return }
         isSpeedBoosted = true
-        player.rate = 2
+        player?.rate = 2
+        mpv?.setSpeed(2)
     }
 
     func endSpeedBoost() {
         guard isSpeedBoosted else { return }
         isSpeedBoosted = false
         player?.rate = 1
+        mpv?.setSpeed(1)
+        mpvRate = 1
     }
 
     func togglePlayPause() {
@@ -884,6 +1077,8 @@ final class VideoPlayerManager {
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         if let player {
             player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        } else if let mpv {
+            mpv.seek(to: clamped)
         } else {
             postWebRemoteCommand("seek", position: clamped)
         }
@@ -912,30 +1107,9 @@ final class VideoPlayerManager {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-
                 let seconds = time.seconds
-                guard seconds.isFinite else { return }
-
-                self.currentTime = seconds
-                self.updateCaption(at: seconds)
-                self.tickIntro(seconds)
-
-                // Notify progress update
-                if self.duration > 0 {
-                    self.onProgressUpdate?(seconds, self.duration)
-                }
-
-                // Persist often enough to resume accurately without writing to
-                // UserDefaults on every half-second UI tick.
-                if Int(seconds) % 5 == 0 && Int(seconds) != self.lastSavedSecond {
-                    self.lastSavedSecond = Int(seconds)
-                    self.saveProgress()
-                }
-                if Int(seconds) % 15 == 0 && Int(seconds) != self.lastNowPlayingSecond {
-                    self.lastNowPlayingSecond = Int(seconds)
-                    self.publishNowPlayingInfo()
-                }
+                guard let self, seconds.isFinite else { return }
+                self.tick(seconds)
             }
         }
         
@@ -951,13 +1125,40 @@ final class VideoPlayerManager {
         }
     }
     
-    private func saveProgress() {
-        let playerDuration = player?.currentItem?.duration.seconds ?? 0
-        if duration <= 0, playerDuration.isFinite, playerDuration > 0 {
-            duration = playerDuration
+    /// Four times a second while playing, from either engine.
+    private func tick(_ seconds: Double) {
+        currentTime = seconds
+        updateCaption(at: seconds)
+        tickIntro(seconds)
+
+        if duration > 0 {
+            onProgressUpdate?(seconds, duration)
         }
-        let actualTime = player?.currentTime().seconds ?? currentTime
-        if actualTime.isFinite { currentTime = max(0, actualTime) }
+
+        // Persist often enough to resume accurately without writing to
+        // UserDefaults on every half-second UI tick.
+        if Int(seconds) % 5 == 0 && Int(seconds) != lastSavedSecond {
+            lastSavedSecond = Int(seconds)
+            saveProgress()
+        }
+        if Int(seconds) % 15 == 0 && Int(seconds) != lastNowPlayingSecond {
+            lastNowPlayingSecond = Int(seconds)
+            publishNowPlayingInfo()
+        }
+    }
+
+    private func saveProgress() {
+        if let mpv {
+            // Before the file has started, time-pos is unknown: keep the resume point.
+            if let t = mpv.timePosition, t > 0 { currentTime = t }
+        } else {
+            let playerDuration = player?.currentItem?.duration.seconds ?? 0
+            if duration <= 0, playerDuration.isFinite, playerDuration > 0 {
+                duration = playerDuration
+            }
+            let actualTime = player?.currentTime().seconds ?? currentTime
+            if actualTime.isFinite { currentTime = max(0, actualTime) }
+        }
         guard currentTime > 0, duration > 0 else { return }
         onProgressUpdate?(currentTime, duration)
     }
@@ -981,13 +1182,18 @@ final class VideoPlayerManager {
         }
     }
 
-    private func updateDuration(from item: AVPlayerItem) {
-        let seconds = item.duration.seconds
-        guard seconds.isFinite, seconds > 0 else { return }
+    /// The item's length is known (or changed), from either engine.
+    private func durationKnown(_ seconds: Double) {
         duration = seconds
         if introRaw != nil || !streamSkipSegments.isEmpty || introOverride != nil || !recordedFound.isEmpty { recomputeSegments() }
         prepareRecordedSegments()
         publishNowPlayingInfo()
+    }
+
+    private func updateDuration(from item: AVPlayerItem) {
+        let seconds = item.duration.seconds
+        guard seconds.isFinite, seconds > 0 else { return }
+        durationKnown(seconds)
         if pendingResumePosition > 0 {
             let resume = min(pendingResumePosition, seconds)
             pendingResumePosition = 0
@@ -1026,6 +1232,21 @@ final class VideoPlayerManager {
         if index == nil, remember {
             stopGeneratedCaptions()
             rememberCaption(.off)
+        }
+        if let mpv {
+            // mpv hands the selected track's lines over as `sub-text`.
+            embeddedCaption = nil
+            if let index, mpvSubtitleTracks.indices.contains(index) {
+                if selectedExternalSubtitleIndex != nil { selectExternalSubtitle(at: nil, remember: false) }
+                mpv.selectSubtitle(id: mpvSubtitleTracks[index].id)
+                selectedSubtitleIndex = index
+                if remember { rememberCaption(.embedded(Self.trackName(mpvSubtitleTracks[index]))) }
+            } else {
+                mpv.selectSubtitle(id: nil)
+                selectedSubtitleIndex = nil
+            }
+            updateCaption(at: currentTime)
+            return
         }
         guard let item = player?.currentItem,
               let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
@@ -1347,6 +1568,18 @@ final class VideoPlayerManager {
         
         player?.pause()
         player = nil
+        mpvTickTask?.cancel()
+        mpvTickTask = nil
+        mpv?.close()
+        mpv = nil
+        mpvGeneration += 1
+        mpvView?.removeFromSuperview()
+        mpvView = nil
+        mpvSubtitleTracks = []
+        mpvBuffering = false
+        mpvVideoSize = .zero
+        mpvEnded = false
+        mpvRate = 1
         isSpeedBoosted = false
         
         isPlaying = false

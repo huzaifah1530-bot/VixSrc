@@ -10,19 +10,9 @@ enum Torrentio {
         let name: String
         /// Torrentio /resolve/ link. It contains the token: keep it in memory only.
         let url: URL
-        /// H.264 (or untagged, usually H.264) video: Real-Debrid can stream
-        /// it without re-encoding, so it starts quickly.
-        var passthrough = true
-        /// File extension of the release ("mkv", "mp4"…).
-        var fileExtension = ""
-
-        /// HEVC / AV1 MKV: Real-Debrid has to re-encode it for iPhone, which
-        /// takes a minute or two to start.
-        var needsReencode: Bool { !passthrough && !Torrentio.playsAsFile.contains(fileExtension) }
+        /// Release name and file name, for matching subtitles to this file.
+        var release = ""
     }
-
-    /// Containers AVPlayer opens directly (H.264 or HEVC video, AAC or Dolby audio).
-    static let playsAsFile: Set<String> = ["mp4", "m4v", "mov"]
 
     static let base = "https://torrentio.strem.fun"
     // Remuxes are huge, Dolby Vision-only and 3D don't play properly, cam
@@ -51,9 +41,24 @@ enum Torrentio {
     private struct Candidate {
         let source: Source
         let foreign: Bool
-        let rank: Double
+        /// Resolution, then release type (BluRay > WEB-DL > WEBRip > HDTV), then codec.
+        let rank: (resolution: Double, tier: Double, codec: Double)
         let order: Int
     }
+
+    /// How a release was made, best first (remuxes are dropped, cam /
+    /// telesync copies filtered by Torrentio). Same as the desktop app.
+    private static let sourceTiers: [(pattern: String, label: String, tier: Double)] = [
+        ("\\b(Blu-?Ray|BDRip)\\b", "BluRay", 0),
+        ("\\bBRRip\\b", "BRRip", 0.5),
+        ("\\bWEB-?DL\\b", "WEB-DL", 1),
+        ("\\bWEB-?Rip\\b", "WEBRip", 2),
+        // Scene "WEB" releases are untouched streaming-service downloads.
+        ("[\\s.\\[(_-]WEB[\\s.\\])_-]", "WEB", 1),
+        ("\\bHDTV\\b", "HDTV", 3),
+        ("\\b(DVDRip|HDRip)\\b", "DVDRip", 3.5)
+    ]
+    private static let untaggedTier = 2.5
 
     /// Cached files for a movie, or for an episode when season and episode are set.
     /// English-only releases are preferred; dubbed / multi-language ones are
@@ -81,7 +86,7 @@ enum Torrentio {
         let english = all.filter { !$0.foreign }
         var seen = Set<String>()
         return (english.isEmpty ? all : english)
-            .sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }
+            .sorted { ($0.rank.resolution, $0.rank.tier, $0.rank.codec, $0.order) < ($1.rank.resolution, $1.rank.tier, $1.rank.codec, $1.order) }
             // Re-uploads of one release look identical in the menu.
             .filter { seen.insert($0.source.name).inserted }
             .prefix(maxSources)
@@ -106,7 +111,8 @@ enum Torrentio {
         let nameLines = (stream.name ?? "").components(separatedBy: "\n")
         var resolution = nameLines.count > 1 ? nameLines[1].trimmingCharacters(in: .whitespaces) : ""
         if resolution.lowercased().hasPrefix("4k") { resolution = "4K" + String(resolution.dropFirst(2)) }
-        let sourceTag = capture("\\b(WEB-?DL|WEB-?Rip|Blu-?Ray|BDRip|BRRip|HDTV|DVDRip|HDRip)\\b", in: text)
+        let tier = sourceTiers.first { matches($0.pattern, text) }
+        let sourceTag = tier?.label
         let codec: String? = matches("\\b(x265|h\\.?265|HEVC)\\b", text) ? "HEVC"
             : matches("\\bAV1\\b", text) ? "AV1"
             : matches("\\b(x264|h\\.?264|AVC)\\b", text) ? "H.264" : nil
@@ -116,17 +122,20 @@ enum Torrentio {
 
         // Remuxes (untouched Blu-ray, 20–40 GB per film) stall on mobile data.
         if matches("\\bREMUX\\b", text) { return nil }
-        var rank: Double = matches("1080", resolution) ? 0 : matches("720", resolution) ? 1
+        var resolutionRank: Double = matches("1080", resolution) ? 0 : matches("720", resolution) ? 1
             : matches("4K|2160", resolution) ? 2 : matches("480", resolution) ? 3 : 4
-        if matches("HDR|DV", resolution) { rank += 0.5 } // washed out on SDR screens
-        // H.264 starts at once through Real-Debrid; HEVC MP4 plays as a file;
-        // HEVC / AV1 MKV has to be re-encoded, which is slow to start.
-        let passthrough = codec == nil || codec == "H.264"
-        if !passthrough { rank += playsAsFile.contains(ext) ? 2 : 5 }
+        if matches("HDR|DV", resolution) { resolutionRank += 0.5 } // washed out on SDR screens
+        // mpv plays every file as it is. HEVC uses a little more battery;
+        // AV1 has no hardware decoder before iPhone 15 Pro, so it's decoded
+        // in software and can drop frames on older phones: it goes below
+        // the next resolution down.
+        if codec == "AV1" { resolutionRank += 1.25 }
+        let codecRank: Double = codec == "HEVC" ? 0.25 : 0
+        let rank = (resolution: resolutionRank, tier: tier?.tier ?? untaggedTier, codec: codecRank)
         let parts: [String?] = [resolution.isEmpty ? "Unknown quality" : resolution, sourceTag, codec, audio, size,
                                 foreign ? "Multi-language" : nil]
         let label = parts.compactMap { $0 }.joined(separator: " · ")
-        return Candidate(source: Source(name: label, url: url, passthrough: passthrough, fileExtension: ext),
+        return Candidate(source: Source(name: label, url: url, release: text),
                          foreign: foreign, rank: rank, order: order)
     }
 
@@ -141,20 +150,71 @@ enum Torrentio {
 
     // MARK: Playback
 
-    /// Turns a source into something AVPlayer can play:
-    /// - H.264: Real-Debrid's "original" HLS (same video, AAC audio), fast;
-    /// - HEVC / AV1 in MP4: the file itself;
-    /// - HEVC / AV1 in MKV: Real-Debrid's re-encoded HLS (slow to start).
-    static func playableURL(for source: Source, token: String) async throws -> URL {
-        let download = try await redirectTarget(of: source.url)
-        let isFile = playsAsFile.contains(download.pathExtension.lowercased())
-        if !source.passthrough, isFile { return download }
-        do {
-            return try await RealDebrid.appleStream(downloadURL: download, token: token, passthrough: source.passthrough)
-        } catch {
-            if isFile { return download }
-            throw error
+    /// The Real-Debrid file itself, which mpv plays whatever its container
+    /// or audio. (Real-Debrid's own HLS conversion can't start partway
+    /// through a file, so resuming and seeking hung.)
+    static func playableURL(for source: Source) async throws -> URL {
+        try await redirectTarget(of: source.url)
+    }
+
+    // MARK: Subtitles (OpenSubtitles, through Stremio's addon)
+
+    struct OpenSubtitle: Decodable, Sendable {
+        let url: String?
+        let lang: String?
+        let movieReleaseName: String?
+        let subtitleFileName: String?
+        let releaseGroup: String?
+    }
+    private struct SubtitlesResponse: Decodable { let subtitles: [OpenSubtitle]? }
+
+    /// English subtitles for a movie or episode; empty on any failure.
+    static func openSubtitles(imdbId: String, season: Int?, episode: Int?) async -> [OpenSubtitle] {
+        let path: String
+        if let season, let episode { path = "series/\(imdbId):\(season):\(episode)" } else { path = "movie/\(imdbId)" }
+        guard let url = URL(string: "https://opensubtitles-v3.strem.io/subtitles/\(path).json") else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let list = (try? JSONDecoder().decode(SubtitlesResponse.self, from: data))?.subtitles else { return [] }
+        return list.filter { $0.lang == "eng" && ($0.url?.hasPrefix("https://") ?? false) }
+    }
+
+    /// Up to six of `list`, the best match for the release `release` first
+    /// (same release group: timed for this file), labelled for the menu.
+    /// Same ranking as the desktop app (byRelease in torrentio.ts).
+    static func subtitles(_ list: [OpenSubtitle], for release: String) -> [ExternalSubtitle] {
+        let mine = words(release)
+        let myGroup = group(release.split(separator: " ").last.map(String.init) ?? release)
+        var seen = Set<String>()
+        let scored = list.enumerated().compactMap { index, sub -> (sub: OpenSubtitle, index: Int, score: Int, same: Bool)? in
+            guard let url = sub.url, seen.insert(url).inserted else { return nil }
+            let names = [sub.movieReleaseName ?? "", sub.subtitleFileName ?? "", sub.releaseGroup ?? ""]
+            let score = words(names.joined(separator: " ")).intersection(mine).count
+            let same = myGroup != nil && names.contains { group($0) == myGroup || $0.lowercased() == myGroup }
+            return (sub, index, score + (same ? 10 : 0), same)
         }
+        return scored
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .prefix(6)
+            .enumerated()
+            .compactMap { position, item in
+                guard let url = URL(string: item.sub.url ?? "") else { return nil }
+                return ExternalSubtitle(label: "English · OpenSubtitles \(position + 1)\(item.same ? " (this release)" : "")",
+                                        url: url, referer: "")
+            }
+    }
+
+    private static func words(_ text: String) -> Set<String> {
+        let stop: Set<String> = ["the", "and", "mkv", "mp4", "srt", "zip"]
+        return Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 && !stop.contains($0) })
+    }
+
+    /// Release group: "…WEB.H264-CAKES[EZTVx.to].mkv" → "cakes".
+    private static func group(_ text: String) -> String? {
+        let pattern = "-([a-z0-9]+)(?:\\[[^\\]]*\\])?(?:\\.[a-z0-9]{2,4})?\\s*$"
+        return capture(pattern, in: text.trimmingCharacters(in: .whitespaces))?.lowercased()
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {

@@ -31,7 +31,7 @@ struct NativeVideoPlayerView: View {
             setFullscreen(true)
         }
         .onAppear {
-            if playerManager.player != nil && !playerManager.isPlaying { playerManager.play() }
+            if playerManager.hasPlayback && !playerManager.isPlaying { playerManager.play() }
         }
         .onDisappear {
             // Local only: a view going away must not pause a watch party.
@@ -232,7 +232,7 @@ private struct PlayerSurface: View {
 
                 // Always aspect-fit; zoom is a transform so it can animate
                 // and keep the content under the fingers.
-                ZoomedVideoLayer(zoom: zoom, player: playerManager.player, isFullscreen: isFullscreen, manager: playerManager)
+                ZoomedVideoLayer(zoom: zoom, isFullscreen: isFullscreen, manager: playerManager)
 
                 scrims
 
@@ -727,7 +727,8 @@ private struct PlayerSurface: View {
             }
             Spacer()
 
-            if AVPictureInPictureController.isPictureInPictureSupported() {
+            // Picture in Picture needs AVPlayer; mpv (Torrentio files) has none.
+            if AVPictureInPictureController.isPictureInPictureSupported(), !playerManager.usesMPV {
                 GlassIconButton(systemImage: "pip.enter", size: size, label: "Picture in Picture") {
                     playerManager.startPictureInPicture()
                 }
@@ -789,8 +790,9 @@ private struct PlayerSurface: View {
         if let locale = playerManager.generatedCaptionLocale {
             return "generated:" + (playerManager.translateGeneratedCaptions ? "ja-JP->en" : locale)
         }
-        if let index = playerManager.selectedSubtitleIndex, playerManager.subtitleOptions.indices.contains(index) {
-            return "embedded:" + playerManager.subtitleOptions[index].displayName
+        let embedded = playerManager.embeddedSubtitleNames
+        if let index = playerManager.selectedSubtitleIndex, embedded.indices.contains(index) {
+            return "embedded:" + embedded[index]
         }
         if let index = playerManager.selectedExternalSubtitleIndex, playerManager.externalSubtitles.indices.contains(index) {
             return "external:" + playerManager.externalSubtitles[index].label
@@ -824,7 +826,7 @@ private struct PlayerSurface: View {
         if let last = UserDefaults.standard.string(forKey: Self.lastCaptionKey) {
             if last.hasPrefix("embedded:") {
                 let name = String(last.dropFirst("embedded:".count))
-                if let index = manager.subtitleOptions.firstIndex(where: { $0.displayName == name }) {
+                if let index = manager.embeddedSubtitleNames.firstIndex(of: name) {
                     manager.selectSubtitle(at: index)
                     return
                 }
@@ -844,23 +846,18 @@ private struct PlayerSurface: View {
                 }
             }
         }
-        if let index = manager.subtitleOptions.firstIndex(where: { isEnglish($0) }) {
+        let embedded = manager.embeddedSubtitleNames
+        if let index = embedded.indices.first(where: { manager.embeddedSubtitleIsEnglish(at: $0) }) {
             manager.selectSubtitle(at: index)
         } else if let index = manager.externalSubtitles.firstIndex(where: { $0.label.lowercased().contains("english") }) {
             manager.selectExternalSubtitle(at: index)
-        } else if !manager.subtitleOptions.isEmpty {
+        } else if !embedded.isEmpty {
             manager.selectSubtitle(at: 0)
         } else if !manager.externalSubtitles.isEmpty {
             manager.selectExternalSubtitle(at: 0)
         } else if manager.canGenerateCaptions {
             startGeneratedCaptions(locale: "en-US", translated: false)
         }
-    }
-
-    private func isEnglish(_ option: AVMediaSelectionOption) -> Bool {
-        if let tag = option.extendedLanguageTag?.lowercased(), tag == "en" || tag.hasPrefix("en-") { return true }
-        if option.locale?.language.languageCode?.identifier.lowercased() == "en" { return true }
-        return option.displayName.lowercased().contains("english")
     }
 
     private func startGeneratedCaptions(locale: String, translated: Bool) {
@@ -1370,13 +1367,13 @@ private struct CaptionPicker: View {
                         }
                     }
                 }
-                ForEach(Array(playerManager.subtitleOptions.enumerated()), id: \.offset) { index, option in
+                ForEach(Array(playerManager.embeddedSubtitleNames.enumerated()), id: \.offset) { index, name in
                     Button {
                         playerManager.selectSubtitle(at: index)
                         dismiss()
                     } label: {
                         HStack {
-                            Text(option.displayName)
+                            Text(name)
                             Spacer()
                             if playerManager.selectedSubtitleIndex == index {
                                 Image(systemName: "checkmark")

@@ -238,10 +238,10 @@ struct PlayerSettingsPanel: View {
                     .padding(.vertical, 6)
             }
 
-            if !playerManager.subtitleOptions.isEmpty {
+            if !playerManager.embeddedSubtitleNames.isEmpty {
                 sectionHeader("This Video")
-                ForEach(Array(playerManager.subtitleOptions.enumerated()), id: \.offset) { index, option in
-                    choiceRow(option.displayName, selected: playerManager.selectedSubtitleIndex == index) {
+                ForEach(Array(playerManager.embeddedSubtitleNames.enumerated()), id: \.offset) { index, name in
+                    choiceRow(name, selected: playerManager.selectedSubtitleIndex == index) {
                         playerManager.selectSubtitle(at: index)
                         onClose()
                     }
@@ -350,8 +350,9 @@ struct PlayerSettingsPanel: View {
             }
             return "English (Auto)"
         }
-        if let index = playerManager.selectedSubtitleIndex, playerManager.subtitleOptions.indices.contains(index) {
-            return playerManager.subtitleOptions[index].displayName
+        let embedded = playerManager.embeddedSubtitleNames
+        if let index = playerManager.selectedSubtitleIndex, embedded.indices.contains(index) {
+            return embedded[index]
         }
         if let index = playerManager.selectedExternalSubtitleIndex, playerManager.externalSubtitles.indices.contains(index) {
             return playerManager.externalSubtitles[index].label

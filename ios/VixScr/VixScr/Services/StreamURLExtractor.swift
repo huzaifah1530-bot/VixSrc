@@ -18,6 +18,10 @@ struct StreamURLExtractor {
         var subtitles: [ExternalSubtitle] = []
         /// Intro / outro timestamps the host ships with this exact stream.
         var segments: [SkipSegment] = []
+        /// Play through mpv rather than AVPlayer (Torrentio's MKV files).
+        var usesMPV = false
+        /// Release and file name (Torrentio), for matching a remembered source.
+        var release = ""
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.id == rhs.id && lhs.name == rhs.name && lhs.url == rhs.url &&
