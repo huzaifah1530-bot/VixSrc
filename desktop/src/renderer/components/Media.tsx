@@ -95,6 +95,19 @@ export function PosterCard({ item, onOpen, onPlay, showProgress }: { item: Media
   const meta = isAnimeCatalog(item) ? item.year : [item.type === 'movie' ? 'Movie' : 'TV', item.year].filter(Boolean).join(' · ')
   const resume = showProgress && item.resumeEpisode != null && item.type === 'tv' ? (isAnimeCatalog(item) ? `Episode ${item.resumeEpisode}` : `S${item.resumeSeason} · E${item.resumeEpisode}`) : null
 
+  /** Shared by the card and its enlarged preview, so right-click works on both. */
+  const menuActions = (): MenuAction[] => {
+    // Read on demand instead of subscribing every card to the history list.
+    const inHistory = useLibrary.getState().recents.some(r => r.tmdbId === item.tmdbId && r.type === item.type)
+    return [
+      ...(onPlay ? [{ label: 'Play', onSelect: () => onPlay(item) }] : []),
+      { label: 'Open', onSelect: () => onOpen(item) },
+      { label: favorite ? 'Remove from Favourites' : 'Add to Favourites', separator: true, onSelect: () => toast(toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites') },
+      ...(inHistory ? [{ label: 'Remove from Continue Watching', danger: true, onSelect: () => removeFromHistory(item) }] : []),
+      ...(!isAnimeCatalog(item) ? [{ label: 'View on TMDB', separator: true, onSelect: () => window.vela.openExternal(`https://www.themoviedb.org/${item.type}/${item.tmdbId}`) }] : [])
+    ]
+  }
+
   return (
     <>
     <button
@@ -107,17 +120,8 @@ export function PosterCard({ item, onOpen, onPlay, showProgress }: { item: Media
       onMouseLeave={() => clearTimeout(hoverTimer.current)}
       onMouseDown={() => clearTimeout(hoverTimer.current)}
       onClick={() => onOpen(item)}
-      onContextMenu={e => {
-        // Read on demand instead of subscribing every card to the history list.
-        const inHistory = useLibrary.getState().recents.some(r => r.tmdbId === item.tmdbId && r.type === item.type)
-        showContextMenu(e, [
-        ...(onPlay ? [{ label: 'Play', onSelect: () => onPlay(item) }] : []),
-        { label: 'Open', onSelect: () => onOpen(item) },
-        { label: favorite ? 'Remove from Favourites' : 'Add to Favourites', separator: true, onSelect: () => toast(toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites') },
-        ...(inHistory ? [{ label: 'Remove from Continue Watching', danger: true, onSelect: () => removeFromHistory(item) }] : []),
-        ...(!isAnimeCatalog(item) ? [{ label: 'View on TMDB', separator: true, onSelect: () => window.vela.openExternal(`https://www.themoviedb.org/${item.type}/${item.tmdbId}`) }] : [])
-        ])
-      }}
+      onContextMenu={e => showContextMenu(e, menuActions())}
+
       aria-label={`${item.title}${meta ? ', ' + meta : ''}`}
     >
       <div className="poster-art">
@@ -132,6 +136,7 @@ export function PosterCard({ item, onOpen, onPlay, showProgress }: { item: Media
     {preview && createPortal(
       <PosterPreview item={item} rect={preview} meta={resume ?? meta} progress={progress} favorite={favorite}
         onClose={() => setPreview(null)}
+        onContextMenu={e => showContextMenu(e, menuActions())}
         onOpen={() => { setPreview(null); onOpen(item) }}
         onPlay={() => { setPreview(null); (onPlay ?? onOpen)(item) }}
         onFavorite={() => toast(toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites')} />,
@@ -142,10 +147,25 @@ export function PosterCard({ item, onOpen, onPlay, showProgress }: { item: Media
 }
 
 /** Enlarged card shown after hovering a poster for 0.55s. */
-function PosterPreview({ item, rect, meta, progress, favorite, onClose, onOpen, onPlay, onFavorite }: {
+function PosterPreview({ item, rect, meta, progress, favorite, onClose, onContextMenu, onOpen, onPlay, onFavorite }: {
   item: MediaItem; rect: DOMRect; meta: string; progress: number; favorite: boolean
-  onClose: () => void; onOpen: () => void; onPlay: () => void; onFavorite: () => void
+  onClose: () => void; onContextMenu: (e: React.MouseEvent) => void; onOpen: () => void; onPlay: () => void; onFavorite: () => void
 }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const width = 340
+  const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.left + rect.width / 2 - width / 2))
+  const top = Math.max(12, Math.min(window.innerHeight - 380, rect.top + rect.height / 2 - 190))
+  // The card is closed by where the pointer is, not by mouseleave: the card eases in from a
+  // smaller size, and a leave fired against that shrunken box shut it as you reached for a button.
+  useEffect(() => {
+    const margin = 10
+    const move = (e: MouseEvent) => {
+      const height = ref.current?.offsetHeight ?? 380
+      if (e.clientX < left - margin || e.clientX > left + width + margin || e.clientY < top - margin || e.clientY > top + height + margin) onClose()
+    }
+    window.addEventListener('mousemove', move)
+    return () => window.removeEventListener('mousemove', move)
+  }, [left, top, onClose])
   useEffect(() => {
     const close = () => onClose()
     window.addEventListener('scroll', close, true)
@@ -153,12 +173,9 @@ function PosterPreview({ item, rect, meta, progress, favorite, onClose, onOpen, 
     window.addEventListener('resize', close)
     return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('blur', close); window.removeEventListener('resize', close) }
   }, [onClose])
-  const width = 340
-  const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.left + rect.width / 2 - width / 2))
-  const top = Math.max(12, Math.min(window.innerHeight - 380, rect.top + rect.height / 2 - 190))
   const art = imageUrl(item.backdropPath || item.posterPath, 'w780')
   return (
-    <div className="poster-preview glass-strong" style={{ left, top, width }} onMouseLeave={onClose} role="dialog" aria-label={item.title}>
+    <div ref={ref} className="poster-preview glass-strong" style={{ left, top, width }} onContextMenu={onContextMenu} role="dialog" aria-label={item.title}>
       <button className="preview-art" onClick={onOpen} aria-label={`Open ${item.title}`}>
         {art && <img src={art} alt="" className={cx(isAnimeCatalog(item) && 'is-anime')} />}
         {progress > 0 && <div className="progress"><div style={{ width: `${progress * 100}%` }} /></div>}

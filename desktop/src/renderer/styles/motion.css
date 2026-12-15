@@ -87,8 +87,8 @@ body.is-scrolling .poster, body.is-scrolling .cast, body.is-scrolling .episode {
 .popover.is-left { transform-origin: top left; }
 .menu { animation: menu-in .5s var(--spring-soft); }
 @keyframes menu-in { from { opacity: 0; transform: scale(.92) translateY(-6px); } }
-.poster-preview { animation: preview-in .6s var(--spring-soft); }
-@keyframes preview-in { from { opacity: 0; transform: scale(.9); } }
+.poster-preview { animation: preview-in .5s var(--spring-soft); }
+@keyframes preview-in { from { opacity: 0; transform: translateY(8px) scale(.95); } }
 
 /* Player controls press shallowly. */
 .round-btn:active { transform: scale(.9); }
