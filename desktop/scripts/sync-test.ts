@@ -115,4 +115,42 @@ test('validation rejects malformed docs and bad servers', () => {
   assert.ok(validateDoc({ v: 1, settings: { seekInterval: { v: 7, at: 1 }, credential: { v: 'k', at: 1 } } })!.settings.seekInterval === undefined)
 })
 
+test('remembered sources and custom intros merge per title, newest wins', () => {
+  const pc = doc({
+    sourcePrefs: [{ key: 'tv:1', server: 'https://torrentio.strem.fun', name: '1080p · WEB', release: 'a-CAKES', at: 10 }],
+    introOverrides: [{ key: 'tv:1', title: 'Show', start: 30, end: 90, at: 10 }]
+  })
+  const phone = doc({
+    sourcePrefs: [{ key: 'tv:1', server: 'https://torrentio.strem.fun', name: '720p · WEB', release: 'b-NTb', at: 20 },
+      { key: 'movie:2', server: 'https://vixsrc.to', name: 'Native stream', release: '', at: 5 }],
+    // The iPhone leaves unset times out entirely.
+    introOverrides: [{ key: 'tv:1', title: 'Show', start: 31, at: 20 }]
+  })
+  const m = mergeDocs(pc, phone)
+  assert.equal(m.sourcePrefs.find(r => r.key === 'tv:1')!.release, 'b-NTb')
+  assert.equal(m.sourcePrefs.length, 2)
+  assert.equal(m.introOverrides[0].start, 31)
+  assert.deepEqual(mergeDocs(phone, pc), m)
+})
+
+test('new lists and settings survive validation; older docs without them still validate', () => {
+  const full = doc({
+    settings: { autoSkipIntro: { v: true, at: 1 }, captionScale: { v: 1.3, at: 1 }, rotateClockwise: { v: false, at: 1 } },
+    sourcePrefs: [{ key: 'tv:1', server: 'https://x.y', name: 'n', release: 'r', at: 1 }],
+    introOverrides: [{ key: 'tv:1', title: 't', start: null, end: 80, at: 1 }]
+  })
+  const v = validateDoc(JSON.parse(JSON.stringify(full)))!
+  assert.equal(v.settings.captionScale?.v, 1.3)
+  assert.equal(v.sourcePrefs.length, 1)
+  assert.equal(v.introOverrides.length, 1)
+  assert.equal(validateDoc({ ...full, settings: { captionScale: { v: 7, at: 1 } } })!.settings.captionScale, undefined)
+  assert.equal(validateDoc({ ...full, introOverrides: [{ key: 'tv:1', title: 't', start: -5, at: 1 }] }), null)
+  const old = JSON.parse(JSON.stringify(emptyDoc()))
+  delete old.sourcePrefs; delete old.introOverrides
+  const ov = validateDoc(old)!
+  assert.deepEqual([ov.sourcePrefs, ov.introOverrides], [[], []])
+  // A doc saved by an older build (no new lists) merges without losing ours.
+  assert.equal(mergeDocs(full, old as SyncDoc).sourcePrefs.length, 1)
+})
+
 console.log(`\n${n} sync tests passed`)

@@ -14,8 +14,11 @@
 export const SYNC_VERSION = 1
 export const TOMBSTONE_TTL_MS = 90 * 24 * 3600_000
 export const CAPS = { favorites: 100, recents: 24, progress: 100, searches: 12 } as const
-export const SYNCED_SETTINGS = ['credential', 'animeEnabled', 'seekInterval', 'cardSize', 'contentFilter'] as const
+export const SYNCED_SETTINGS = ['credential', 'animeEnabled', 'seekInterval', 'cardSize', 'contentFilter', 'autoSkipIntro', 'captionScale', 'rotateClockwise'] as const
 export const MAX_DOC_BYTES = 50 * 1024 * 1024
+/** Remembered sources kept (and synced) per device; the cloud doc must stay under 512 KB. */
+export const MAX_SOURCE_PREFS = 200
+export const CAPTION_SCALES = [0.5, 0.65, 0.8, 1, 1.3, 1.6]
 export type SyncedSetting = typeof SYNCED_SETTINGS[number]
 
 interface Rec { at: number; del?: boolean }
@@ -23,6 +26,10 @@ export interface ServerRec extends Rec { id: string; name: string; base: string;
 export interface ItemRec extends Rec { key: string; item: Record<string, unknown> }
 export interface ProgressRec extends Rec { id: string; position: number; duration: number; completed: boolean; watchedAt: number; epoch: number }
 export interface SearchRec extends Rec { key: string; q: string }
+/** Custom intro times for a show (`tv:<tmdbId>` / `tv:kai:<slug>`). Missing start / end = not set. */
+export interface IntroRec extends Rec { key: string; title: string; start?: number | null; end?: number | null }
+/** The source last chosen for a movie / show (`movie:<id>` / `tv:<id>`); `server` is the server's address. */
+export interface SourcePrefRec extends Rec { key: string; server: string; name: string; release: string }
 
 export interface SyncDoc {
   v: number
@@ -34,9 +41,14 @@ export interface SyncDoc {
   progress: ProgressRec[]
   searches: SearchRec[]
   animeSearches: SearchRec[]
+  introOverrides: IntroRec[]
+  sourcePrefs: SourcePrefRec[]
 }
 
-export const emptyDoc = (): SyncDoc => ({ v: SYNC_VERSION, settings: {}, servers: [], animeServers: [], favorites: [], recents: [], progress: [], searches: [], animeSearches: [] })
+export const emptyDoc = (): SyncDoc => ({ v: SYNC_VERSION, settings: {}, servers: [], animeServers: [], favorites: [], recents: [], progress: [], searches: [], animeSearches: [], introOverrides: [], sourcePrefs: [] })
+
+/** Server address as both apps compare it. */
+export const serverKey = (base: string) => base.trim().toLowerCase().replace(/\/+$/, '')
 
 const itemTie = (r: ItemRec) => `${r.item.resumeSeason ?? ''}:${r.item.resumeEpisode ?? ''}:${r.item.title ?? ''}`
 
@@ -96,7 +108,9 @@ export function mergeDocs(a: SyncDoc, b: SyncDoc, now = Date.now()): SyncDoc {
     recents: prune(mergeList(a.recents, b.recents, r => r.key, (p, q) => lww(p, q, itemTie)), now),
     progress: prune(mergeList(a.progress, b.progress, r => r.id, mergeProgress), now),
     searches: prune(mergeList(a.searches, b.searches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
-    animeSearches: prune(mergeList(a.animeSearches, b.animeSearches, r => r.key, (p, q) => lww(p, q, r => r.q)), now)
+    animeSearches: prune(mergeList(a.animeSearches, b.animeSearches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
+    introOverrides: prune(mergeList(a.introOverrides ?? [], b.introOverrides ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.start ?? ''}|${r.end ?? ''}|${r.title}`)), now),
+    sourcePrefs: prune(mergeList(a.sourcePrefs ?? [], b.sourcePrefs ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.server}|${r.name}|${r.release}`)), now)
   }
 }
 
@@ -121,7 +135,9 @@ export function replaceWith(dest: SyncDoc, source: SyncDoc, now = Date.now()): S
     recents: kill(dest.recents, source.recents, r => r.key),
     progress: kill(dest.progress, source.progress, r => r.id, true),
     searches: kill(dest.searches, source.searches, r => r.key),
-    animeSearches: kill(dest.animeSearches, source.animeSearches, r => r.key)
+    animeSearches: kill(dest.animeSearches, source.animeSearches, r => r.key),
+    introOverrides: kill(dest.introOverrides ?? [], source.introOverrides ?? [], r => r.key),
+    sourcePrefs: kill(dest.sourcePrefs ?? [], source.sourcePrefs ?? [], r => r.key)
   }
 }
 
@@ -139,6 +155,9 @@ export function validateDoc(raw: unknown): SyncDoc | null {
   const item = (r: any) => s(r.key, 300) && r.item && typeof r.item === 'object' && (r.item.type === 'movie' || r.item.type === 'tv') && s(r.item.tmdbId, 300) && s(r.item.title, 500)
   const prog = (r: any) => s(r.id, 300) && num(r.position) && num(r.duration) && typeof r.completed === 'boolean' && num(r.watchedAt) && num(r.epoch)
   const search = (r: any) => s(r.key, 200) && s(r.q, 200)
+  const time = (v: unknown) => v === undefined || v === null || (num(v) && (v as number) >= 0)
+  const intro = (r: any) => s(r.key, 300) && s(r.title, 500) && time(r.start) && time(r.end)
+  const sourcePref = (r: any) => s(r.key, 100) && s(r.server, 500) && s(r.name, 300) && s(r.release, 1000)
   // Any malformed list rejects the whole document: a silently emptied list
   // would be harmless in a merge but destructive in a fresh copy.
   const lists = {
@@ -148,7 +167,9 @@ export function validateDoc(raw: unknown): SyncDoc | null {
     recents: arr<ItemRec>(d.recents, item, 2000),
     progress: arr<ProgressRec>(d.progress, prog, 5000),
     searches: arr<SearchRec>(d.searches, search, 1000),
-    animeSearches: arr<SearchRec>(d.animeSearches, search, 1000)
+    animeSearches: arr<SearchRec>(d.animeSearches, search, 1000),
+    introOverrides: arr<IntroRec>(d.introOverrides, intro, 2000),
+    sourcePrefs: arr<SourcePrefRec>(d.sourcePrefs, sourcePref, 2000)
   }
   if (Object.values(lists).some(l => l === null)) return null
   const out: SyncDoc = { v: SYNC_VERSION, settings: {}, ...(lists as Omit<SyncDoc, 'v' | 'settings'>) }
@@ -163,6 +184,9 @@ export function validateDoc(raw: unknown): SyncDoc | null {
   sv('seekInterval', v => [5, 10, 15, 30].includes(v as number))
   sv('cardSize', v => v === 'compact' || v === 'large')
   sv('contentFilter', v => v === 'all' || v === 'movie' || v === 'tv')
+  sv('autoSkipIntro', v => typeof v === 'boolean')
+  sv('captionScale', v => CAPTION_SCALES.includes(v as number))
+  sv('rotateClockwise', v => typeof v === 'boolean')
   return out
 }
 
@@ -190,7 +214,9 @@ export function shiftDoc(doc: SyncDoc, d: number): SyncDoc {
     recents: recs(doc.recents),
     progress: recs(doc.progress).map(p => ({ ...p, watchedAt: shiftT(p.watchedAt, d), epoch: shiftT(p.epoch, d) })),
     searches: recs(doc.searches),
-    animeSearches: recs(doc.animeSearches)
+    animeSearches: recs(doc.animeSearches),
+    introOverrides: recs(doc.introOverrides ?? []),
+    sourcePrefs: recs(doc.sourcePrefs ?? [])
   }
 }
 
@@ -201,7 +227,8 @@ export function compactIfHuge(doc: SyncDoc): SyncDoc {
   const slim: SyncDoc = {
     ...doc,
     servers: live(doc.servers), animeServers: live(doc.animeServers), favorites: live(doc.favorites), recents: live(doc.recents),
-    progress: live(doc.progress), searches: live(doc.searches), animeSearches: live(doc.animeSearches)
+    progress: live(doc.progress), searches: live(doc.searches), animeSearches: live(doc.animeSearches),
+    introOverrides: live(doc.introOverrides ?? []), sourcePrefs: live(doc.sourcePrefs ?? [])
   }
   return JSON.stringify(slim).length <= MAX_DOC_BYTES ? slim : doc
 }

@@ -2,8 +2,8 @@
 // zustand stores (stamping each change), and applies merged docs back.
 import type { MediaItem, StreamServer, WatchProgress } from '@shared/types'
 import {
-  CAPS, SYNCED_SETTINGS, emptyDoc, mergeDocs, replaceWith, topProgress,
-  type ItemRec, type ProgressRec, type SearchRec, type ServerRec, type SyncDoc
+  CAPS, MAX_SOURCE_PREFS, SYNCED_SETTINGS, emptyDoc, mergeDocs, replaceWith, topProgress,
+  type IntroRec, type ItemRec, type ProgressRec, type SearchRec, type ServerRec, type SourcePrefRec, type SyncDoc
 } from '@shared/sync'
 import { useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
@@ -117,6 +117,31 @@ export function docFromState(prev: SyncDoc | null, now = Date.now()): SyncDoc {
   }
   doc.searches = searches(l.searchHistory, p.searches)
   doc.animeSearches = searches(l.animeSearchHistory, p.animeSearches)
+
+  /**
+   * Keyed records (one per show / title): unchanged ones keep their time,
+   * removed ones become tombstones. `fields` compares by value, not by JSON
+   * key order (records merged from iOS come in another order).
+   */
+  const keyed = <T extends { key: string; at: number; del?: boolean }>(
+    cur: Record<string, Omit<T, 'key' | 'at' | 'del'>>, old: T[] | undefined, fields: (r: Omit<T, 'at' | 'del'>) => unknown[]
+  ): T[] => {
+    const byKey = new Map((old ?? []).map(r => [r.key, r]))
+    const out: T[] = Object.entries(cur).map(([key, value]) => {
+      const o = byKey.get(key)
+      const rec = { ...value, key } as unknown as T
+      return o && !o.del && same(fields(o), fields(rec)) ? o : { ...rec, at: first ? 1 : now }
+    })
+    const live = new Set(Object.keys(cur))
+    for (const o of old ?? []) if (!live.has(o.key)) out.push(o.del ? o : { ...o, del: true, at: now })
+    return out
+  }
+  doc.introOverrides = keyed<IntroRec>(Object.fromEntries(Object.entries(s.introOverrides ?? {}).map(([k, o]) => [k, {
+    title: String(o.title ?? ''), start: o.start ?? null, end: o.end ?? null
+  }])), p.introOverrides, r => [r.title, r.start ?? null, r.end ?? null])
+  doc.sourcePrefs = keyed<SourcePrefRec>(Object.fromEntries(Object.entries(s.sourcePrefs ?? {}).map(([k, x]) => [k, {
+    server: x.server, name: x.name, release: x.release ?? ''
+  }])), p.sourcePrefs, r => [r.server, r.name, r.release ?? ''])
   return doc
 }
 
@@ -131,6 +156,10 @@ function applyToStores(doc: SyncDoc) {
   const animeServers = toServers(doc.animeServers)
   if (servers.length) patch.servers = servers
   patch.animeServers = animeServers
+  patch.introOverrides = Object.fromEntries(alive(doc.introOverrides ?? []).map(r => [r.key, { title: r.title, start: r.start ?? null, end: r.end ?? null }]))
+  // Oldest first, so the newest survive the cap.
+  patch.sourcePrefs = Object.fromEntries(alive(doc.sourcePrefs ?? []).sort((a, b) => a.at - b.at).slice(-MAX_SOURCE_PREFS)
+    .map(r => [r.key, { server: r.server, name: r.name, ...(r.release ? { release: r.release } : {}) }]))
   useSettings.getState().set(patch)
 
   const items = (l: ItemRec[], cap: number) => alive(l).sort((a, b) => b.at - a.at).slice(0, cap).map(r => ({ ...(r.item as unknown as MediaItem) }))
@@ -172,7 +201,10 @@ function refresh() {
 let timer: ReturnType<typeof setTimeout> | undefined
 const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 800) }
 if (isMain) useLibrary.subscribe(schedule)
-if (isMain) useSettings.subscribe((s, prev) => { if (SYNCED_SETTINGS.some(k => s[k] !== prev[k]) || s.servers !== prev.servers || s.animeServers !== prev.animeServers) schedule() })
+if (isMain) useSettings.subscribe((s, prev) => {
+  if (SYNCED_SETTINGS.some(k => s[k] !== prev[k]) || s.servers !== prev.servers || s.animeServers !== prev.animeServers ||
+      s.introOverrides !== prev.introOverrides || s.sourcePrefs !== prev.sourcePrefs) schedule()
+})
 
 /** Merges a remote doc into ours and applies it. Returns the merged doc. */
 export function mergeRemote(remote: SyncDoc): SyncDoc {

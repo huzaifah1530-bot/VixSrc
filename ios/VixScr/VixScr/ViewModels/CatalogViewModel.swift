@@ -738,14 +738,16 @@ final class CatalogViewModel {
     /// The source closest to the one last chosen for this title on this server, else the top one.
     private func preferredSourceIndex() -> Int {
         guard let key = sourcePreferenceKey, let server = activeServer,
-              let preference = SourcePreferences.load(key), preference.server == server.id.uuidString else { return 0 }
+              let preference = SourcePreferences.load(key),
+              preference.server == SourcePreferences.serverKey(server.base) else { return 0 }
         return SourcePreferences.closest(in: nativeSources, to: preference) ?? 0
     }
 
     /// The viewer chose `source`: remember it for this movie / show.
     private func rememberSource(_ source: StreamURLExtractor.ResolvedStream) {
         guard let key = sourcePreferenceKey, let server = activeServer else { return }
-        SourcePreferences.save(SourcePreference(server: server.id.uuidString, name: source.name, release: source.release), for: key)
+        SourcePreferences.save(SourcePreference(server: SourcePreferences.serverKey(server.base), name: source.name,
+                                                release: String(source.release.prefix(1000))), for: key)
     }
 
     private func loadNativeSource(at index: Int) {

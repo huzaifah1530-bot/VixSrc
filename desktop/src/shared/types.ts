@@ -92,7 +92,7 @@ export interface ResolvedStream {
 
 /** The source a viewer last chose for a movie or show (see shared/sourceMatch.ts). */
 export interface SourcePreference {
-  /** Server id the source belongs to. */
+  /** Address of the server the source belongs to (`serverKey` in shared/sync.ts). */
   server: string
   name: string
   release?: string

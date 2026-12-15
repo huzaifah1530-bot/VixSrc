@@ -2,7 +2,8 @@ import Foundation
 
 /// The source a viewer last chose for a movie or show.
 struct SourcePreference: Codable, Equatable, Sendable {
-    /// Server the source belongs to (its id).
+    /// Address of the server the source belongs to (`SourcePreferences.serverKey`).
+    /// Not its id: ids differ between devices until they first sync.
     let server: String
     /// The source's menu label, e.g. "1080p · WEB · H.264 · DDP · 3.67 GB".
     let name: String
@@ -14,10 +15,34 @@ struct SourcePreference: Codable, Equatable, Sendable {
 /// has its own list of files, so the player picks the one closest to that
 /// choice: the same release group first (same encoder, same settings), then
 /// the same resolution, source (BluRay, WEB-DL…), codec and audio.
-/// Mirrors the desktop app (shared/sourceMatch.ts). Kept on this device.
+/// Mirrors the desktop app (shared/sourceMatch.ts). Synced with the
+/// computer and Vela Cloud through `SyncEngine`.
 enum SourcePreferences {
     private static let storageKey = "vela_source_prefs"
-    private static let maxEntries = 500
+    /// Same cap as the desktop: the cloud document has a size limit.
+    private static let maxEntries = 200
+
+    /// A server's address as both apps compare it.
+    static func serverKey(_ base: String) -> String {
+        var key = base.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while key.hasSuffix("/") { key.removeLast() }
+        return key
+    }
+
+    /// Every remembered source, by title key.
+    static func all() -> [String: SourcePreference] { stored().entries }
+
+    /// Replaces them all (from sync), oldest first.
+    static func replaceAll(_ list: [(String, SourcePreference)]) {
+        var value = Stored()
+        for (key, preference) in list.suffix(maxEntries) {
+            value.entries[key] = preference
+            value.order.removeAll { $0 == key }
+            value.order.append(key)
+        }
+        guard value.entries != stored().entries else { return }
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: storageKey) }
+    }
 
     private struct Stored: Codable {
         var entries: [String: SourcePreference] = [:]

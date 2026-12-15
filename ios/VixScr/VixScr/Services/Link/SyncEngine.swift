@@ -57,6 +57,14 @@ struct SyncDoc: Codable, Equatable, Sendable {
         var watchedAt: Double; var epoch: Double; var at: Double; var del: Bool?
     }
     struct Search: Codable, Equatable, Sendable { var key: String; var q: String; var at: Double; var del: Bool? }
+    /// Custom intro times for a show (`tv:<tmdbId>` / `tv:kai:<slug>`).
+    struct IntroRec: Codable, Equatable, Sendable {
+        var key: String; var title: String; var start: Double?; var end: Double?; var at: Double; var del: Bool?
+    }
+    /// The source last chosen for a movie / show; `server` is the server's address.
+    struct SourcePrefRec: Codable, Equatable, Sendable {
+        var key: String; var server: String; var name: String; var release: String; var at: Double; var del: Bool?
+    }
 
     var v = 1
     var settings: [String: Setting] = [:]
@@ -67,6 +75,8 @@ struct SyncDoc: Codable, Equatable, Sendable {
     var progress: [Progress] = []
     var searches: [Search] = []
     var animeSearches: [Search] = []
+    var introOverrides: [IntroRec] = []
+    var sourcePrefs: [SourcePrefRec] = []
 
     init() {}
 
@@ -81,6 +91,9 @@ struct SyncDoc: Codable, Equatable, Sendable {
         progress = try c.decodeIfPresent([Progress].self, forKey: .progress) ?? []
         searches = try c.decodeIfPresent([Search].self, forKey: .searches) ?? []
         animeSearches = try c.decodeIfPresent([Search].self, forKey: .animeSearches) ?? []
+        // Older builds don't send these.
+        introOverrides = try c.decodeIfPresent([IntroRec].self, forKey: .introOverrides) ?? []
+        sourcePrefs = try c.decodeIfPresent([SourcePrefRec].self, forKey: .sourcePrefs) ?? []
     }
 
     /// Decodes and sanity-checks a document received from the desktop.
@@ -96,7 +109,13 @@ struct SyncDoc: Codable, Equatable, Sendable {
               doc.recents.count <= 2000, doc.progress.count <= 5000, doc.searches.count <= 1000, doc.animeSearches.count <= 1000,
               doc.servers.allSatisfy(okServer), doc.animeServers.allSatisfy(okServer),
               (doc.favorites + doc.recents).allSatisfy({ ["movie", "tv"].contains($0.item.type) && $0.key.count <= 300 }),
-              doc.progress.allSatisfy({ $0.position.isFinite && $0.duration.isFinite && $0.id.count <= 300 })
+              doc.progress.allSatisfy({ $0.position.isFinite && $0.duration.isFinite && $0.id.count <= 300 }),
+              doc.introOverrides.count <= 2000, doc.sourcePrefs.count <= 2000,
+              doc.introOverrides.allSatisfy({ r in
+                  r.key.count <= 300 && r.title.count <= 500 &&
+                      [r.start, r.end].allSatisfy { $0.map { $0.isFinite && $0 >= 0 } ?? true }
+              }),
+              doc.sourcePrefs.allSatisfy({ $0.key.count <= 100 && $0.server.count <= 500 && $0.name.count <= 300 && $0.release.count <= 1000 })
         else { return nil }
         var clean = doc
         clean.settings = doc.settings.filter { key, setting in
@@ -106,6 +125,8 @@ struct SyncDoc: Codable, Equatable, Sendable {
             case ("seekInterval", .number(let n)): return AppStore.seekIntervalOptions.contains(Int(n))
             case ("cardSize", .string(let s)): return s == "compact" || s == "large"
             case ("contentFilter", .string(let s)): return s == "all" || s == "movie" || s == "tv"
+            case ("autoSkipIntro", .bool), ("rotateClockwise", .bool): return true
+            case ("captionScale", .number(let n)): return CaptionSize(rawValue: n) != nil
             default: return false
             }
         }
@@ -131,6 +152,8 @@ struct SyncDoc: Codable, Equatable, Sendable {
         o.progress = progress.map { var r = $0; r.at = t(r.at); r.watchedAt = t(r.watchedAt); r.epoch = t(r.epoch); return r }
         o.searches = searches.map { var r = $0; r.at = t(r.at); return r }
         o.animeSearches = animeSearches.map { var r = $0; r.at = t(r.at); return r }
+        o.introOverrides = introOverrides.map { var r = $0; r.at = t(r.at); return r }
+        o.sourcePrefs = sourcePrefs.map { var r = $0; r.at = t(r.at); return r }
         return o
     }
 
@@ -145,6 +168,8 @@ struct SyncDoc: Codable, Equatable, Sendable {
         s.progress = progress.filter { $0.del != true }
         s.searches = searches.filter { $0.del != true }
         s.animeSearches = animeSearches.filter { $0.del != true }
+        s.introOverrides = introOverrides.filter { $0.del != true }
+        s.sourcePrefs = sourcePrefs.filter { $0.del != true }
         guard let slim = try? JSONEncoder().encode(s).count, slim <= SyncMerge.maxDocBytes else { return self }
         return s
     }
@@ -153,7 +178,14 @@ struct SyncDoc: Codable, Equatable, Sendable {
 enum SyncMerge {
     static let tombstoneTTL: Double = 90 * 24 * 3600_000
     static let caps = (favorites: 100, recents: 24, progress: 100, searches: 12)
-    static let settingKeys = ["credential", "animeEnabled", "seekInterval", "cardSize", "contentFilter"]
+    static let settingKeys = ["credential", "animeEnabled", "seekInterval", "cardSize", "contentFilter",
+                              "autoSkipIntro", "captionScale", "rotateClockwise"]
+
+    /// A number the way JavaScript prints it ("31", "1.3"), so tie-breaks match the desktop's.
+    static func jsNumber(_ n: Double?) -> String {
+        guard let n else { return "" }
+        return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
+    }
 
     private static func lww<T>(_ a: T, _ b: T, at: (T) -> Double, del: (T) -> Bool, tie: (T) -> String) -> T {
         if at(a) != at(b) { return at(a) > at(b) ? a : b }
@@ -234,6 +266,12 @@ enum SyncMerge {
         }
         out.searches = searches(a.searches, b.searches)
         out.animeSearches = searches(a.animeSearches, b.animeSearches)
+        out.introOverrides = prune(mergeList(a.introOverrides, b.introOverrides, key: \.key) { p, q in
+            lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\(jsNumber($0.start))|\(jsNumber($0.end))|\($0.title)" })
+        }, at: \.at, del: { $0.del == true })
+        out.sourcePrefs = prune(mergeList(a.sourcePrefs, b.sourcePrefs, key: \.key) { p, q in
+            lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\($0.server)|\($0.name)|\($0.release)" })
+        }, at: \.at, del: { $0.del == true })
         return out
     }
 
@@ -261,6 +299,9 @@ enum SyncMerge {
         }
         out.searches = searches(dest.searches, source.searches)
         out.animeSearches = searches(dest.animeSearches, source.animeSearches)
+        let keepI = Set(source.introOverrides.map(\.key)), keepSP = Set(source.sourcePrefs.map(\.key))
+        out.introOverrides += dest.introOverrides.filter { $0.del != true && !keepI.contains($0.key) }.map { var r = $0; r.del = true; r.at = now; return r }
+        out.sourcePrefs += dest.sourcePrefs.filter { $0.del != true && !keepSP.contains($0.key) }.map { var r = $0; r.del = true; r.at = now; return r }
         return out
     }
 
@@ -297,7 +338,17 @@ final class SyncEngine {
         store.onSyncableChange = { @Sendable [weak self] in
             MainActor.assumeIsolated { self?.schedule() }
         }
+        // Synced values outside AppStore (remembered sources, caption size,
+        // rotate direction) live in UserDefaults. The refresh only pushes
+        // when the document actually changed.
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.schedule() }
+        }
     }
+
+    private var defaultsObserver: NSObjectProtocol?
 
     private func save() {
         if let data = try? JSONEncoder().encode(current) { UserDefaults.standard.set(data, forKey: defaultsKey) }
@@ -349,11 +400,16 @@ final class SyncEngine {
         let now = Self.nowMs
         var doc = SyncDoc()
 
+        let defaults = UserDefaults.standard
         var values: [String: JSONValue] = [
             "credential": .string(store.credential),
             "animeEnabled": .bool(store.animeEnabled),
             "seekInterval": .number(Double(store.seekInterval)),
-            "cardSize": .string(store.cardSize.rawValue)
+            "cardSize": .string(store.cardSize.rawValue),
+            "autoSkipIntro": .bool(store.autoSkipIntro),
+            // These two are @AppStorage values in the player views.
+            "rotateClockwise": .bool(defaults.object(forKey: Self.rotateKey) as? Bool ?? true),
+            "captionScale": .number(CaptionSize(rawValue: defaults.object(forKey: CaptionSize.storageKey) as? Double ?? 1)?.rawValue ?? 1)
         ]
         // The desktop has no "favorites" filter, so that choice stays on this iPhone.
         if store.contentFilter != .favorites { values["contentFilter"] = .string(store.contentFilter.rawValue) }
@@ -430,8 +486,38 @@ final class SyncEngine {
         }
         doc.searches = searches(store.searchHistory, p.searches)
         doc.animeSearches = searches(store.animeSearchHistory, p.animeSearches)
+
+        // Keyed by show / title. Sorted so the document doesn't change with
+        // dictionary order; unchanged records keep their time.
+        let oldI = Dictionary(p.introOverrides.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let overrides = store.introOverrides
+        for (key, o) in overrides.sorted(by: { $0.key < $1.key }) {
+            if let old = oldI[key], old.del != true, old.title == o.title, old.start == o.start, old.end == o.end {
+                doc.introOverrides.append(old)
+            } else {
+                doc.introOverrides.append(.init(key: key, title: o.title, start: o.start, end: o.end, at: first ? 1 : now, del: nil))
+            }
+        }
+        for o in p.introOverrides where overrides[o.key] == nil {
+            if o.del == true { doc.introOverrides.append(o) } else { var t = o; t.del = true; t.at = now; doc.introOverrides.append(t) }
+        }
+        let oldS = Dictionary(p.sourcePrefs.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let prefs = SourcePreferences.all()
+        for (key, pref) in prefs.sorted(by: { $0.key < $1.key }) {
+            if let old = oldS[key], old.del != true, old.server == pref.server, old.name == pref.name, old.release == pref.release {
+                doc.sourcePrefs.append(old)
+            } else {
+                doc.sourcePrefs.append(.init(key: key, server: pref.server, name: pref.name, release: pref.release,
+                                             at: first ? 1 : now, del: nil))
+            }
+        }
+        for o in p.sourcePrefs where prefs[o.key] == nil {
+            if o.del == true { doc.sourcePrefs.append(o) } else { var t = o; t.del = true; t.at = now; doc.sourcePrefs.append(t) }
+        }
         return doc
     }
+
+    private static let rotateKey = "vela_rotate_clockwise"
 
     // MARK: - Doc → state
 
@@ -453,6 +539,23 @@ final class SyncEngine {
         if case .number(let n)? = doc.settings["seekInterval"]?.v, AppStore.seekIntervalOptions.contains(Int(n)) { store.seekInterval = Int(n) }
         if case .string(let s)? = doc.settings["cardSize"]?.v, let size = AppStore.CardSize(rawValue: s), size != store.cardSize { store.cardSize = size }
         if case .string(let s)? = doc.settings["contentFilter"]?.v, let f = AppStore.ContentFilter(rawValue: s), f != .favorites, f != store.contentFilter { store.contentFilter = f }
+        if case .bool(let b)? = doc.settings["autoSkipIntro"]?.v, b != store.autoSkipIntro { store.autoSkipIntro = b }
+        let defaults = UserDefaults.standard
+        if case .bool(let b)? = doc.settings["rotateClockwise"]?.v, defaults.object(forKey: Self.rotateKey) as? Bool != b {
+            defaults.set(b, forKey: Self.rotateKey)
+        }
+        if case .number(let n)? = doc.settings["captionScale"]?.v, CaptionSize(rawValue: n) != nil,
+           defaults.object(forKey: CaptionSize.storageKey) as? Double != n {
+            defaults.set(n, forKey: CaptionSize.storageKey)
+        }
+        let overrides = Dictionary(doc.introOverrides.filter { $0.del != true }.map {
+            ($0.key, IntroOverride(title: $0.title, start: $0.start, end: $0.end))
+        }, uniquingKeysWith: { a, _ in a })
+        if overrides != store.introOverrides { store.introOverrides = overrides }
+        // Oldest first, so the newest survive the cap.
+        SourcePreferences.replaceAll(doc.sourcePrefs.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
+            ($0.key, SourcePreference(server: $0.server, name: $0.name, release: $0.release))
+        })
 
         func live(_ l: [SyncDoc.Server]) -> [SyncDoc.Server] {
             l.filter { $0.del != true }.sorted { $0.pos != $1.pos ? $0.pos < $1.pos : $0.id < $1.id }

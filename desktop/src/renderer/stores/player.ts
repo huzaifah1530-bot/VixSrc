@@ -8,6 +8,7 @@ import { useLibrary } from './library'
 import { toast } from './ui'
 import { animeSlug, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
+import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 
 /** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
 export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
@@ -82,7 +83,6 @@ function embedFor(item: MediaItem, tv: TvContext | null, index: number): string 
 
 /** One remembered source per movie / show (not per episode). */
 const sourcePrefKey = (item: MediaItem) => `${item.type}:${item.tmdbId}`
-const MAX_SOURCE_PREFS = 500
 
 export const usePlayer = create<PlayerState>((set, get) => {
   /** The source closest to the one last chosen for this title on this server, else the top one. */
@@ -91,7 +91,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!item || kind !== 'tmdb') return 0
     const server = useSettings.getState().servers[serverIndex]
     const pref = useSettings.getState().sourcePrefs?.[sourcePrefKey(item)]
-    if (!server || pref?.server !== server.id) return 0
+    if (!server || pref?.server !== serverKey(server.base)) return 0
     return Math.max(0, closestSource(sources, pref))
   }
 
@@ -103,7 +103,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const key = sourcePrefKey(item)
     const prefs = { ...useSettings.getState().sourcePrefs }
     delete prefs[key]
-    prefs[key] = { server: server.id, name: source.name, ...(source.release ? { release: source.release } : {}) }
+    // The server's address, not its id: ids differ between devices before they first sync.
+    prefs[key] = { server: serverKey(server.base), name: source.name, ...(source.release ? { release: source.release.slice(0, 1000) } : {}) }
     // Oldest first in insertion order: keep the most recent ones.
     const keys = Object.keys(prefs)
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_SOURCE_PREFS))) delete prefs[k]
