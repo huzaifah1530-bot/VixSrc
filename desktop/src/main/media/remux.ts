@@ -75,8 +75,11 @@ class Job {
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-user_agent', DESKTOP_UA, '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
-      // Seek to the keyframe this segment starts on (exact: the time is the keyframe's).
-      ...(at > 0 ? ['-noaccurate_seek', '-ss', (at + 0.05).toFixed(3)] : []),
+      // Seek to the keyframe this segment starts on. FFmpeg aims 0.13 s
+      // before -ss for B-frame video (its DTS heuristic), so aim 0.2 s past
+      // the keyframe; any less lands on the keyframe before, and the whole
+      // timeline (and subtitles) end up one keyframe gap early.
+      ...(at > 0 ? ['-noaccurate_seek', '-ss', (at + 0.2).toFixed(3)] : []),
       '-i', session.url,
       '-copyts', '-avoid_negative_ts', 'disabled',
       ...(stopAt !== null ? ['-to', (stopAt + 2).toFixed(3)] : []),
