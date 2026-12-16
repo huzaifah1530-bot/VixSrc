@@ -1,0 +1,688 @@
+import Foundation
+import Libavformat
+import Libavcodec
+import Libavutil
+
+// Values libav defines as macros, which Swift doesn't import.
+private let averrorEOF: Int32 = -541_478_725      // AVERROR_EOF
+private let noPTS: Int64 = Int64.min              // AV_NOPTS_VALUE
+private let seekBackward: Int32 = 1               // AVSEEK_FLAG_BACKWARD
+private let fmtFlagCustomIO: Int32 = 0x0080       // AVFMT_FLAG_CUSTOM_IO
+private let dispositionDefault = 0x0001           // AV_DISPOSITION_DEFAULT
+private let dispositionAttachedPic = 0x0400       // AV_DISPOSITION_ATTACHED_PIC
+/// MPEG-TS can't carry negative timestamps (a B-frame video starts a little
+/// before 0), so every timestamp moves 1.4 s later. FFmpeg's own HLS output
+/// starts at the same offset, and the player starts its timeline at 0 anyway.
+private let timestampShift = 1.4
+
+/// What the Apple-player path found out about a file.
+struct RemuxPlan: Sendable {
+    struct Segment: Sendable {
+        let start: Double
+        let end: Double
+    }
+    var duration: Double = 0
+    var segments: [Segment] = []
+    var container = ""
+    var videoCodec = ""
+    var width = 0
+    var height = 0
+    var audioCodec: String?
+    var audioLanguage: String?
+    var audioChannels = 0
+}
+
+enum RemuxError: Error, LocalizedError, Sendable {
+    case open(String)
+    case unsupported(String)
+    case noIndex
+
+    var errorDescription: String? {
+        switch self {
+        case .open(let message): return "Couldn’t open the file (\(message))."
+        case .unsupported(let what): return "The Apple player can’t play this file (\(what))."
+        case .noIndex: return "The file has no seek index."
+        }
+    }
+}
+
+/// A readable trail of what the remuxer did, shown in Settings so a failure
+/// on the phone can be read without a Mac.
+final class RemuxLog: @unchecked Sendable {
+    static let shared = RemuxLog()
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func add(_ text: String) {
+        NSLog("[remux] %@", text)
+        let stamp = String(format: "%.1f", ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 100_000))
+        lock.lock()
+        lines.append("\(stamp)  \(text)")
+        if lines.count > 160 { lines.removeFirst(lines.count - 160) }
+        lock.unlock()
+    }
+
+    var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines.isEmpty ? "Nothing yet. Play a Torrentio file with the Apple player turned on." : lines.joined(separator: "\n")
+    }
+
+    func clear() {
+        lock.lock()
+        lines.removeAll()
+        lock.unlock()
+    }
+}
+
+/// One caller waiting for a segment; answered once, by the worker or by a timeout.
+final class RemuxWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completion: (@Sendable (Data?) -> Void)?
+
+    init(_ completion: @escaping @Sendable (Data?) -> Void) { self.completion = completion }
+
+    func fire(_ data: Data?) {
+        lock.lock()
+        let done = completion
+        completion = nil
+        lock.unlock()
+        done?(data)
+    }
+}
+
+/// A Real-Debrid file repackaged on the phone into HLS for AVPlayer.
+///
+/// One worker thread reads the file through libav (range requests), copies the
+/// video untouched, passes the sound through, and muxes MPEG-TS segments cut on
+/// the file's own keyframes. Segments are kept in memory and served by
+/// `LocalHLSServer`. Nothing is decoded and nothing is written to storage.
+/// The worker produces segments in order a little ahead of what the player has
+/// asked for, and starts again at the right keyframe when the player jumps.
+final class RemuxSession: @unchecked Sendable {
+    let id: String
+    let url: URL
+    private let preferredLanguages: [String]
+
+    /// Segment length: cut on the first keyframe at least this far on.
+    private static let targetSegment = 4.0
+    /// Segments made beyond the one the player last asked for.
+    private static let lookahead = 14
+    /// A request this many segments ahead of the worker is waited for; further away, the worker jumps.
+    private static let reseekDistance = 6
+    private static let byteBudget = 110 * 1024 * 1024
+    private static let segmentTimeout: TimeInterval = 90
+
+    // Guarded by `cond`.
+    private let cond = NSCondition()
+    private var ready: [Int: Data] = [:]
+    private var readyBytes = 0
+    private var waiters: [Int: [RemuxWaiter]] = [:]
+    private var wanted: Int?
+    private var latest = 0
+    private var closed = false
+
+    /// Set once, before `open` returns.
+    private(set) var plan = RemuxPlan()
+
+    // Used by the worker thread only.
+    private var input: UnsafeMutablePointer<AVFormatContext>?
+    private var scratch: UnsafeMutablePointer<AVPacket>?
+    private var held: UnsafeMutablePointer<AVPacket>?
+    private var carry: [UnsafeMutablePointer<AVPacket>] = []
+    private var videoIndex: Int32 = -1
+    private var audioIndex: Int32 = -1
+    private var videoTimeBase = AVRational(num: 1, den: 1000)
+    private var audioTimeBase = AVRational(num: 1, den: 1000)
+    private var seekTimestamps: [Int64] = []
+    private var lastDTS: [Int64?] = [nil, nil]
+    private var madeSegments = 0
+
+    private init(url: URL, preferredLanguages: [String]) {
+        self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        self.url = url
+        self.preferredLanguages = preferredLanguages
+    }
+
+    // MARK: Opening
+
+    /// Opens `url`, works out the segments, and starts the worker. Throws when
+    /// the Apple player can't play the file; the caller then falls back to mpv.
+    static func open(url: URL, preferredLanguages: [String]) async throws -> RemuxSession {
+        let session = RemuxSession(url: url, preferredLanguages: preferredLanguages)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let thread = Thread { session.run(continuation) }
+            thread.name = "vela.remux"
+            thread.qualityOfService = .userInitiated
+            thread.stackSize = 2 << 20
+            thread.start()
+        }
+        return session
+    }
+
+    private func run(_ continuation: CheckedContinuation<Void, Error>) {
+        do {
+            try prepare()
+        } catch {
+            RemuxLog.shared.add("can’t use the Apple player: \(error.localizedDescription)")
+            teardown()
+            continuation.resume(throwing: error)
+            return
+        }
+        continuation.resume()
+        serve()
+        teardown()
+    }
+
+    private static func message(_ code: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: 128)
+        av_strerror(code, &buffer, buffer.count)
+        return String(cString: buffer)
+    }
+
+    private func prepare() throws {
+        RemuxLog.shared.add("opening \(url.host ?? "file")…")
+        var options: OpaquePointer? = nil
+        av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
+        av_dict_set(&options, "reconnect", "1", 0)
+        av_dict_set(&options, "reconnect_streamed", "1", 0)
+        av_dict_set(&options, "reconnect_on_network_error", "1", 0)
+        av_dict_set(&options, "reconnect_delay_max", "5", 0)
+        av_dict_set(&options, "rw_timeout", "20000000", 0)
+        av_dict_set(&options, "probesize", "8000000", 0)
+        av_dict_set(&options, "analyzeduration", "6000000", 0)
+        defer { av_dict_free(&options) }
+
+        var opened: UnsafeMutablePointer<AVFormatContext>? = nil
+        let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
+        guard openResult >= 0, let context = opened else { throw RemuxError.open(Self.message(openResult)) }
+        input = context
+        let infoResult = avformat_find_stream_info(context, nil)
+        if infoResult < 0 { throw RemuxError.open(Self.message(infoResult)) }
+
+        var plan = RemuxPlan()
+        if let format = context.pointee.iformat, let name = format.pointee.name { plan.container = String(cString: name) }
+
+        // Streams: the first real video, and the audio in the wanted language.
+        struct AudioCandidate { let index: Int32; let codec: String; let language: String; let channels: Int; let isDefault: Bool }
+        var audio: [AudioCandidate] = []
+        var video: (index: Int32, codec: String, bits: Int)?
+        for i in 0..<Int(context.pointee.nb_streams) {
+            guard let stream = context.pointee.streams[i], let parameters = stream.pointee.codecpar else { continue }
+            let codec = avcodec_get_name(parameters.pointee.codec_id).map { String(cString: $0) } ?? "?"
+            let disposition = Int(stream.pointee.disposition)
+            if parameters.pointee.codec_type == AVMEDIA_TYPE_VIDEO {
+                guard video == nil, disposition & dispositionAttachedPic == 0 else { continue }
+                video = (Int32(i), codec, Int(parameters.pointee.bits_per_raw_sample))
+                plan.width = Int(parameters.pointee.width)
+                plan.height = Int(parameters.pointee.height)
+                videoTimeBase = stream.pointee.time_base
+            } else if parameters.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
+                var language = ""
+                if let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0), let value = entry.pointee.value {
+                    language = String(cString: value)
+                }
+                audio.append(AudioCandidate(index: Int32(i), codec: codec, language: language,
+                                            channels: Int(parameters.pointee.ch_layout.nb_channels),
+                                            isDefault: disposition & dispositionDefault != 0))
+            }
+        }
+        guard let video else { throw RemuxError.unsupported("no picture") }
+        guard video.codec == "h264" else { throw RemuxError.unsupported("video \(video.codec)") }
+        guard video.bits <= 8 else { throw RemuxError.unsupported("10-bit H.264") }
+        videoIndex = video.index
+        plan.videoCodec = video.codec
+
+        let wantedLanguages = preferredLanguages.map { MediaLanguage.normalize($0) }
+        let chosen = audio.first { wantedLanguages.contains(MediaLanguage.normalize($0.language)) }
+            ?? audio.first { $0.isDefault }
+            ?? audio.first
+        if let chosen {
+            guard ["aac", "ac3", "eac3", "mp3"].contains(chosen.codec) else {
+                throw RemuxError.unsupported("sound \(chosen.codec)")
+            }
+            audioIndex = chosen.index
+            plan.audioCodec = chosen.codec
+            plan.audioLanguage = chosen.language
+            plan.audioChannels = chosen.channels
+            if let stream = context.pointee.streams[Int(chosen.index)] { audioTimeBase = stream.pointee.time_base }
+        }
+
+        // Length.
+        let rawDuration = context.pointee.duration
+        guard rawDuration != noPTS, rawDuration > 0 else { throw RemuxError.unsupported("unknown length") }
+        plan.duration = Double(rawDuration) / 1_000_000
+        guard plan.duration > 8 else { throw RemuxError.unsupported("too short") }
+
+        // Keyframes, from libav's own index. A seek makes the Matroska demuxer
+        // read its Cues; MP4 files have the index from the start.
+        guard let videoStream = context.pointee.streams[Int(videoIndex)] else { throw RemuxError.noIndex }
+        _ = av_seek_frame(context, videoIndex, 0, seekBackward)
+        let entryCount = Int(avformat_index_get_entries_count(videoStream))
+        let secondsPerTick = Double(videoTimeBase.num) / Double(max(1, videoTimeBase.den))
+        var keys: [(ts: Int64, time: Double)] = []
+        keys.reserveCapacity(min(entryCount, 20_000))
+        for i in 0..<entryCount {
+            guard let entry = avformat_index_get_entry(videoStream, Int32(i)) else { continue }
+            if Int(entry.pointee.flags) & 1 != 0 {
+                keys.append((entry.pointee.timestamp, Double(entry.pointee.timestamp) * secondsPerTick))
+            }
+        }
+        keys.sort { $0.ts < $1.ts }
+        guard keys.count >= 2 else { throw RemuxError.noIndex }
+
+        // Cut points: the first keyframe at least `targetSegment` after the last cut.
+        let totalDuration = plan.duration
+        var starts: [(ts: Int64, time: Double)] = [(keys[0].ts, 0.0)]
+        var lastCut = 0.0
+        for key in keys.dropFirst() {
+            guard key.time - lastCut >= Self.targetSegment, totalDuration - key.time > 1 else { continue }
+            starts.append(key)
+            lastCut = key.time
+        }
+        seekTimestamps = starts.map { $0.ts }
+        var segments: [RemuxPlan.Segment] = []
+        for (index, cut) in starts.enumerated() {
+            let end = index + 1 < starts.count ? starts[index + 1].time : totalDuration
+            segments.append(RemuxPlan.Segment(start: cut.time, end: end))
+        }
+        plan.segments = segments
+        self.plan = plan
+        scratch = av_packet_alloc()
+        guard scratch != nil else { throw RemuxError.open("out of memory") }
+
+        RemuxLog.shared.add("\(plan.container) \(plan.width)x\(plan.height) \(plan.videoCodec), "
+            + "sound \(plan.audioCodec ?? "none") \(plan.audioLanguage ?? "") \(plan.audioChannels)ch, "
+            + "\(Int(plan.duration / 60)) min, \(keys.count) keyframes, \(plan.segments.count) segments")
+    }
+
+    // MARK: Requests
+
+    /// The playlist: the whole file from the start, so the length and seek bar are right at once.
+    func playlist() -> String {
+        let longest = Int((plan.segments.map { $0.end - $0.start }.max() ?? 6).rounded(.up))
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
+                     "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        for (index, segment) in plan.segments.enumerated() {
+            lines.append(String(format: "#EXTINF:%.3f,", segment.end - segment.start))
+            lines.append("\(index).ts")
+        }
+        lines.append("#EXT-X-ENDLIST")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Calls `completion` with segment `n`, now or when the worker has made it; nil if it can't be made.
+    func segment(_ n: Int, completion: @escaping @Sendable (Data?) -> Void) {
+        guard n >= 0, n < plan.segments.count else { completion(nil); return }
+        cond.lock()
+        if closed {
+            cond.unlock()
+            completion(nil)
+            return
+        }
+        latest = n
+        if let data = ready[n] {
+            trimLocked()
+            cond.broadcast()
+            cond.unlock()
+            completion(data)
+            return
+        }
+        let waiter = RemuxWaiter(completion)
+        waiters[n, default: []].append(waiter)
+        wanted = n
+        cond.broadcast()
+        cond.unlock()
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.segmentTimeout) { waiter.fire(nil) }
+    }
+
+    func close() {
+        cond.lock()
+        if closed {
+            cond.unlock()
+            return
+        }
+        closed = true
+        let pending = waiters.values.flatMap { $0 }
+        waiters.removeAll()
+        ready.removeAll()
+        readyBytes = 0
+        cond.broadcast()
+        cond.unlock()
+        for waiter in pending { waiter.fire(nil) }
+    }
+
+    // MARK: Worker
+
+    private enum Outcome { case completed, endOfFile, aborted, failed }
+
+    /// Which segment to make next, or nil to wait. Called with `cond` locked.
+    private func nextTarget(position: Int) -> Int? {
+        let count = plan.segments.count
+        if let w = wanted {
+            if position < 0 || w < position || w > position + Self.reseekDistance { return w }
+            return position
+        }
+        if position >= 0, position < count, position <= latest + Self.lookahead, readyBytes < Self.byteBudget { return position }
+        return nil
+    }
+
+    private func serve() {
+        var position = -1
+        while true {
+            cond.lock()
+            var target: Int?
+            while !closed {
+                target = nextTarget(position: position)
+                if target != nil { break }
+                cond.wait()
+            }
+            let isClosed = closed
+            cond.unlock()
+            guard !isClosed, let k = target else { return }
+
+            let mustSeek = position != k
+            switch produce(k, seek: mustSeek) {
+            case .completed:
+                position = k + 1
+            case .endOfFile:
+                // The file ended: anything planned beyond this point can't be made.
+                let count = plan.segments.count
+                position = count
+                if k + 1 < count { for n in (k + 1)..<count { failWaiters(for: n) } }
+            case .aborted:
+                position = -1
+            case .failed:
+                position = -1
+                failWaiters(for: k)
+            }
+        }
+    }
+
+    /// Whether the segment being made should be dropped for something the player asked for, or the session closing.
+    private func shouldAbort(_ k: Int) -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        if closed { return true }
+        if let w = wanted, w < k || w > k + Self.reseekDistance { return true }
+        return false
+    }
+
+    private func seconds(of packet: UnsafeMutablePointer<AVPacket>, _ timeBase: AVRational) -> Double? {
+        let ticks = packet.pointee.pts != noPTS ? packet.pointee.pts : packet.pointee.dts
+        guard ticks != noPTS, timeBase.den != 0 else { return nil }
+        return Double(ticks) * Double(timeBase.num) / Double(timeBase.den)
+    }
+
+    private func produce(_ k: Int, seek: Bool) -> Outcome {
+        guard let input, let scratch else { return .failed }
+        let segments = plan.segments
+        guard segments.indices.contains(k) else { return .failed }
+
+        if seek {
+            releaseHeld()
+            releaseCarry()
+            lastDTS = [nil, nil]
+            let result = av_seek_frame(input, videoIndex, seekTimestamps[k], seekBackward)
+            if result < 0 {
+                RemuxLog.shared.add("seek to segment \(k) failed: \(Self.message(result))")
+                return .failed
+            }
+        }
+        guard let output = openOutput() else {
+            RemuxLog.shared.add("couldn’t start segment \(k)")
+            return .failed
+        }
+
+        let segmentStart = segments[k].start
+        let nextStart: Double? = k + 1 < segments.count ? segments[k + 1].start : nil
+        var started = false
+        var outcome = Outcome.completed
+
+        // Sound that belonged to this segment but was read before the last one ended.
+        for packet in carry {
+            emit(packet, output: output, timeBase: audioTimeBase, outIndex: 1)
+            var toFree: UnsafeMutablePointer<AVPacket>? = packet
+            av_packet_free(&toFree)
+        }
+        carry.removeAll()
+
+        var sinceCheck = 0
+        readLoop: while true {
+            sinceCheck += 1
+            if sinceCheck >= 24 {
+                sinceCheck = 0
+                if shouldAbort(k) { outcome = .aborted; break readLoop }
+            }
+            if let heldPacket = held {
+                av_packet_move_ref(scratch, heldPacket)
+                var toFree: UnsafeMutablePointer<AVPacket>? = heldPacket
+                av_packet_free(&toFree)
+                held = nil
+            } else {
+                let result = av_read_frame(input, scratch)
+                if result < 0 {
+                    if result == averrorEOF {
+                        outcome = .endOfFile
+                    } else {
+                        RemuxLog.shared.add("read failed in segment \(k): \(Self.message(result))")
+                        outcome = .failed
+                    }
+                    break readLoop
+                }
+            }
+
+            let streamIndex = scratch.pointee.stream_index
+            if streamIndex == videoIndex {
+                guard let time = seconds(of: scratch, videoTimeBase) else { av_packet_unref(scratch); continue }
+                let isKey = Int(scratch.pointee.flags) & 1 != 0
+                if started, isKey, let nextStart, time >= nextStart - 0.003 {
+                    // The keyframe that starts the next segment: keep it for that one.
+                    held = av_packet_alloc()
+                    if let held { av_packet_move_ref(held, scratch) }
+                    outcome = .completed
+                    break readLoop
+                }
+                if !started {
+                    if isKey && time >= segmentStart - 0.003 {
+                        started = true
+                    } else {
+                        if time > segmentStart + 20 { outcome = .failed; RemuxLog.shared.add("no keyframe at segment \(k)"); break readLoop }
+                        av_packet_unref(scratch)
+                        continue
+                    }
+                }
+                emit(scratch, output: output, timeBase: videoTimeBase, outIndex: 0)
+            } else if streamIndex == audioIndex, output.hasAudio {
+                guard let time = seconds(of: scratch, audioTimeBase) else { av_packet_unref(scratch); continue }
+                if time < segmentStart - 0.0005 {
+                    av_packet_unref(scratch)
+                } else if let nextStart, time >= nextStart - 0.0005 {
+                    if let copy = av_packet_clone(scratch) { carry.append(copy) }
+                    av_packet_unref(scratch)
+                } else {
+                    emit(scratch, output: output, timeBase: audioTimeBase, outIndex: 1)
+                }
+            } else {
+                av_packet_unref(scratch)
+            }
+        }
+        av_packet_unref(scratch)
+
+        switch outcome {
+        case .completed, .endOfFile:
+            let data = finish(output)
+            guard started, !data.isEmpty else {
+                RemuxLog.shared.add("segment \(k) came out empty")
+                return .failed
+            }
+            store(k, data)
+            return outcome
+        case .aborted, .failed:
+            discard(output)
+            return outcome
+        }
+    }
+
+    // MARK: Output (one MPEG-TS segment, in memory)
+
+    private struct Output {
+        let context: UnsafeMutablePointer<AVFormatContext>
+        let hasAudio: Bool
+    }
+
+    private func openOutput() -> Output? {
+        guard let input else { return nil }
+        var created: UnsafeMutablePointer<AVFormatContext>? = nil
+        guard avformat_alloc_output_context2(&created, nil, "mpegts", nil) >= 0, let context = created else { return nil }
+        var buffer: UnsafeMutablePointer<AVIOContext>? = nil
+        guard avio_open_dyn_buf(&buffer) >= 0, let io = buffer else {
+            avformat_free_context(context)
+            return nil
+        }
+        context.pointee.pb = io
+        context.pointee.flags |= fmtFlagCustomIO
+
+        func addStream(from index: Int32) -> Bool {
+            guard let source = input.pointee.streams[Int(index)], let target = avformat_new_stream(context, nil) else { return false }
+            guard avcodec_parameters_copy(target.pointee.codecpar, source.pointee.codecpar) >= 0 else { return false }
+            target.pointee.codecpar.pointee.codec_tag = 0
+            target.pointee.time_base = source.pointee.time_base
+            target.pointee.avg_frame_rate = source.pointee.avg_frame_rate
+            return true
+        }
+        var ok = addStream(from: videoIndex)
+        let hasAudio = audioIndex >= 0
+        if ok, hasAudio { ok = addStream(from: audioIndex) }
+        var headerOptions: OpaquePointer? = nil
+        if ok { ok = avformat_write_header(context, &headerOptions) >= 0 }
+        av_dict_free(&headerOptions)
+        let output = Output(context: context, hasAudio: hasAudio)
+        if !ok {
+            discard(output)
+            return nil
+        }
+        return output
+    }
+
+    /// Writes the packet's timestamps in the segment's time base (shifted, and kept strictly increasing)
+    /// and hands it to the muxer. Always leaves `packet` empty.
+    private func emit(_ packet: UnsafeMutablePointer<AVPacket>, output: Output, timeBase: AVRational, outIndex: Int32) {
+        guard let stream = output.context.pointee.streams[Int(outIndex)] else { av_packet_unref(packet); return }
+        if packet.pointee.dts == noPTS { packet.pointee.dts = packet.pointee.pts }
+        if packet.pointee.pts == noPTS { packet.pointee.pts = packet.pointee.dts }
+        guard packet.pointee.dts != noPTS else { av_packet_unref(packet); return }
+        let outTimeBase = stream.pointee.time_base
+        av_packet_rescale_ts(packet, timeBase, outTimeBase)
+        let shift = Int64(timestampShift * Double(outTimeBase.den) / Double(max(1, outTimeBase.num)))
+        packet.pointee.pts += shift
+        packet.pointee.dts += shift
+        if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
+        let slot = Int(outIndex)
+        if let last = lastDTS[slot], packet.pointee.dts <= last {
+            packet.pointee.dts = last + 1
+            if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
+        }
+        lastDTS[slot] = packet.pointee.dts
+        packet.pointee.stream_index = outIndex
+        packet.pointee.pos = -1
+        _ = av_interleaved_write_frame(output.context, packet)
+        av_packet_unref(packet)
+    }
+
+    private func finish(_ output: Output) -> Data {
+        av_write_trailer(output.context)
+        var bytes: UnsafeMutablePointer<UInt8>? = nil
+        let size = avio_close_dyn_buf(output.context.pointee.pb, &bytes)
+        output.context.pointee.pb = nil
+        var data = Data()
+        if let bytes, size > 0 { data = Data(bytes: bytes, count: Int(size)) }
+        av_free(bytes)
+        avformat_free_context(output.context)
+        return data
+    }
+
+    private func discard(_ output: Output) {
+        var bytes: UnsafeMutablePointer<UInt8>? = nil
+        if let pb = output.context.pointee.pb { _ = avio_close_dyn_buf(pb, &bytes) }
+        output.context.pointee.pb = nil
+        av_free(bytes)
+        avformat_free_context(output.context)
+    }
+
+    // MARK: Results
+
+    private func store(_ k: Int, _ data: Data) {
+        cond.lock()
+        if !closed, ready[k] == nil {
+            ready[k] = data
+            readyBytes += data.count
+        }
+        let pending = waiters.removeValue(forKey: k) ?? []
+        if wanted == k { wanted = nil }
+        trimLocked()
+        cond.unlock()
+        madeSegments += 1
+        if madeSegments == 1 || madeSegments % 50 == 0 { logStats() }
+        for waiter in pending { waiter.fire(data) }
+    }
+
+    private func failWaiters(for k: Int) {
+        cond.lock()
+        let pending = waiters.removeValue(forKey: k) ?? []
+        if wanted == k { wanted = nil }
+        cond.unlock()
+        for waiter in pending { waiter.fire(nil) }
+    }
+
+    /// Drops segments the player is well past, then the farthest ones if over budget. Called with `cond` locked.
+    private func trimLocked() {
+        for key in ready.keys where key < latest - 3 {
+            if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
+        }
+        while readyBytes > Self.byteBudget, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {
+            if let data = ready.removeValue(forKey: victim) { readyBytes -= data.count }
+        }
+    }
+
+    private func logStats() {
+        var megabytes = 0.0
+        if let input, let pb = input.pointee.pb { megabytes = Double(pb.pointee.bytes_read) / 1_048_576 }
+        RemuxLog.shared.add(String(format: "%d segments made, %.0f MB downloaded", madeSegments, megabytes))
+    }
+
+    // MARK: Cleanup
+
+    private func releaseHeld() {
+        if held != nil {
+            var toFree: UnsafeMutablePointer<AVPacket>? = held
+            av_packet_free(&toFree)
+        }
+        held = nil
+    }
+
+    private func releaseCarry() {
+        for packet in carry {
+            var toFree: UnsafeMutablePointer<AVPacket>? = packet
+            av_packet_free(&toFree)
+        }
+        carry.removeAll()
+    }
+
+    private func teardown() {
+        releaseHeld()
+        releaseCarry()
+        if input != nil, madeSegments > 0 { logStats() }
+        if scratch != nil {
+            var toFree: UnsafeMutablePointer<AVPacket>? = scratch
+            av_packet_free(&toFree)
+            scratch = nil
+        }
+        if input != nil {
+            var toClose: UnsafeMutablePointer<AVFormatContext>? = input
+            avformat_close_input(&toClose)
+            input = nil
+        }
+        close()
+    }
+}

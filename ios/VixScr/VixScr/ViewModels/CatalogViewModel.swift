@@ -67,6 +67,10 @@ final class CatalogViewModel {
     let playerManager = VideoPlayerManager()
     private var streamResolutionTask: Task<Void, Never>?
     private var rejectedNativeStreamURLs: Set<URL> = []
+    /// Torrentio files the Apple player couldn't play; they go straight to mpv.
+    @ObservationIgnored private var remuxFallbackURLs: Set<URL> = []
+    /// The local repackaging session the current file plays from, if any.
+    @ObservationIgnored private var remuxSessionID: String?
 
     private var castTask: Task<Void, Never>?
     /// True from `open()` until the first playback request goes out.
@@ -760,12 +764,69 @@ final class CatalogViewModel {
         // Flush the previous item while its progress callback still carries
         // its own movie or episode ID.
         playerManager.cleanup()
+        remuxSessionID = nil
+        // Torrentio files: Apple's player, through a local repackaged stream, when
+        // that's turned on and it hasn't failed for this file. Otherwise mpv.
+        if source.usesMPV, RemuxService.enabled, !remuxFallbackURLs.contains(source.url) {
+            startRemuxPlayback(source: source, index: index)
+            return
+        }
+        beginPlayback(source, remux: nil)
+    }
+
+    /// Opens the file for the Apple player (a few seconds), then plays it. Any
+    /// failure falls back to mpv for this file.
+    private func startRemuxPlayback(source: StreamURLExtractor.ResolvedStream, index: Int) {
+        currentNativeVideoURL = nil
+        streamErrorMessage = nil
+        isResolvingStream = true
+        let key = currentProgressID
+        var languages = ["en"]
+        if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
+        let preferred = languages
+        streamResolutionTask = Task { @MainActor [weak self] in
+            do {
+                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred)
+                guard let self, !Task.isCancelled, self.currentProgressID == key,
+                      self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else {
+                    RemuxService.shared.close(opened.id)
+                    return
+                }
+                self.isResolvingStream = false
+                self.beginPlayback(source, remux: opened)
+            } catch {
+                guard let self, !Task.isCancelled, self.currentProgressID == key,
+                      self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else { return }
+                RemuxLog.shared.add("using mpv for this file: \(error.localizedDescription)")
+                self.remuxFallbackURLs.insert(source.url)
+                self.isResolvingStream = false
+                self.loadNativeSource(at: index)
+            }
+        }
+    }
+
+    /// Starts `source` in the player: through the local Apple-player stream when
+    /// `remux` is given, otherwise mpv (Torrentio) or AVPlayer on its own URL.
+    private func beginPlayback(_ source: StreamURLExtractor.ResolvedStream, remux: RemuxService.Opened?) {
         currentNativeVideoURL = source.url
         let progressID = currentProgressID
         playerManager.onProgressUpdate = { [weak self] position, duration in
             self?.recordPlaybackProgress(position: position, duration: duration, progressID: progressID)
         }
-        if source.usesMPV {
+        if let remux {
+            playerManager.load(
+                url: remux.playlist,
+                startPosition: playbackResumePosition,
+                progressId: progressID,
+                mediaTitle: selected?.title,
+                subtitle: nowPlayingEpisodeSubtitle,
+                artworkURL: selected?.posterURL
+            )
+            // After `load`, whose own cleanup would close the session this item plays from.
+            let sessionID = remux.id
+            playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
+            remuxSessionID = sessionID
+        } else if source.usesMPV {
             playerManager.loadWithMPV(
                 url: source.url,
                 startPosition: playbackResumePosition,
@@ -1095,6 +1156,13 @@ final class CatalogViewModel {
 
     func rejectNativeStream(_ url: URL) {
         guard currentNativeVideoURL == url else { return }
+        // The Apple player couldn't play a Torrentio file: try mpv on the same file before moving on.
+        if activeServer?.isTorrentio == true, remuxSessionID != nil, !remuxFallbackURLs.contains(url) {
+            RemuxLog.shared.add("the Apple player failed (\(playerManager.error ?? "no detail")); trying mpv")
+            remuxFallbackURLs.insert(url)
+            loadNativeSource(at: selectedNativeSourceIndex)
+            return
+        }
         rejectedNativeStreamURLs.insert(url)
         if activeServer?.isTorrentio == true {
             playNextTorrentioSource(lastError: playerManager.error ?? "the file failed to play")

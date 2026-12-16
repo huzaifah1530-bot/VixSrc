@@ -175,6 +175,7 @@ struct SettingsView: View {
             serverManagementSection
             realDebridSection
             subdlSection
+            torrentioPlayerSection
         }
         .navigationTitle("Servers")
         .navigationBarTitleDisplayMode(.inline)
@@ -330,6 +331,21 @@ struct SettingsView: View {
             } catch {
                 debridError = error.localizedDescription
             }
+        }
+    }
+
+    // MARK: Torrentio player
+
+    @AppStorage(RemuxService.enabledKey) private var torrentioApplePlayer = false
+
+    private var torrentioPlayerSection: some View {
+        Section {
+            Toggle("Use Apple’s player (experimental)", isOn: $torrentioApplePlayer)
+            NavigationLink("Player log") { RemuxLogView() }
+        } header: {
+            Text("Torrentio player")
+        } footer: {
+            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. H.264 files only for now; anything else still plays in the built-in player. If it can’t start a file it falls back by itself.")
         }
     }
 

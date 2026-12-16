@@ -1298,7 +1298,7 @@ final class VideoPlayerManager {
 
     /// The audio language the title's settings ask for, so the sound Vela
     /// reads is the track that's playing.
-    private var titleAudioLanguage: String? {
+    var titleAudioLanguage: String? {
         if case .language(let code, _)? = titleConfig?.audioDefault { return code }
         return nil
     }
@@ -1549,7 +1549,15 @@ final class VideoPlayerManager {
     
     // MARK: - Cleanup
     
+    /// Runs once when this playback ends: closes the local repackaging
+    /// session a Torrentio file plays from.
+    @ObservationIgnored var onCleanup: (() -> Void)?
+
     func cleanup() {
+        if let hook = onCleanup {
+            onCleanup = nil
+            hook()
+        }
         stopGeneratedCaptions()
         detachLegibleOutput()
         saveProgress()

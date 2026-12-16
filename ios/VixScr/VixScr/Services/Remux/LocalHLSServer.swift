@@ -1,0 +1,234 @@
+import Foundation
+import Network
+
+/// A tiny HTTP server on the loopback interface that hands AVPlayer the
+/// playlist and segments of the current `RemuxSession`. Only this app can
+/// reach it: it listens on the loopback interface, answers only requests for
+/// a random secret path, and checks the Host header.
+final class LocalHLSServer: @unchecked Sendable {
+    static let shared = LocalHLSServer()
+
+    let secret: String = {
+        let letters = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return String((0..<24).map { _ in letters.randomElement() ?? "x" })
+    }()
+
+    private let queue = DispatchQueue(label: "vela.remux.http")
+    private let lock = NSLock()
+    private var listenerBox: ListenerBox?
+    private var boundPort: UInt16 = 0
+
+    private final class ListenerBox: @unchecked Sendable {
+        let listener: NWListener
+        init(_ listener: NWListener) { self.listener = listener }
+    }
+
+    private final class ConnectionBox: @unchecked Sendable {
+        let connection: NWConnection
+        init(_ connection: NWConnection) { self.connection = connection }
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        func take() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if taken { return false }
+            taken = true
+            return true
+        }
+    }
+
+    var port: UInt16 {
+        lock.lock()
+        defer { lock.unlock() }
+        return boundPort
+    }
+
+    /// Starts listening (once) and returns the port.
+    func start() async throws -> UInt16 {
+        lock.lock()
+        if listenerBox != nil, boundPort != 0 {
+            let existing = boundPort
+            lock.unlock()
+            return existing
+        }
+        lock.unlock()
+
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        let listener = try NWListener(using: parameters)
+        let box = ListenerBox(listener)
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+        let serverQueue = self.queue
+        let port: UInt16 = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, Error>) in
+            let once = Once()
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if once.take() { continuation.resume(returning: box.listener.port?.rawValue ?? 0) }
+                case .failed(let error):
+                    if once.take() { continuation.resume(throwing: error) }
+                case .cancelled:
+                    if once.take() { continuation.resume(throwing: CancellationError()) }
+                default:
+                    break
+                }
+            }
+            listener.start(queue: serverQueue)
+        }
+        guard port != 0 else {
+            listener.cancel()
+            throw RemuxError.open("the local server got no port")
+        }
+        // After startup, a failed listener (iOS can take it away in the background) is dropped so the next start makes a new one.
+        listener.stateUpdateHandler = { [weak self] state in
+            if case .failed = state { self?.reset(box) }
+        }
+        lock.lock()
+        listenerBox = box
+        boundPort = port
+        lock.unlock()
+        RemuxLog.shared.add("local server on port \(port)")
+        return port
+    }
+
+    private func reset(_ box: ListenerBox) {
+        lock.lock()
+        if listenerBox === box {
+            listenerBox = nil
+            boundPort = 0
+        }
+        lock.unlock()
+        box.listener.cancel()
+    }
+
+    // MARK: Connections
+
+    private func accept(_ connection: NWConnection) {
+        let box = ConnectionBox(connection)
+        connection.start(queue: queue)
+        receive(box, buffered: Data())
+    }
+
+    private func receive(_ box: ConnectionBox, buffered: Data) {
+        box.connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = buffered
+            if let data { buffer.append(data) }
+            if let end = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: buffer[buffer.startIndex..<end.lowerBound], as: UTF8.self)
+                let rest = Data(buffer[end.upperBound...])
+                self.handle(head: head, box: box) { [weak self] in self?.receive(box, buffered: rest) }
+            } else if error != nil || isComplete || buffer.count > 64 * 1024 {
+                box.connection.cancel()
+            } else {
+                self.receive(box, buffered: buffer)
+            }
+        }
+    }
+
+    private func handle(head: String, box: ConnectionBox, next: @escaping @Sendable () -> Void) {
+        let lines = head.components(separatedBy: "\r\n")
+        let requestLine = (lines.first ?? "").split(separator: " ")
+        guard requestLine.count >= 2 else {
+            respond(box, status: 400, body: Data(), method: "GET", range: nil, closeAfter: true, next: next)
+            return
+        }
+        let method = String(requestLine[0])
+        let target = String(requestLine[1])
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[line[line.startIndex..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        let close = headers["connection"]?.lowercased() == "close"
+        let port = self.port
+        if let host = headers["host"], host != "127.0.0.1:\(port)", host != "localhost:\(port)" {
+            respond(box, status: 403, body: Data(), method: method, range: nil, closeAfter: true, next: next)
+            return
+        }
+        guard method == "GET" || method == "HEAD" else {
+            respond(box, status: 405, body: Data(), method: method, range: nil, closeAfter: true, next: next)
+            return
+        }
+        let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count == 3, parts[0] == secret, let session = RemuxService.shared.session(id: parts[1]) else {
+            respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+            return
+        }
+        let range = headers["range"]
+        if parts[2] == "index.m3u8" {
+            respond(box, status: 200, type: "application/vnd.apple.mpegurl", body: Data(session.playlist().utf8),
+                    method: method, range: range, closeAfter: close, next: next)
+            return
+        }
+        guard parts[2].hasSuffix(".ts"), let number = Int(parts[2].dropLast(3)) else {
+            respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+            return
+        }
+        session.segment(number) { [weak self] data in
+            guard let self else { return }
+            self.queue.async {
+                if let data {
+                    self.respond(box, status: 200, type: "video/mp2t", body: data, method: method, range: range, closeAfter: close, next: next)
+                } else {
+                    self.respond(box, status: 503, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+                }
+            }
+        }
+    }
+
+    private func respond(_ box: ConnectionBox, status: Int, type: String? = nil, body: Data, method: String,
+                         range: String?, closeAfter: Bool, next: @escaping @Sendable () -> Void) {
+        var status = status
+        var payload = body
+        var extra = ""
+        // A single byte range, as AVPlayer sometimes asks for.
+        if status == 200, let range, range.hasPrefix("bytes="), !body.isEmpty {
+            let spec = range.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            if spec.count == 2 {
+                let total = body.count
+                var first = Int(spec[0])
+                var last = Int(spec[1])
+                if first == nil, let suffix = last {          // "-N": the last N bytes
+                    first = max(0, total - suffix)
+                    last = total - 1
+                }
+                let from = first ?? 0
+                let to = min(last ?? (total - 1), total - 1)
+                if from <= to, from < total {
+                    payload = body.subdata(in: from..<(to + 1))
+                    status = 206
+                    extra = "Content-Range: bytes \(from)-\(to)/\(total)\r\n"
+                } else {
+                    payload = Data()
+                    status = 416
+                    extra = "Content-Range: bytes */\(total)\r\n"
+                }
+            }
+        }
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 206: reason = "Partial Content"
+        case 400: reason = "Bad Request"
+        case 403: reason = "Forbidden"
+        case 404: reason = "Not Found"
+        case 405: reason = "Method Not Allowed"
+        case 416: reason = "Range Not Satisfiable"
+        default: reason = "Service Unavailable"
+        }
+        var head = "HTTP/1.1 \(status) \(reason)\r\n"
+        if let type { head += "Content-Type: \(type)\r\n" }
+        head += "Content-Length: \(payload.count)\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n\(extra)"
+        head += closeAfter ? "Connection: close\r\n\r\n" : "Connection: keep-alive\r\n\r\n"
+        var out = Data(head.utf8)
+        if method != "HEAD" { out.append(payload) }
+        box.connection.send(content: out, completion: .contentProcessed { _ in
+            if closeAfter { box.connection.cancel() } else { next() }
+        })
+    }
+}
