@@ -30,6 +30,10 @@ struct RemuxPlan: Sendable {
     var audioCodec: String?
     var audioLanguage: String?
     var audioChannels = 0
+    /// The sound isn't something Apple's player plays, so it's re-encoded to AAC.
+    var audioConverted = false
+    /// Text subtitle tracks in the file, English first.
+    var subtitles: [RemuxSubtitleTrack] = []
 }
 
 enum RemuxError: Error, LocalizedError, Sendable {
@@ -133,7 +137,15 @@ final class RemuxSession: @unchecked Sendable {
     private var videoIndex: Int32 = -1
     private var audioIndex: Int32 = -1
     private var videoTimeBase = AVRational(num: 1, den: 1000)
+    /// Time base of the sound packets as they're routed into segments: the file's own, or the AAC encoder's.
     private var audioTimeBase = AVRational(num: 1, den: 1000)
+    /// Time base of the audio stream in the file.
+    private var audioInputTimeBase = AVRational(num: 1, den: 1000)
+    private var convertsAudio = false
+    private var converter: AudioConverter?
+    /// Text subtitle streams by index in the file; filled while preparing, read by the worker.
+    private var subtitleStreams: [Int32: (ordinal: Int, codec: String, timeBase: AVRational)] = [:]
+    private let cueStore = RemuxCueStore()
     private var seekTimestamps: [Int64] = []
     private var lastDTS: [Int64?] = [nil, nil]
     private var madeSegments = 0
@@ -239,14 +251,56 @@ final class RemuxSession: @unchecked Sendable {
             ?? audio.first { $0.isDefault }
             ?? audio.first
         if let chosen {
-            guard ["aac", "ac3", "eac3", "mp3"].contains(chosen.codec) else {
-                throw RemuxError.unsupported("sound \(chosen.codec)")
+            guard let stream = context.pointee.streams[Int(chosen.index)], let parameters = stream.pointee.codecpar else {
+                throw RemuxError.unsupported("sound track")
             }
             audioIndex = chosen.index
             plan.audioCodec = chosen.codec
             plan.audioLanguage = chosen.language
             plan.audioChannels = chosen.channels
-            if let stream = context.pointee.streams[Int(chosen.index)] { audioTimeBase = stream.pointee.time_base }
+            audioInputTimeBase = stream.pointee.time_base
+            audioTimeBase = audioInputTimeBase
+            if !["aac", "ac3", "eac3", "mp3"].contains(chosen.codec) {
+                // DTS, TrueHD, Opus, FLAC…: decoded and re-encoded as AAC.
+                guard let made = AudioConverter(source: parameters, sourceTimeBase: audioInputTimeBase) else {
+                    throw RemuxError.unsupported("sound \(chosen.codec)")
+                }
+                converter = made
+                convertsAudio = true
+                audioTimeBase = made.outputTimeBase
+                plan.audioConverted = true
+                plan.audioCodec = "\(chosen.codec) to \(made.summary)"
+            }
+        }
+
+        // Text subtitle tracks, English first. Their lines are collected from the packets the
+        // segment maker passes over anyway.
+        struct SubtitleCandidate { let streamIndex: Int32; let codec: String; let timeBase: AVRational; let label: String; let english: Bool }
+        var subtitleCandidates: [SubtitleCandidate] = []
+        for i in 0..<Int(context.pointee.nb_streams) {
+            guard let stream = context.pointee.streams[i], let parameters = stream.pointee.codecpar,
+                  parameters.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else { continue }
+            let codec = avcodec_get_name(parameters.pointee.codec_id).map { String(cString: $0) } ?? "?"
+            guard RemuxSubtitleText.textCodecs.contains(codec) else { continue }
+            func tag(_ key: String) -> String {
+                if let entry = av_dict_get(stream.pointee.metadata, key, nil, 0), let value = entry.pointee.value { return String(cString: value) }
+                return ""
+            }
+            let disposition = Int(stream.pointee.disposition)
+            let language = tag("language")
+            let label = RemuxSubtitleText.label(language: language, title: tag("title"),
+                                                forced: disposition & 0x40 != 0, hearingImpaired: disposition & 0x80 != 0)
+            subtitleCandidates.append(SubtitleCandidate(streamIndex: Int32(i), codec: codec, timeBase: stream.pointee.time_base,
+                                                        label: label, english: MediaLanguage.normalize(language) == "en"))
+        }
+        // Stable sort: English tracks first, otherwise the file's order.
+        let orderedSubtitles = subtitleCandidates.enumerated()
+            .sorted { ($0.element.english ? 0 : 1, $0.offset) < ($1.element.english ? 0 : 1, $1.offset) }
+            .map { $0.element }
+            .prefix(12)
+        for (ordinal, candidate) in orderedSubtitles.enumerated() {
+            subtitleStreams[candidate.streamIndex] = (ordinal, candidate.codec, candidate.timeBase)
+            plan.subtitles.append(RemuxSubtitleTrack(ordinal: ordinal, label: candidate.label))
         }
 
         // Length.
@@ -429,6 +483,16 @@ final class RemuxSession: @unchecked Sendable {
                 RemuxLog.shared.add("seek to segment \(k) failed: \(Self.message(result))")
                 return .failed
             }
+            if convertsAudio {
+                // Decoder, resampler and encoder all hold sound from before the jump: start them again.
+                converter = nil
+                guard let stream = input.pointee.streams[Int(audioIndex)], let parameters = stream.pointee.codecpar,
+                      let fresh = AudioConverter(source: parameters, sourceTimeBase: audioInputTimeBase) else {
+                    RemuxLog.shared.add("couldn’t restart the sound converter")
+                    return .failed
+                }
+                converter = fresh
+            }
         }
         guard let output = openOutput() else {
             RemuxLog.shared.add("couldn’t start segment \(k)")
@@ -495,20 +559,29 @@ final class RemuxSession: @unchecked Sendable {
                 }
                 emit(scratch, output: output, timeBase: videoTimeBase, outIndex: 0)
             } else if streamIndex == audioIndex, output.hasAudio {
-                guard let time = seconds(of: scratch, audioTimeBase) else { av_packet_unref(scratch); continue }
-                if time < segmentStart - 0.0005 {
+                if convertsAudio {
+                    let converted = converter?.feed(scratch)
                     av_packet_unref(scratch)
-                } else if let nextStart, time >= nextStart - 0.0005 {
-                    if let copy = av_packet_clone(scratch) { carry.append(copy) }
-                    av_packet_unref(scratch)
+                    for packet in converted ?? [] {
+                        routeAudio(packet, owned: true, output: output, segmentStart: segmentStart, nextStart: nextStart)
+                    }
                 } else {
-                    emit(scratch, output: output, timeBase: audioTimeBase, outIndex: 1)
+                    routeAudio(scratch, owned: false, output: output, segmentStart: segmentStart, nextStart: nextStart)
                 }
+            } else if let track = subtitleStreams[streamIndex] {
+                collectSubtitle(scratch, track: track)
+                av_packet_unref(scratch)
             } else {
                 av_packet_unref(scratch)
             }
         }
         av_packet_unref(scratch)
+        // At the very end of the file, the sound still inside the converter belongs to this last segment.
+        if outcome == .endOfFile, convertsAudio, output.hasAudio {
+            for packet in converter?.flush() ?? [] {
+                routeAudio(packet, owned: true, output: output, segmentStart: segmentStart, nextStart: nextStart)
+            }
+        }
 
         switch outcome {
         case .completed, .endOfFile:
@@ -522,6 +595,52 @@ final class RemuxSession: @unchecked Sendable {
         case .aborted, .failed:
             discard(output)
             return outcome
+        }
+    }
+
+    /// Keeps the line a subtitle packet carries.
+    private func collectSubtitle(_ packet: UnsafeMutablePointer<AVPacket>, track: (ordinal: Int, codec: String, timeBase: AVRational)) {
+        guard packet.pointee.pts != noPTS, packet.pointee.size > 0, let bytes = packet.pointee.data, track.timeBase.den != 0 else { return }
+        let data = Data(bytes: bytes, count: Int(packet.pointee.size))
+        guard let text = RemuxSubtitleText.text(codec: track.codec, data: data) else { return }
+        let perTick = Double(track.timeBase.num) / Double(track.timeBase.den)
+        let start = Double(packet.pointee.pts) * perTick
+        let length = packet.pointee.duration > 0 ? Double(packet.pointee.duration) * perTick : 4
+        cueStore.add(track: track.ordinal, start: start, end: start + length, text: text)
+    }
+
+    /// The subtitle lines found so far for one track, as WebVTT.
+    func webVTT(track: Int) -> String { cueStore.webVTT(track: track) }
+
+    /// Puts a sound packet in the segment it belongs to by time: before this one is dropped, after it is kept for the next.
+    /// `owned` packets (made by the converter) are freed here; the reader's own packet is left empty.
+    private func routeAudio(_ packet: UnsafeMutablePointer<AVPacket>, owned: Bool, output: Output,
+                            segmentStart: Double, nextStart: Double?) {
+        func release() {
+            av_packet_unref(packet)
+            if owned {
+                var toFree: UnsafeMutablePointer<AVPacket>? = packet
+                av_packet_free(&toFree)
+            }
+        }
+        guard let time = seconds(of: packet, audioTimeBase) else { release(); return }
+        if time < segmentStart - 0.0005 {
+            release()
+        } else if let nextStart, time >= nextStart - 0.0005 {
+            if owned {
+                carry.append(packet)
+            } else if let copy = av_packet_clone(packet) {
+                carry.append(copy)
+                av_packet_unref(packet)
+            } else {
+                av_packet_unref(packet)
+            }
+        } else {
+            emit(packet, output: output, timeBase: audioTimeBase, outIndex: 1)
+            if owned {
+                var toFree: UnsafeMutablePointer<AVPacket>? = packet
+                av_packet_free(&toFree)
+            }
         }
     }
 
@@ -552,9 +671,27 @@ final class RemuxSession: @unchecked Sendable {
             target.pointee.avg_frame_rate = source.pointee.avg_frame_rate
             return true
         }
+        /// The re-encoded AAC track, described by the encoder rather than the file.
+        func addConvertedAudio(_ parameters: UnsafePointer<AVCodecParameters>, timeBase: AVRational) -> Bool {
+            guard let target = avformat_new_stream(context, nil) else { return false }
+            guard avcodec_parameters_copy(target.pointee.codecpar, parameters) >= 0 else { return false }
+            target.pointee.codecpar.pointee.codec_tag = 0
+            target.pointee.time_base = timeBase
+            return true
+        }
         var ok = addStream(from: videoIndex)
         let hasAudio = audioIndex >= 0
-        if ok, hasAudio { ok = addStream(from: audioIndex) }
+        if ok, hasAudio {
+            if convertsAudio {
+                if let parameters = converter?.parameters {
+                    ok = addConvertedAudio(parameters, timeBase: audioTimeBase)
+                } else {
+                    ok = false
+                }
+            } else {
+                ok = addStream(from: audioIndex)
+            }
+        }
         var headerOptions: OpaquePointer? = nil
         if ok { ok = avformat_write_header(context, &headerOptions) >= 0 }
         av_dict_free(&headerOptions)
@@ -673,6 +810,7 @@ final class RemuxSession: @unchecked Sendable {
     private func teardown() {
         releaseHeld()
         releaseCarry()
+        converter = nil
         if input != nil, madeSegments > 0 { logStats() }
         if scratch != nil {
             var toFree: UnsafeMutablePointer<AVPacket>? = scratch

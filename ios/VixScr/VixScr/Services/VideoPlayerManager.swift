@@ -303,6 +303,21 @@ final class VideoPlayerManager {
             guard let self, self.selectedExternalSubtitleIndex == index else { return }
             self.externalCues = cues
             self.updateCaption(at: self.currentTime)
+
+            // A track read out of the file as it's repackaged (served from this phone) keeps growing: ask again.
+            guard track.url.host == "127.0.0.1" else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                var refresh = URLRequest(url: track.url)
+                refresh.cachePolicy = .reloadIgnoringLocalCacheData
+                guard !Task.isCancelled, let (data, _) = try? await URLSession.shared.data(for: refresh),
+                      self.selectedExternalSubtitleIndex == index else { return }
+                let fresh = WebVTT.parse(String(decoding: data, as: UTF8.self))
+                if fresh.count != self.externalCues.count {
+                    self.externalCues = fresh
+                    self.updateCaption(at: self.currentTime)
+                }
+            }
         }
     }
 

@@ -847,8 +847,13 @@ final class CatalogViewModel {
                 artworkURL: selected?.posterURL
             )
         }
-        // Side-loaded subtitles (OpenSubtitles for Torrentio files); `load` cleared the old ones.
-        if !source.subtitles.isEmpty { playerManager.setExternalSubtitles(source.subtitles, autoSelect: false) }
+        // Subtitles: the file's own tracks (through the Apple player path), then the ones
+        // side-loaded from SubDL / OpenSubtitles. `load` cleared the old ones.
+        var subtitles = source.subtitles
+        if let remux {
+            subtitles = remux.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") } + subtitles
+        }
+        if !subtitles.isEmpty { playerManager.setExternalSubtitles(subtitles, autoSelect: false) }
         configureIntroSkip(progressID: progressID)
     }
 

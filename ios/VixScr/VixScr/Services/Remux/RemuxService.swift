@@ -10,9 +10,15 @@ final class RemuxService: @unchecked Sendable {
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     struct Opened: Sendable {
+        struct Subtitle: Sendable {
+            let label: String
+            let url: URL
+        }
         let id: String
         let playlist: URL
         let plan: RemuxPlan
+        /// The file's own text subtitle tracks, served as WebVTT as their lines are read.
+        let subtitles: [Subtitle]
     }
 
     private let lock = NSLock()
@@ -25,12 +31,16 @@ final class RemuxService: @unchecked Sendable {
         let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages)
         // One playback at a time.
         for stale in replaceSessions(with: session) { stale.close() }
-        guard let playlist = URL(string: "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)/index.m3u8") else {
+        let base = "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)"
+        guard let playlist = URL(string: "\(base)/index.m3u8") else {
             session.close()
             throw RemuxError.open("bad local address")
         }
-        RemuxLog.shared.add("ready: \(session.plan.segments.count) segments")
-        return Opened(id: session.id, playlist: playlist, plan: session.plan)
+        let subtitles = session.plan.subtitles.compactMap { track in
+            URL(string: "\(base)/sub\(track.ordinal).vtt").map { Opened.Subtitle(label: track.label, url: $0) }
+        }
+        RemuxLog.shared.add("ready: \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
+        return Opened(id: session.id, playlist: playlist, plan: session.plan, subtitles: subtitles)
     }
 
     /// Makes `session` the only one and returns the ones it replaced. (Locking has to stay out of async code.)

@@ -170,6 +170,12 @@ final class LocalHLSServer: @unchecked Sendable {
                     method: method, range: range, closeAfter: close, next: next)
             return
         }
+        // Subtitle lines read from the file so far: sub0.vtt, sub1.vtt…
+        if parts[2].hasPrefix("sub"), parts[2].hasSuffix(".vtt"), let track = Int(parts[2].dropFirst(3).dropLast(4)) {
+            respond(box, status: 200, type: "text/vtt; charset=utf-8", body: Data(session.webVTT(track: track).utf8),
+                    method: method, range: nil, closeAfter: close, next: next)
+            return
+        }
         guard parts[2].hasSuffix(".ts"), let number = Int(parts[2].dropLast(3)) else {
             respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
             return
