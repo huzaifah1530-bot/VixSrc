@@ -47,14 +47,22 @@ final class LocalHLSServer: @unchecked Sendable {
     }
 
     /// Starts listening (once) and returns the port.
-    func start() async throws -> UInt16 {
+    /// The port of a running listener, if there is one. (Locking has to stay out of async code.)
+    private func runningPort() -> UInt16? {
         lock.lock()
-        if listenerBox != nil, boundPort != 0 {
-            let existing = boundPort
-            lock.unlock()
-            return existing
-        }
+        defer { lock.unlock() }
+        return listenerBox != nil && boundPort != 0 ? boundPort : nil
+    }
+
+    private func remember(_ box: ListenerBox, port: UInt16) {
+        lock.lock()
+        listenerBox = box
+        boundPort = port
         lock.unlock()
+    }
+
+    func start() async throws -> UInt16 {
+        if let existing = runningPort() { return existing }
 
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
@@ -86,10 +94,7 @@ final class LocalHLSServer: @unchecked Sendable {
         listener.stateUpdateHandler = { [weak self] state in
             if case .failed = state { self?.reset(box) }
         }
-        lock.lock()
-        listenerBox = box
-        boundPort = port
-        lock.unlock()
+        remember(box, port: port)
         RemuxLog.shared.add("local server on port \(port)")
         return port
     }

@@ -24,17 +24,22 @@ final class RemuxService: @unchecked Sendable {
         let port = try await LocalHLSServer.shared.start()
         let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages)
         // One playback at a time.
-        lock.lock()
-        let old = Array(sessions.values)
-        sessions = [session.id: session]
-        lock.unlock()
-        for stale in old { stale.close() }
+        for stale in replaceSessions(with: session) { stale.close() }
         guard let playlist = URL(string: "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)/index.m3u8") else {
             session.close()
             throw RemuxError.open("bad local address")
         }
         RemuxLog.shared.add("ready: \(session.plan.segments.count) segments")
         return Opened(id: session.id, playlist: playlist, plan: session.plan)
+    }
+
+    /// Makes `session` the only one and returns the ones it replaced. (Locking has to stay out of async code.)
+    private func replaceSessions(with session: RemuxSession) -> [RemuxSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        let old = Array(sessions.values)
+        sessions = [session.id: session]
+        return old
     }
 
     func session(id: String) -> RemuxSession? {
