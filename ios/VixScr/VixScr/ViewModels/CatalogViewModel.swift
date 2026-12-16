@@ -820,7 +820,8 @@ final class CatalogViewModel {
                 progressId: progressID,
                 mediaTitle: selected?.title,
                 subtitle: nowPlayingEpisodeSubtitle,
-                artworkURL: selected?.posterURL
+                artworkURL: selected?.posterURL,
+                timelineBase: RemuxSession.timelineBase
             )
             // After `load`, whose own cleanup would close the session this item plays from.
             let sessionID = remux.id

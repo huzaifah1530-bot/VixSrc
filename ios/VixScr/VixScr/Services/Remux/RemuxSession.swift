@@ -113,7 +113,11 @@ final class RemuxSession: @unchecked Sendable {
     /// Segments made beyond the one the player last asked for.
     private static let lookahead = 14
     /// A request this many segments ahead of the worker is waited for; further away, the worker jumps.
-    private static let reseekDistance = 6
+    /// Wide enough that the sound reader, which runs about 45 s ahead of the player, doesn't pull it back and forth.
+    private static let reseekDistance = 16
+    /// What the sound reader needs as "time 0": the first sound timestamp in segment 0, which this session
+    /// always places `timestampShift` seconds in (90 kHz ticks).
+    static let timelineBase = UInt64((timestampShift * 90_000).rounded())
     private static let byteBudget = 110 * 1024 * 1024
     private static let segmentTimeout: TimeInterval = 90
 
@@ -124,6 +128,9 @@ final class RemuxSession: @unchecked Sendable {
     private var waiters: [Int: [RemuxWaiter]] = [:]
     private var wanted: Int?
     private var latest = 0
+    /// Segments asked for in the last minute and a half. Anything from the oldest of these on is kept: the
+    /// player and the sound reader are at different places.
+    private var recentRequests: [(index: Int, at: Date)] = []
     private var closed = false
 
     /// Set once, before `open` returns.
@@ -260,8 +267,10 @@ final class RemuxSession: @unchecked Sendable {
             plan.audioChannels = chosen.channels
             audioInputTimeBase = stream.pointee.time_base
             audioTimeBase = audioInputTimeBase
-            if !["aac", "ac3", "eac3", "mp3"].contains(chosen.codec) {
-                // DTS, TrueHD, Opus, FLAC…: decoded and re-encoded as AAC.
+            if chosen.codec != "aac" {
+                // Everything but AAC (Dolby, DTS, TrueHD, Opus, FLAC…) is re-encoded as AAC. The sound
+                // reader behind segment detection and auto captions only reads AAC, and Apple's player
+                // plays AAC surround.
                 guard let made = AudioConverter(source: parameters, sourceTimeBase: audioInputTimeBase) else {
                     throw RemuxError.unsupported("sound \(chosen.codec)")
                 }
@@ -376,6 +385,9 @@ final class RemuxSession: @unchecked Sendable {
             return
         }
         latest = n
+        let now = Date()
+        recentRequests.append((n, now))
+        recentRequests.removeAll { now.timeIntervalSince($0.at) > 90 }
         if let data = ready[n] {
             trimLocked()
             cond.broadcast()
@@ -712,7 +724,7 @@ final class RemuxSession: @unchecked Sendable {
         guard packet.pointee.dts != noPTS else { av_packet_unref(packet); return }
         let outTimeBase = stream.pointee.time_base
         av_packet_rescale_ts(packet, timeBase, outTimeBase)
-        let shift = Int64(timestampShift * Double(outTimeBase.den) / Double(max(1, outTimeBase.num)))
+        let shift = Int64((timestampShift * Double(outTimeBase.den) / Double(max(1, outTimeBase.num))).rounded())
         packet.pointee.pts += shift
         packet.pointee.dts += shift
         if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
@@ -775,7 +787,8 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Drops segments the player is well past, then the farthest ones if over budget. Called with `cond` locked.
     private func trimLocked() {
-        for key in ready.keys where key < latest - 3 {
+        let oldest = recentRequests.map { $0.index }.min() ?? latest
+        for key in ready.keys where key < oldest - 3 {
             if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
         }
         while readyBytes > Self.byteBudget, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {

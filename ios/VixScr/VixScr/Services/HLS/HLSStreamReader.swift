@@ -52,8 +52,15 @@ actor HLSStreamReader {
     private var audioTimeline: (base: UInt64, start: Double)?
     private var videoTimeline: (base: UInt64, start: Double)?
 
-    init(url: URL, requestHeaders: [String: String], cookies: [HTTPCookie] = [], audioLanguage: String? = nil) {
+    /// `timelineBase`: the 90 kHz timestamp that is time 0, when the stream's maker knows it (the on-device
+    /// remuxer does). Otherwise it's read from the first segment, which costs a download of segment 0.
+    init(url: URL, requestHeaders: [String: String], cookies: [HTTPCookie] = [], audioLanguage: String? = nil,
+         timelineBase: UInt64? = nil) {
         self.url = url
+        if let timelineBase {
+            audioTimeline = (base: timelineBase, start: 0)
+            videoTimeline = (base: timelineBase, start: 0)
+        }
         var headers = requestHeaders
         if headers["User-Agent"] == nil { headers["User-Agent"] = StreamURLExtractor.userAgent }
         for (key, value) in HTTPCookie.requestHeaderFields(with: cookies) { headers[key] = value }

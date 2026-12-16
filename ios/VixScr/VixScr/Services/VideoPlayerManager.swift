@@ -457,8 +457,10 @@ final class VideoPlayerManager {
         return AVURLAsset(url: url, options: options)
     }
     
-    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil) {
+    /// `timelineBase`: set for streams made on this phone (see `RemuxSession`), whose sound clock is known.
+    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil) {
         cleanup()
+        streamTimelineBase = timelineBase
         
         self.currentURL = url
         self.progressId = progressId
@@ -474,7 +476,7 @@ final class VideoPlayerManager {
         // Nothing is downloaded until captions or detection ask for sound.
         streamSource = (url, requestHeaders, httpCookies)
         streamReader = HLSStreamReader(url: url, requestHeaders: requestHeaders, cookies: httpCookies,
-                                       audioLanguage: titleAudioLanguage)
+                                       audioLanguage: titleAudioLanguage, timelineBase: timelineBase)
         attachLegibleOutput(to: item)
         let player = AVPlayer(playerItem: item)
         self.player = player
@@ -1304,6 +1306,8 @@ final class VideoPlayerManager {
     @ObservationIgnored private(set) var streamReader: HLSStreamReader?
     @ObservationIgnored private var audioFeed: HLSAudioFeed?
     @ObservationIgnored private var streamSource: (url: URL, headers: [String: String], cookies: [HTTPCookie])?
+    /// Sound clock of a stream made on this phone; nil for streams from the internet.
+    @ObservationIgnored private var streamTimelineBase: UInt64?
     /// Names generated captions should listen for (title, cast, characters),
     /// set by the view models.
     @ObservationIgnored var captionVocabulary: [String] = []
@@ -1322,7 +1326,7 @@ final class VideoPlayerManager {
     private func refreshStreamReaderLanguage() {
         guard audioFeed == nil, let source = streamSource else { return }
         streamReader = HLSStreamReader(url: source.url, requestHeaders: source.headers, cookies: source.cookies,
-                                       audioLanguage: titleAudioLanguage)
+                                       audioLanguage: titleAudioLanguage, timelineBase: streamTimelineBase)
     }
 
     /// The playing episode's sound, decoded ahead of the playhead. Created
