@@ -971,12 +971,22 @@ final class VideoPlayerManager {
     /// Recorded segments for this episode: remembered positions apply at
     /// once; the rest are looked for as the episode plays.
     private func prepareRecordedSegments() {
-        guard let config = titleConfig, !config.detectionTargets.isEmpty,
-              !introKey.isEmpty, duration > 0, let item = player?.currentItem else { return }
+        guard !introKey.isEmpty, duration > 0 else { return }
+        guard let config = titleConfig, !config.detectionTargets.isEmpty else {
+            let none = "\(introKey)|none"
+            if recordedPreparedFor != none {
+                recordedPreparedFor = none
+                RemuxLog.shared.add("segments: none recorded for this title (or the title’s settings haven’t reached the player)")
+            }
+            return
+        }
         let marker = "\(introKey)|\(config.skipSignature.joined(separator: ","))"
         guard recordedPreparedFor != marker else { return }
         recordedPreparedFor = marker
         stopRecordedDetection()
+        // Finding segments needs Apple's player (its frames and the sound reader). Positions already found
+        // in this episode apply in any player.
+        let item = player?.currentItem
 
         var known: [SkipSegment] = []
         var targets: [SegmentDetector.Target] = []
@@ -992,14 +1002,24 @@ final class VideoPlayerManager {
         }
         recordedFound = known
         foundSegmentStarts = starts
+        var detection = "nothing left to find"
         if !targets.isEmpty {
-            let wantsSound = targets.contains { $0.segment.effectiveDetection?.usesAudio == true }
-            segmentDetector = SegmentDetector(item: item, targets: targets,
-                                              audioFeed: wantsSound ? sharedAudioFeed() : nil) { [weak self] id, start in
-                self?.recordedSegmentFound(id, start: start)
+            if let item {
+                let wantsSound = targets.contains { $0.segment.effectiveDetection?.usesAudio == true }
+                segmentDetector = SegmentDetector(item: item, targets: targets,
+                                                  audioFeed: wantsSound ? sharedAudioFeed() : nil) { [weak self] id, start in
+                    self?.recordedSegmentFound(id, start: start)
+                }
+                searchingSegmentIDs = segmentDetector?.searching ?? []
+                detection = segmentDetector == nil
+                    ? "can’t search (no usable picture or sound fingerprint)"
+                    : "searching for \(searchingSegmentIDs.count) (\(wantsSound ? "sound" : "picture") matching)"
+            } else {
+                detection = "can’t search in the built-in player: \(targets.count) segment(s) are only found in Apple’s player"
             }
-            searchingSegmentIDs = segmentDetector?.searching ?? []
         }
+        // In the Player log, so "it isn't even looking" can be answered.
+        RemuxLog.shared.add("segments: \(config.detectionTargets.count) recorded, \(known.count) already found here, \(detection)")
         recomputeSegments()
     }
 

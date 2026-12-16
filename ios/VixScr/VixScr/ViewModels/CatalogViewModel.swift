@@ -983,7 +983,10 @@ final class CatalogViewModel {
                         ? server.movieURL(tmdbId: item.tmdbId)
                         : server.tvURL(tmdbId: item.tmdbId, season: episode.season ?? 1, episode: episode.number)
                     guard let url else { continue }
-                    if let stream = await StreamURLExtractor.resolveStreams(for: url).first { return stream }
+                    if let stream = await StreamURLExtractor.resolveStreams(for: url).first {
+                        RemuxLog.shared.add("recorder opens \(server.name) (\(stream.url.host ?? "?"))")
+                        return stream
+                    }
                 }
                 return nil
             },

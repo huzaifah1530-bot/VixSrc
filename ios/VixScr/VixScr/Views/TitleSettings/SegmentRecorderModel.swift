@@ -110,7 +110,16 @@ final class SegmentRecorderModel {
             if initialPosition > 0 { seek(to: initialPosition) }
             player?.play()
         case .failed:
-            stage = .failed(item.error?.localizedDescription ?? "This stream wouldn't play. Try another episode.")
+            // What the server actually answered, so "no permission" can be told apart (a blocked or expired
+            // link from the site, or something else) and read from the Player log too.
+            var detail = ""
+            if let event = item.errorLog()?.events.last {
+                let host = event.uri.flatMap { URL(string: $0)?.host } ?? "the server"
+                detail = " (HTTP \(event.errorStatusCode) from \(host))"
+            }
+            let underlying = (item.error as NSError?).map { "\($0.domain) \($0.code)" } ?? "no error"
+            RemuxLog.shared.add("recorder couldn’t play \(episode?.label ?? "the episode"): \(underlying)\(detail)")
+            stage = .failed((item.error?.localizedDescription ?? "This stream wouldn't play. Try another episode.") + detail)
         default:
             break
         }
