@@ -153,6 +153,20 @@ final class MPVEngine: @unchecked Sendable {
         withHandle { h in mpv_set_property_string(h, "vid", enabled ? "auto" : "no") }
     }
 
+    /// Draws the current frame again at the surface's present size. After the surface changes size (a
+    /// rotation) or the screen was off, a paused picture isn't redrawn by mpv, so it stays squashed or
+    /// stretched until playback moves on. Setting an empty on-screen overlay makes mpv redraw.
+    func redraw(after delay: Double = 0) {
+        let work: @Sendable () -> Void = { [weak self] in
+            self?.command(["osd-overlay", "1", "ass-events", ""])
+        }
+        if delay > 0 {
+            queue.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            queue.async(execute: work)
+        }
+    }
+
     /// Position right now, or nil before the file has started.
     var timePosition: Double? {
         withHandle { h -> Double? in

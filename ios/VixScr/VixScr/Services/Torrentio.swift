@@ -77,7 +77,7 @@ enum Torrentio {
         var request = URLRequest(url: url, timeoutInterval: 25)
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await TorrentioTrust.shared.session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw UserFacingError("Torrentio returned HTTP \(status).") }
 
@@ -248,7 +248,7 @@ enum Torrentio {
     private static func redirectTarget(of url: URL) async throws -> URL {
         var request = URLRequest(url: url, timeoutInterval: 45)
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
-        let (_, response) = try await URLSession.shared.data(for: request, delegate: NoRedirect())
+        let (_, response) = try await TorrentioTrust.shared.session.data(for: request, delegate: NoRedirect())
         guard let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
               let location = http.value(forHTTPHeaderField: "Location"),
               let target = URL(string: location, relativeTo: url)?.absoluteURL else {

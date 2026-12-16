@@ -20,6 +20,10 @@ final class MPVVideoView: UIView {
     let metalLayer = MPVMetalLayer()
     private var hosts: [WeakHost] = []
     private var readyActions: [UUID: () -> Void] = [:]
+    /// Called a moment after the surface settles at a new size, so mpv can draw a paused frame again.
+    var onDrawableResize: (() -> Void)?
+    private var lastDrawableSize: CGSize = .zero
+    private var resizeTask: Task<Void, Never>?
     private var isReady: Bool { window != nil && bounds.width > 1 && bounds.height > 1 }
 
     private struct WeakHost { weak var view: UIView? }
@@ -46,8 +50,19 @@ final class MPVVideoView: UIView {
         CATransaction.setDisableActions(true)
         metalLayer.contentsScale = scale
         metalLayer.frame = bounds
-        metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        metalLayer.drawableSize = drawableSize
         CATransaction.commit()
+        if drawableSize != lastDrawableSize, drawableSize.width > 1, drawableSize.height > 1 {
+            lastDrawableSize = drawableSize
+            // Wait until a rotation has finished rather than redrawing at every step of it.
+            resizeTask?.cancel()
+            resizeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                self?.onDrawableResize?()
+            }
+        }
         if isReady, !readyActions.isEmpty {
             let actions = readyActions.values
             readyActions = [:]

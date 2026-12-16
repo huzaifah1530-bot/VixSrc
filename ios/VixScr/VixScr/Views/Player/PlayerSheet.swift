@@ -195,9 +195,31 @@ struct PlayerSheet: View {
                         Text(message)
                             .font(.subheadline)
                             .multilineTextAlignment(.center)
+                        if viewModel.streamErrorIsCertificate {
+                            Text("Connecting anyway lets whoever runs this network read what’s sent to Torrentio, including your Real-Debrid key. It only lasts until you close Vela.")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.6))
+                                .multilineTextAlignment(.center)
+                        }
+                        HStack(spacing: 10) {
+                            Button("Dismiss") { viewModel.dismissStreamError() }
+                                .buttonStyle(.bordered)
+                            if viewModel.streamErrorIsCertificate {
+                                Button("Connect anyway") { viewModel.connectToTorrentioAnyway() }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        .tint(.white)
+                        .controlSize(.small)
                     }
                     .foregroundStyle(.white.opacity(0.85))
                     .padding(24)
+                } else if viewModel.streamErrorDismissed {
+                    // The viewer closed the error: leave the picture area quiet, with a way to try again.
+                    Color.black
+                    Button("Try again") { viewModel.startPlaybackForCurrentSelection() }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
                 } else if viewModel.currentStreamIsProvider {
                     // Provider servers never load a web page; wait for streams.
                     Color.black

@@ -161,6 +161,36 @@ final class VideoPlayerManager {
         }
         setupAudioSession()
         observeAppLifecycle()
+        startWakeLock()
+    }
+
+    // MARK: - Keeping the screen on
+
+    /// Whether this manager has asked iOS not to dim the screen.
+    @ObservationIgnored private var holdsWakeLock = false
+    @ObservationIgnored private var wakeLockTask: Task<Void, Never>?
+
+    /// iOS keeps the screen on by itself for video it draws (AVPlayer's own
+    /// layer). mpv draws into a Metal layer, so iOS sees no video playing and
+    /// dims the screen after the Auto-Lock time. Checked every couple of
+    /// seconds, which is far inside the shortest Auto-Lock time (30 s).
+    private func startWakeLock() {
+        wakeLockTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.updateWakeLock()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    /// On while a video plays with the app in front. A paused video, a failed one and a closed player let the
+    /// screen dim as usual. Only touches the setting when it changes, so nothing else's request is overridden.
+    private func updateWakeLock() {
+        let keepAwake = hasPlayback && isPlaying && error == nil && UIApplication.shared.applicationState == .active
+        guard keepAwake != holdsWakeLock else { return }
+        holdsWakeLock = keepAwake
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 
     private func rememberCaption(_ choice: CaptionPreference) {
@@ -217,6 +247,8 @@ final class VideoPlayerManager {
     private func handleEnterForeground() {
         try? AVAudioSession.sharedInstance().setActive(true)
         mpv?.setVideoEnabled(true)
+        // The frame mpv was showing is stale after the screen was off or the app was away; draw it again.
+        mpv?.redraw(after: 0.3)
         guard restoreGeneratedOnForeground else { return }
         restoreGeneratedOnForeground = false
         // Keep the viewer's chosen caption source across app switches.
@@ -566,6 +598,7 @@ final class VideoPlayerManager {
         }
         mpv = engine
         mpvView = view
+        view.onDrawableResize = { [weak engine] in engine?.redraw() }
         mpvEnded = false
         if captionOffset != 0 { engine.setSubtitleDelay(captionOffset) }
         let start = max(0, startPosition)

@@ -57,6 +57,21 @@ final class CatalogViewModel {
     /// Set when an addon server has nothing playable (no web
     /// player exists to fall back to).
     private(set) var streamErrorMessage: String?
+    /// The error is the network swapping Torrentio's security certificate, which the viewer can choose to accept.
+    var streamErrorIsCertificate: Bool { streamErrorMessage == TorrentioTrust.explanation }
+    /// The viewer closed an error; the player area then offers "Try again".
+    private(set) var streamErrorDismissed = false
+
+    /// "Connect anyway": for the rest of this session, accept the certificate the network presents for Torrentio.
+    func connectToTorrentioAnyway() {
+        TorrentioTrust.shared.allowsInsecure = true
+        startPlaybackForCurrentSelection()
+    }
+
+    func dismissStreamError() {
+        streamErrorMessage = nil
+        streamErrorDismissed = true
+    }
     private(set) var cast: [CastMember] = []
 
     /// True when the current server has no web player to fall back to (Torrentio).
@@ -635,6 +650,7 @@ final class CatalogViewModel {
     /// Builds the stream for the selected movie / episode on the current
     /// server, or hands it to the paired computer when that's the target.
     func startPlaybackForCurrentSelection() {
+        streamErrorDismissed = false
         guard let item = selected else { return }
         rejectedNativeStreamURLs.removeAll()
         PartySession.shared.localMediaChanged()
@@ -1100,7 +1116,9 @@ final class CatalogViewModel {
             } catch {
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 self.isResolvingStream = false
-                self.streamErrorMessage = "\(serverName): \(error.localizedDescription)"
+                // A network swapping the site's certificate gets its own explanation and a way past it.
+                self.streamErrorMessage = TorrentioTrust.isCertificateProblem(error)
+                    ? TorrentioTrust.explanation : "\(serverName): \(error.localizedDescription)"
             }
         }
     }
@@ -1142,6 +1160,11 @@ final class CatalogViewModel {
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
                 self.isResolvingStream = false
+                if TorrentioTrust.isCertificateProblem(error) {
+                    // Every file would fail the same way: say so instead of working through the list.
+                    self.streamErrorMessage = TorrentioTrust.explanation
+                    return
+                }
                 self.rejectedNativeStreamURLs.insert(pending.url)
                 self.playNextTorrentioSource(lastError: error.localizedDescription)
             }

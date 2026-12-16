@@ -461,7 +461,8 @@ private struct PlayerSurface: View {
                 LongPressGesture(minimumDuration: 0.35)
                     .sequenced(before: DragGesture(minimumDistance: 0))
                     .updating($holdingSide) { value, state, _ in
-                        if case .second(true, _) = value { state = side }
+                        // Two fingers on the picture are a pinch, not a hold to speed up.
+                        if case .second(true, _) = value, !zoom.isPinching { state = side }
                     }
             )
     }
@@ -1258,10 +1259,31 @@ private struct PlayerPinchCapture: UIViewRepresentable {
             window?.addGestureRecognizer(recognizer)
         }
 
+        private var lastRefusalLog = Date.distantPast
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard isActive, let view, view.window != nil, gestureRecognizer.numberOfTouches >= 2 else { return false }
-            return view.bounds.contains(gestureRecognizer.location(ofTouch: 0, in: view)) &&
+            guard isActive, let view, view.window != nil, gestureRecognizer.numberOfTouches >= 2 else {
+                refuse("inactive, detached or fewer than two touches")
+                return false
+            }
+            let inside = view.bounds.contains(gestureRecognizer.location(ofTouch: 0, in: view)) &&
                 view.bounds.contains(gestureRecognizer.location(ofTouch: 1, in: view))
+            if !inside { refuse("touches outside the player (\(Int(view.bounds.width))×\(Int(view.bounds.height)))") }
+            return inside
+        }
+
+        /// Kept in the Player log (at most one line every few seconds) so a pinch that does nothing can be explained.
+        private func refuse(_ reason: String) {
+            guard Date().timeIntervalSince(lastRefusalLog) > 4 else { return }
+            lastRefusalLog = Date()
+            RemuxLog.shared.add("pinch not started: \(reason)")
+        }
+
+        /// The tap, double-tap and hold zones are SwiftUI gestures; by default the first gesture to start keeps
+        /// the others from starting, which stopped a pinch that began over the left or right zone.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
 
         /// Reports the scale change since the last event and resets the
