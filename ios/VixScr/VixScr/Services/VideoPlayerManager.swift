@@ -490,7 +490,8 @@ final class VideoPlayerManager {
     }
     
     /// `timelineBase`: set for streams made on this phone (see `RemuxSession`), whose sound clock is known.
-    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil) {
+    /// `soundURL`: where the sound reader reads instead of `url` (the sound-only stream of an HEVC file made on this phone).
+    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil, soundURL: URL? = nil) {
         cleanup()
         streamTimelineBase = timelineBase
         
@@ -506,8 +507,9 @@ final class VideoPlayerManager {
         let asset = Self.asset(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies)
         let item = AVPlayerItem(asset: asset)
         // Nothing is downloaded until captions or detection ask for sound.
-        streamSource = (url, requestHeaders, httpCookies)
-        streamReader = HLSStreamReader(url: url, requestHeaders: requestHeaders, cookies: httpCookies,
+        let soundSource = soundURL ?? url
+        streamSource = (soundSource, requestHeaders, httpCookies)
+        streamReader = HLSStreamReader(url: soundSource, requestHeaders: requestHeaders, cookies: httpCookies,
                                        audioLanguage: titleAudioLanguage, timelineBase: timelineBase)
         attachLegibleOutput(to: item)
         let player = AVPlayer(playerItem: item)

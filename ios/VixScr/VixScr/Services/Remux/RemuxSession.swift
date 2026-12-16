@@ -36,6 +36,10 @@ struct RemuxPlan: Sendable {
     var subtitles: [RemuxSubtitleTrack] = []
     /// HEVC goes out as fragmented MP4 (init segment + .m4s); H.264 as MPEG-TS.
     var fragmentedMP4 = false
+    /// HEVC files with sound also get a sound-only MPEG-TS copy of every segment (`audio.m3u8`), which is
+    /// what the sound reader behind segment detection and auto captions reads. No extra download: it's the
+    /// same AAC the segments carry.
+    var hasSoundStream: Bool { fragmentedMP4 && audioCodec != nil }
 }
 
 enum RemuxError: Error, LocalizedError, Sendable {
@@ -133,6 +137,8 @@ final class RemuxSession: @unchecked Sendable {
     /// Segments asked for in the last minute and a half. Anything from the oldest of these on is kept: the
     /// player and the sound reader are at different places.
     private var recentRequests: [(index: Int, at: Date)] = []
+    /// HEVC: the sound-only copy of each segment made (small: about 100–200 KB each), dropped with it.
+    private var soundReady: [Int: Data] = [:]
     /// HEVC: the part every segment shares, taken from the first one made.
     private var initData: Data?
     private var initWaiters: [RemuxWaiter] = []
@@ -161,9 +167,12 @@ final class RemuxSession: @unchecked Sendable {
     private var subtitleStreams: [Int32: (ordinal: Int, codec: String, timeBase: AVRational)] = [:]
     private let cueStore = RemuxCueStore()
     private var seekTimestamps: [Int64] = []
-    private var lastDTS: [Int64?] = [nil, nil]
+    /// Last timestamp written per track: video, audio, and the sound-only copy (HEVC).
+    private var lastDTS: [Int64?] = [nil, nil, nil]
     /// First timestamp written to each stream of the segment being made (for fragmented MP4).
-    private var firstDTS: [Int64?] = [nil, nil]
+    private var firstDTS: [Int64?] = [nil, nil, nil]
+    /// The slot the sound-only copy uses in `lastDTS`.
+    private static let soundSlot = 2
     private var madeSegments = 0
 
     /// Set before the worker starts.
@@ -479,10 +488,43 @@ final class RemuxSession: @unchecked Sendable {
         waiters.removeAll()
         initWaiters.removeAll()
         ready.removeAll()
+        soundReady.removeAll()
         readyBytes = 0
         cond.broadcast()
         cond.unlock()
         for waiter in pending { waiter.fire(nil) }
+    }
+
+    // MARK: Sound-only stream (HEVC)
+
+    /// The sound-only playlist: the same segments, as small MPEG-TS files with only the sound.
+    func soundPlaylist() -> String {
+        let longest = Int((plan.segments.map { $0.end - $0.start }.max() ?? 6).rounded(.up))
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
+                     "#EXT-X-MEDIA-SEQUENCE:0"]
+        for (index, segment) in plan.segments.enumerated() {
+            lines.append(String(format: "#EXTINF:%.3f,", segment.end - segment.start))
+            lines.append("a\(index).ts")
+        }
+        lines.append("#EXT-X-ENDLIST")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The sound-only copy of segment `n`, made along with the segment itself (asking for it makes it).
+    func soundSegment(_ n: Int, completion: @escaping @Sendable (Data?) -> Void) {
+        if let data = soundData(n) {
+            completion(data)
+            return
+        }
+        segment(n) { [weak self] video in
+            completion(video == nil ? nil : self?.soundData(n))
+        }
+    }
+
+    private func soundData(_ n: Int) -> Data? {
+        cond.lock()
+        defer { cond.unlock() }
+        return soundReady[n]
     }
 
     // MARK: Worker
@@ -555,7 +597,7 @@ final class RemuxSession: @unchecked Sendable {
         if seek {
             releaseHeld()
             releaseCarry()
-            lastDTS = [nil, nil]
+            lastDTS = [nil, nil, nil]
             let result = av_seek_frame(input, videoIndex, seekTimestamps[k], seekBackward)
             if result < 0 {
                 RemuxLog.shared.add("seek to segment \(k) failed: \(Self.message(result))")
@@ -576,6 +618,9 @@ final class RemuxSession: @unchecked Sendable {
             RemuxLog.shared.add("couldn’t start segment \(k)")
             return .failed
         }
+        // HEVC: the same sound, also written to its own MPEG-TS for the sound reader.
+        soundCopy = plan.hasSoundStream ? openOutput(soundOnly: true) : nil
+        if plan.hasSoundStream, soundCopy == nil { RemuxLog.shared.add("couldn’t start the sound copy of segment \(k)") }
 
         let segmentStart = segments[k].start
         let nextStart: Double? = k + 1 < segments.count ? segments[k + 1].start : nil
@@ -584,7 +629,7 @@ final class RemuxSession: @unchecked Sendable {
 
         // Sound that belonged to this segment but was read before the last one ended.
         for packet in carry {
-            emit(packet, output: output, timeBase: audioTimeBase, outIndex: 1)
+            writeAudio(packet, output: output)
             var toFree: UnsafeMutablePointer<AVPacket>? = packet
             av_packet_free(&toFree)
         }
@@ -661,9 +706,12 @@ final class RemuxSession: @unchecked Sendable {
             }
         }
 
+        let copy = soundCopy
+        soundCopy = nil
         switch outcome {
         case .completed, .endOfFile:
             var data = finish(output)
+            let sound = copy.map { finish($0) }
             guard started, !data.isEmpty else {
                 RemuxLog.shared.add("segment \(k) came out empty")
                 return .failed
@@ -675,18 +723,33 @@ final class RemuxSession: @unchecked Sendable {
                     return .failed
                 }
                 var decodeTimes: [UInt32: UInt64] = [:]
-                for (slot, time) in firstDTS.enumerated() {
+                // Track 1 is the video, track 2 the sound (the sound-only copy isn't in this file).
+                for (slot, time) in firstDTS.prefix(2).enumerated() {
                     if let time { decodeTimes[UInt32(slot + 1)] = UInt64(max(0, time)) }
                 }
                 data = FragmentedMP4.patch(parts.media, sequence: UInt32(k + 1), decodeTimes: decodeTimes)
                 setInitSegment(parts.initSegment)
             }
-            store(k, data)
+            store(k, data, sound: sound.flatMap { $0.isEmpty ? nil : $0 })
             return outcome
         case .aborted, .failed:
             discard(output)
+            if let copy { discard(copy) }
             return outcome
         }
+    }
+
+    /// The sound-only copy of the segment being made (HEVC files only).
+    private var soundCopy: Output?
+
+    /// Writes a sound packet to the segment, and to its sound-only copy when there is one. Leaves `packet` empty.
+    private func writeAudio(_ packet: UnsafeMutablePointer<AVPacket>, output: Output) {
+        if let copy = soundCopy, let clone = av_packet_clone(packet) {
+            emit(clone, output: copy, timeBase: audioTimeBase, outIndex: copy.audioIndex, slot: copy.audioSlot)
+            var toFree: UnsafeMutablePointer<AVPacket>? = clone
+            av_packet_free(&toFree)
+        }
+        emit(packet, output: output, timeBase: audioTimeBase, outIndex: output.audioIndex, slot: output.audioSlot)
     }
 
     /// Keeps the line a subtitle packet carries.
@@ -727,7 +790,7 @@ final class RemuxSession: @unchecked Sendable {
                 av_packet_unref(packet)
             }
         } else {
-            emit(packet, output: output, timeBase: audioTimeBase, outIndex: 1)
+            writeAudio(packet, output: output)
             if owned {
                 var toFree: UnsafeMutablePointer<AVPacket>? = packet
                 av_packet_free(&toFree)
@@ -740,12 +803,19 @@ final class RemuxSession: @unchecked Sendable {
     private struct Output {
         let context: UnsafeMutablePointer<AVFormatContext>
         let hasAudio: Bool
+        let fragmented: Bool
+        /// The sound's stream index in this output (1 beside the video, 0 in the sound-only copy).
+        let audioIndex: Int32
+        /// Where the sound's timestamps are tracked in `lastDTS`.
+        let audioSlot: Int
     }
 
-    private func openOutput() -> Output? {
+    /// `soundOnly`: the sound-only MPEG-TS copy made beside each HEVC segment.
+    private func openOutput(soundOnly: Bool = false) -> Output? {
         guard let input else { return nil }
-        let fragmented = plan.fragmentedMP4
-        firstDTS = [nil, nil]
+        // The sound-only copy is always MPEG-TS, the one format the sound reader reads.
+        let fragmented = plan.fragmentedMP4 && !soundOnly
+        if !soundOnly { firstDTS = [nil, nil, nil] }
         var created: UnsafeMutablePointer<AVFormatContext>? = nil
         guard avformat_alloc_output_context2(&created, nil, fragmented ? "mp4" : "mpegts", nil) >= 0, let context = created else { return nil }
         var buffer: UnsafeMutablePointer<AVIOContext>? = nil
@@ -779,7 +849,7 @@ final class RemuxSession: @unchecked Sendable {
             target.pointee.time_base = timeBase
             return true
         }
-        var ok = addStream(from: videoIndex)
+        var ok = soundOnly ? true : addStream(from: videoIndex)
         let hasAudio = audioIndex >= 0
         if ok, hasAudio {
             if convertsAudio {
@@ -800,7 +870,8 @@ final class RemuxSession: @unchecked Sendable {
         }
         if ok { ok = avformat_write_header(context, &headerOptions) >= 0 }
         av_dict_free(&headerOptions)
-        let output = Output(context: context, hasAudio: hasAudio)
+        let output = Output(context: context, hasAudio: hasAudio, fragmented: fragmented,
+                            audioIndex: soundOnly ? 0 : 1, audioSlot: soundOnly ? Self.soundSlot : 1)
         if !ok {
             discard(output)
             return nil
@@ -810,7 +881,8 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Writes the packet's timestamps in the segment's time base (shifted, and kept strictly increasing)
     /// and hands it to the muxer. Always leaves `packet` empty.
-    private func emit(_ packet: UnsafeMutablePointer<AVPacket>, output: Output, timeBase: AVRational, outIndex: Int32) {
+    private func emit(_ packet: UnsafeMutablePointer<AVPacket>, output: Output, timeBase: AVRational, outIndex: Int32,
+                      slot slotOverride: Int? = nil) {
         guard let stream = output.context.pointee.streams[Int(outIndex)] else { av_packet_unref(packet); return }
         if packet.pointee.dts == noPTS { packet.pointee.dts = packet.pointee.pts }
         if packet.pointee.pts == noPTS { packet.pointee.pts = packet.pointee.dts }
@@ -821,7 +893,7 @@ final class RemuxSession: @unchecked Sendable {
         packet.pointee.pts += shift
         packet.pointee.dts += shift
         if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
-        let slot = Int(outIndex)
+        let slot = slotOverride ?? Int(outIndex)
         if let last = lastDTS[slot], packet.pointee.dts <= last {
             packet.pointee.dts = last + 1
             if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
@@ -835,7 +907,7 @@ final class RemuxSession: @unchecked Sendable {
     }
 
     private func finish(_ output: Output) -> Data {
-        if plan.fragmentedMP4 {
+        if output.fragmented {
             _ = av_interleaved_write_frame(output.context, nil)   // push out what interleaving held back
             _ = av_write_frame(output.context, nil)               // cut the fragment: one per segment
         }
@@ -860,11 +932,12 @@ final class RemuxSession: @unchecked Sendable {
 
     // MARK: Results
 
-    private func store(_ k: Int, _ data: Data) {
+    private func store(_ k: Int, _ data: Data, sound: Data? = nil) {
         cond.lock()
         if !closed, ready[k] == nil {
             ready[k] = data
             readyBytes += data.count
+            if let sound { soundReady[k] = sound }
         }
         let pending = waiters.removeValue(forKey: k) ?? []
         if wanted == k { wanted = nil }
@@ -900,9 +973,11 @@ final class RemuxSession: @unchecked Sendable {
         let oldest = recentRequests.map { $0.index }.min() ?? latest
         for key in ready.keys where key < oldest - 3 {
             if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
+            soundReady[key] = nil
         }
         while readyBytes > Self.byteBudget, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {
             if let data = ready.removeValue(forKey: victim) { readyBytes -= data.count }
+            soundReady[victim] = nil
         }
     }
 

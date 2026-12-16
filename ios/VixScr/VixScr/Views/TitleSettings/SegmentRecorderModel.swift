@@ -79,7 +79,7 @@ final class SegmentRecorderModel {
             }
             self.closeStream = recording.close
             self.sourceNote = recording.note
-            self.attach(recording.stream, timelineBase: recording.timelineBase)
+            self.attach(recording.stream, timelineBase: recording.timelineBase, soundURL: recording.soundURL)
         }
     }
 
@@ -89,7 +89,7 @@ final class SegmentRecorderModel {
     /// Releases the stream's repackaging session, if it has one.
     @ObservationIgnored private var closeStream: (@Sendable () -> Void)?
 
-    private func attach(_ stream: StreamURLExtractor.ResolvedStream, timelineBase: UInt64? = nil) {
+    private func attach(_ stream: StreamURLExtractor.ResolvedStream, timelineBase: UInt64? = nil, soundURL: URL? = nil) {
         let asset = VideoPlayerManager.asset(url: stream.url, requestHeaders: stream.requestHeaders, httpCookies: stream.httpCookies)
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
@@ -110,8 +110,15 @@ final class SegmentRecorderModel {
         self.tap = tap
         reader = HLSStreamReader(url: stream.url, requestHeaders: stream.requestHeaders, cookies: stream.httpCookies,
                                  audioLanguage: audioLanguage, timelineBase: timelineBase)
+        soundReader = soundURL.map {
+            HLSStreamReader(url: $0, requestHeaders: [:], audioLanguage: audioLanguage, timelineBase: timelineBase)
+        }
         directFailure = nil
     }
+
+    /// HEVC files made on this phone: their sound is read from a sound-only stream, since the
+    /// fragmented MP4 segments themselves can't be read.
+    @ObservationIgnored private var soundReader: HLSStreamReader?
 
     /// The audio language the title plays in (its default audio setting).
     var audioLanguage: String?
@@ -167,6 +174,7 @@ final class SegmentRecorderModel {
         tap?.stop()
         tap = nil
         reader = nil
+        soundReader = nil
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
         statusObservation?.invalidate()
@@ -285,18 +293,26 @@ final class SegmentRecorderModel {
             recordingProgress = nil
             captureRevision += 1
         }
-        do {
-            if method.usesAudio {
-                let chunks = try await reader.audio(from: max(0, start - 3), to: end + 1)
+        // Sound and picture are read separately: an HEVC file's sound comes from its sound-only stream,
+        // while its picture can only be taken by playing the part (the caller does that when this returns false).
+        if method.usesAudio {
+            do {
+                let chunks = try await (soundReader ?? reader).audio(from: max(0, start - 3), to: end + 1)
                 guard !recordingCancelled else { return false }
                 let fingerprinter = AudioFingerprinter()
                 for chunk in chunks {
                     timeline.add(fingerprinter.append(chunk.samples, startTime: chunk.start, inputRate: chunk.rate))
                 }
-                recordingProgress = method.usesVisual ? 0.3 : 1
+                directFailure = nil
+            } catch {
+                // Only the sound decides `audioPossible`.
+                directFailure = error.localizedDescription
             }
-            if method.usesVisual {
-                let base = method.usesAudio ? 0.3 : 0
+            recordingProgress = method.usesVisual ? 0.3 : 1
+        }
+        if method.usesVisual {
+            let base = method.usesAudio ? 0.3 : 0
+            do {
                 let samples = try await reader.visualSamples(from: max(0, start - 0.5), to: end + 0.5) { [weak self] fraction in
                     Task { @MainActor [weak self] in
                         guard let self, self.recordingProgress != nil else { return }
@@ -305,13 +321,11 @@ final class SegmentRecorderModel {
                 }
                 guard !recordingCancelled else { return false }
                 for sample in samples { timeline.add(sample) }
+            } catch {
+                return false
             }
-            directFailure = nil
-            return isCaptured(for: method)
-        } catch {
-            directFailure = error.localizedDescription
-            return false
         }
+        return isCaptured(for: method)
     }
 
     /// Plays the marked part once so its picture is fingerprinted: the

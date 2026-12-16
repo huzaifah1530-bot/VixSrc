@@ -838,7 +838,8 @@ final class CatalogViewModel {
                 mediaTitle: selected?.title,
                 subtitle: nowPlayingEpisodeSubtitle,
                 artworkURL: selected?.posterURL,
-                timelineBase: RemuxSession.timelineBase
+                timelineBase: RemuxSession.timelineBase,
+                soundURL: remux.soundPlaylist
             )
             // After `load`, whose own cleanup would close the session this item plays from.
             let sessionID = remux.id
@@ -1023,6 +1024,7 @@ final class CatalogViewModel {
                 RemuxLog.shared.add("recorder opens Torrentio: \(file.name)")
                 return RecordingStream(stream: StreamURLExtractor.ResolvedStream(id: sessionID, name: file.name, url: opened.playlist),
                                        timelineBase: RemuxSession.timelineBase,
+                                       soundURL: opened.soundPlaylist,
                                        note: "Recording from Torrentio: \(file.name)",
                                        close: { RemuxService.shared.close(sessionID) })
             } catch {

@@ -19,6 +19,8 @@ struct RecordingStream {
     let stream: StreamURLExtractor.ResolvedStream
     /// For streams repackaged on this phone: the sound clock's start (see `RemuxSession.timelineBase`).
     var timelineBase: UInt64? = nil
+    /// HEVC files made on this phone: the sound-only stream the sound is read from.
+    var soundURL: URL? = nil
     /// Where it records from, and why when it isn't the server being watched.
     var note: String? = nil
     /// Releases what the stream needs (the repackaging session) when the recorder is done with it.

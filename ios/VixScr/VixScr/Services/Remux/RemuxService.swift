@@ -27,6 +27,9 @@ final class RemuxService: @unchecked Sendable {
         let plan: RemuxPlan
         /// The file's own text subtitle tracks, served as WebVTT as their lines are read.
         let subtitles: [Subtitle]
+        /// HEVC files: the sound-only stream for the sound reader (segment detection, auto captions,
+        /// the recorder). Nil when the playlist itself can be read (H.264, MPEG-TS).
+        let soundPlaylist: URL?
     }
 
     private let lock = NSLock()
@@ -47,7 +50,8 @@ final class RemuxService: @unchecked Sendable {
             URL(string: "\(base)/sub\(track.ordinal).vtt").map { Opened.Subtitle(label: track.label, url: $0) }
         }
         RemuxLog.shared.add("ready\(role == .recorder ? " for the recorder" : ""): \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
-        return Opened(id: session.id, playlist: playlist, plan: session.plan, subtitles: subtitles)
+        let sound = session.plan.hasSoundStream ? URL(string: "\(base)/audio.m3u8") : nil
+        return Opened(id: session.id, playlist: playlist, plan: session.plan, subtitles: subtitles, soundPlaylist: sound)
     }
 
     /// Makes `session` the only one of its kind and returns the ones it replaced. (Locking has to stay out of async code.)

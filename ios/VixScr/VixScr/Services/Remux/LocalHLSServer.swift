@@ -165,6 +165,25 @@ final class LocalHLSServer: @unchecked Sendable {
             return
         }
         let range = headers["range"]
+        // HEVC: the sound-only stream the sound reader uses (audio.m3u8, a0.ts, a1.ts…).
+        if parts[2] == "audio.m3u8" {
+            respond(box, status: 200, type: "application/vnd.apple.mpegurl", body: Data(session.soundPlaylist().utf8),
+                    method: method, range: range, closeAfter: close, next: next)
+            return
+        }
+        if parts[2].hasPrefix("a"), parts[2].hasSuffix(".ts"), let number = Int(parts[2].dropFirst().dropLast(3)) {
+            session.soundSegment(number) { [weak self] data in
+                guard let self else { return }
+                self.queue.async {
+                    if let data {
+                        self.respond(box, status: 200, type: "video/mp2t", body: data, method: method, range: range, closeAfter: close, next: next)
+                    } else {
+                        self.respond(box, status: 503, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+                    }
+                }
+            }
+            return
+        }
         if parts[2] == "index.m3u8" {
             respond(box, status: 200, type: "application/vnd.apple.mpegurl", body: Data(session.playlist().utf8),
                     method: method, range: range, closeAfter: close, next: next)
