@@ -784,9 +784,10 @@ final class CatalogViewModel {
         var languages = ["en"]
         if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
         let preferred = languages
+        let resumeAt = playbackResumePosition
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
-                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred)
+                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred, startPosition: resumeAt)
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else {
                     RemuxService.shared.close(opened.id)

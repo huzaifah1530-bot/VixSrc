@@ -34,6 +34,8 @@ struct RemuxPlan: Sendable {
     var audioConverted = false
     /// Text subtitle tracks in the file, English first.
     var subtitles: [RemuxSubtitleTrack] = []
+    /// HEVC goes out as fragmented MP4 (init segment + .m4s); H.264 as MPEG-TS.
+    var fragmentedMP4 = false
 }
 
 enum RemuxError: Error, LocalizedError, Sendable {
@@ -131,6 +133,11 @@ final class RemuxSession: @unchecked Sendable {
     /// Segments asked for in the last minute and a half. Anything from the oldest of these on is kept: the
     /// player and the sound reader are at different places.
     private var recentRequests: [(index: Int, at: Date)] = []
+    /// HEVC: the part every segment shares, taken from the first one made.
+    private var initData: Data?
+    private var initWaiters: [RemuxWaiter] = []
+    /// Where playback is expected to begin, so work starts before the player asks.
+    private var startSegment = 0
     private var closed = false
 
     /// Set once, before `open` returns.
@@ -155,7 +162,12 @@ final class RemuxSession: @unchecked Sendable {
     private let cueStore = RemuxCueStore()
     private var seekTimestamps: [Int64] = []
     private var lastDTS: [Int64?] = [nil, nil]
+    /// First timestamp written to each stream of the segment being made (for fragmented MP4).
+    private var firstDTS: [Int64?] = [nil, nil]
     private var madeSegments = 0
+
+    /// Set before the worker starts.
+    private var startPosition = 0.0
 
     private init(url: URL, preferredLanguages: [String]) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -167,8 +179,9 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Opens `url`, works out the segments, and starts the worker. Throws when
     /// the Apple player can't play the file; the caller then falls back to mpv.
-    static func open(url: URL, preferredLanguages: [String]) async throws -> RemuxSession {
+    static func open(url: URL, preferredLanguages: [String], startPosition: Double = 0) async throws -> RemuxSession {
         let session = RemuxSession(url: url, preferredLanguages: preferredLanguages)
+        session.startPosition = startPosition
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let thread = Thread { session.run(continuation) }
             thread.name = "vela.remux"
@@ -191,6 +204,18 @@ final class RemuxSession: @unchecked Sendable {
         continuation.resume()
         serve()
         teardown()
+    }
+
+    /// The Dolby Vision profile a video stream declares, or nil when it isn't Dolby Vision.
+    private static func dolbyVisionProfile(of parameters: UnsafeMutablePointer<AVCodecParameters>) -> Int? {
+        let count = Int(parameters.pointee.nb_coded_side_data)
+        guard count > 0, let list = parameters.pointee.coded_side_data else { return nil }
+        for i in 0..<count {
+            let entry = list[i]
+            guard entry.type == AV_PKT_DATA_DOVI_CONF, let data = entry.data else { continue }
+            return data.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { Int($0.pointee.dv_profile) }
+        }
+        return nil
     }
 
     private static func message(_ code: Int32) -> String {
@@ -248,8 +273,17 @@ final class RemuxSession: @unchecked Sendable {
             }
         }
         guard let video else { throw RemuxError.unsupported("no picture") }
-        guard video.codec == "h264" else { throw RemuxError.unsupported("video \(video.codec)") }
-        guard video.bits <= 8 else { throw RemuxError.unsupported("10-bit H.264") }
+        guard video.codec == "h264" || video.codec == "hevc" else { throw RemuxError.unsupported("video \(video.codec)") }
+        if video.codec == "h264" {
+            guard video.bits <= 8 else { throw RemuxError.unsupported("10-bit H.264") }
+        } else {
+            // Profile 5 Dolby Vision has no HDR10 fallback: shown as plain HEVC it comes out purple and green.
+            if let videoStream = context.pointee.streams[Int(video.index)], let parameters = videoStream.pointee.codecpar,
+               let profile = Self.dolbyVisionProfile(of: parameters), profile == 5 {
+                throw RemuxError.unsupported("Dolby Vision profile 5")
+            }
+            plan.fragmentedMP4 = true
+        }
         videoIndex = video.index
         plan.videoCodec = video.codec
 
@@ -352,6 +386,13 @@ final class RemuxSession: @unchecked Sendable {
         }
         plan.segments = segments
         self.plan = plan
+        // Start making the segment playback will begin at, before the player asks for it.
+        let first = segments.lastIndex { $0.start <= startPosition } ?? 0
+        cond.lock()
+        startSegment = first
+        latest = first
+        wanted = first
+        cond.unlock()
         scratch = av_packet_alloc()
         guard scratch != nil else { throw RemuxError.open("out of memory") }
 
@@ -365,11 +406,13 @@ final class RemuxSession: @unchecked Sendable {
     /// The playlist: the whole file from the start, so the length and seek bar are right at once.
     func playlist() -> String {
         let longest = Int((plan.segments.map { $0.end - $0.start }.max() ?? 6).rounded(.up))
-        var lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
+        let fragmented = plan.fragmentedMP4
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:\(fragmented ? 7 : 3)", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
                      "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        if fragmented { lines.append("#EXT-X-MAP:URI=\"init.mp4\"") }
         for (index, segment) in plan.segments.enumerated() {
             lines.append(String(format: "#EXTINF:%.3f,", segment.end - segment.start))
-            lines.append("\(index).ts")
+            lines.append("\(index).\(fragmented ? "m4s" : "ts")")
         }
         lines.append("#EXT-X-ENDLIST")
         return lines.joined(separator: "\n") + "\n"
@@ -403,6 +446,28 @@ final class RemuxSession: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.segmentTimeout) { waiter.fire(nil) }
     }
 
+    /// HEVC: the init segment, available once the first segment has been made.
+    func initSegment(completion: @escaping @Sendable (Data?) -> Void) {
+        cond.lock()
+        if closed {
+            cond.unlock()
+            completion(nil)
+            return
+        }
+        if let data = initData {
+            cond.unlock()
+            completion(data)
+            return
+        }
+        let waiter = RemuxWaiter(completion)
+        initWaiters.append(waiter)
+        // Make sure something is being made, whichever segment the player ends up asking for first.
+        if wanted == nil { wanted = latest }
+        cond.broadcast()
+        cond.unlock()
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.segmentTimeout) { waiter.fire(nil) }
+    }
+
     func close() {
         cond.lock()
         if closed {
@@ -410,8 +475,9 @@ final class RemuxSession: @unchecked Sendable {
             return
         }
         closed = true
-        let pending = waiters.values.flatMap { $0 }
+        let pending = waiters.values.flatMap { $0 } + initWaiters
         waiters.removeAll()
+        initWaiters.removeAll()
         ready.removeAll()
         readyBytes = 0
         cond.broadcast()
@@ -597,10 +663,23 @@ final class RemuxSession: @unchecked Sendable {
 
         switch outcome {
         case .completed, .endOfFile:
-            let data = finish(output)
+            var data = finish(output)
             guard started, !data.isEmpty else {
                 RemuxLog.shared.add("segment \(k) came out empty")
                 return .failed
+            }
+            if plan.fragmentedMP4 {
+                // Fragmented MP4: the init part is kept once, the media part gets this segment's place in the file.
+                guard let parts = FragmentedMP4.split(data) else {
+                    RemuxLog.shared.add("segment \(k) wasn’t fragmented MP4")
+                    return .failed
+                }
+                var decodeTimes: [UInt32: UInt64] = [:]
+                for (slot, time) in firstDTS.enumerated() {
+                    if let time { decodeTimes[UInt32(slot + 1)] = UInt64(max(0, time)) }
+                }
+                data = FragmentedMP4.patch(parts.media, sequence: UInt32(k + 1), decodeTimes: decodeTimes)
+                setInitSegment(parts.initSegment)
             }
             store(k, data)
             return outcome
@@ -665,8 +744,10 @@ final class RemuxSession: @unchecked Sendable {
 
     private func openOutput() -> Output? {
         guard let input else { return nil }
+        let fragmented = plan.fragmentedMP4
+        firstDTS = [nil, nil]
         var created: UnsafeMutablePointer<AVFormatContext>? = nil
-        guard avformat_alloc_output_context2(&created, nil, "mpegts", nil) >= 0, let context = created else { return nil }
+        guard avformat_alloc_output_context2(&created, nil, fragmented ? "mp4" : "mpegts", nil) >= 0, let context = created else { return nil }
         var buffer: UnsafeMutablePointer<AVIOContext>? = nil
         guard avio_open_dyn_buf(&buffer) >= 0, let io = buffer else {
             avformat_free_context(context)
@@ -681,6 +762,13 @@ final class RemuxSession: @unchecked Sendable {
             target.pointee.codecpar.pointee.codec_tag = 0
             target.pointee.time_base = source.pointee.time_base
             target.pointee.avg_frame_rate = source.pointee.avg_frame_rate
+            if fragmented, target.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_HEVC {
+                // Apple's player only takes HEVC tagged "hvc1" (not "hev1"), and plays the HDR10 base
+                // layer of Dolby Vision files best without the Dolby Vision config.
+                target.pointee.codecpar.pointee.codec_tag = 0x3163_7668
+                _ = av_packet_side_data_remove(target.pointee.codecpar.pointee.coded_side_data,
+                                               &target.pointee.codecpar.pointee.nb_coded_side_data, AV_PKT_DATA_DOVI_CONF)
+            }
             return true
         }
         /// The re-encoded AAC track, described by the encoder rather than the file.
@@ -705,6 +793,11 @@ final class RemuxSession: @unchecked Sendable {
             }
         }
         var headerOptions: OpaquePointer? = nil
+        if fragmented {
+            // The same flags FFmpeg's own HLS muxer uses for fMP4: one fragment per segment, cut by hand.
+            av_dict_set(&headerOptions, "movflags", "frag_custom+dash+delay_moov+skip_sidx+skip_trailer", 0)
+            av_dict_set(&headerOptions, "video_track_timescale", "90000", 0)
+        }
         if ok { ok = avformat_write_header(context, &headerOptions) >= 0 }
         av_dict_free(&headerOptions)
         let output = Output(context: context, hasAudio: hasAudio)
@@ -734,6 +827,7 @@ final class RemuxSession: @unchecked Sendable {
             if packet.pointee.pts < packet.pointee.dts { packet.pointee.pts = packet.pointee.dts }
         }
         lastDTS[slot] = packet.pointee.dts
+        if firstDTS[slot] == nil { firstDTS[slot] = packet.pointee.dts }
         packet.pointee.stream_index = outIndex
         packet.pointee.pos = -1
         _ = av_interleaved_write_frame(output.context, packet)
@@ -741,6 +835,10 @@ final class RemuxSession: @unchecked Sendable {
     }
 
     private func finish(_ output: Output) -> Data {
+        if plan.fragmentedMP4 {
+            _ = av_interleaved_write_frame(output.context, nil)   // push out what interleaving held back
+            _ = av_write_frame(output.context, nil)               // cut the fragment: one per segment
+        }
         av_write_trailer(output.context)
         var bytes: UnsafeMutablePointer<UInt8>? = nil
         let size = avio_close_dyn_buf(output.context.pointee.pb, &bytes)
@@ -775,6 +873,18 @@ final class RemuxSession: @unchecked Sendable {
         madeSegments += 1
         if madeSegments == 1 || madeSegments % 50 == 0 { logStats() }
         for waiter in pending { waiter.fire(data) }
+    }
+
+    private func setInitSegment(_ data: Data) {
+        cond.lock()
+        var waiting: [RemuxWaiter] = []
+        if initData == nil {
+            initData = data
+            waiting = initWaiters
+            initWaiters.removeAll()
+        }
+        cond.unlock()
+        for waiter in waiting { waiter.fire(data) }
     }
 
     private func failWaiters(for k: Int) {

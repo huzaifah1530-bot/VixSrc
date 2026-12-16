@@ -1,0 +1,95 @@
+import Foundation
+
+/// Helpers for the fragmented MP4 segments made for HEVC files. Each segment
+/// comes out of its own muxer as `ftyp moov moof mdat`; HLS wants the first two
+/// once as an init segment, and every segment's `moof mdat` on its own, with
+/// timestamps that continue through the whole file.
+enum FragmentedMP4 {
+    /// The init segment (everything before the first `moof`) and the media (from it on).
+    static func split(_ data: Data) -> (initSegment: Data, media: Data)? {
+        let bytes = [UInt8](data)
+        var offset = 0
+        while offset + 8 <= bytes.count {
+            let size = Int(be32(bytes, offset))
+            if boxType(bytes, offset) == "moof" {
+                guard offset > 0 else { return nil }
+                return (Data(bytes[..<offset]), Data(bytes[offset...]))
+            }
+            guard size >= 8 else { return nil }
+            offset += size
+        }
+        return nil
+    }
+
+    /// Writes the fragment sequence number, and for each track the time its first sample starts at
+    /// (`decodeTimes`, by track id, in that track's own time scale). Every segment's muxer starts at zero,
+    /// so without this each segment would claim to start the file.
+    static func patch(_ media: Data, sequence: UInt32, decodeTimes: [UInt32: UInt64]) -> Data {
+        var bytes = [UInt8](media)
+        var offset = 0
+        while offset + 8 <= bytes.count {
+            let size = Int(be32(bytes, offset))
+            guard size >= 8, offset + size <= bytes.count else { break }
+            if boxType(bytes, offset) == "moof" {
+                for child in children(bytes, from: offset + 8, to: offset + size) {
+                    if child.type == "mfhd", child.end - child.start >= 16 {
+                        // size, type, version + flags, then the sequence number
+                        put32(&bytes, child.start + 12, sequence)
+                    } else if child.type == "traf" {
+                        var trackID: UInt32 = 0
+                        for inner in children(bytes, from: child.start + 8, to: child.end) {
+                            if inner.type == "tfhd", inner.end - inner.start >= 16 {
+                                trackID = be32(bytes, inner.start + 12)
+                            } else if inner.type == "tfdt", let time = decodeTimes[trackID] {
+                                let version = bytes[inner.start + 8]
+                                if version == 1, inner.end - inner.start >= 20 {
+                                    put64(&bytes, inner.start + 12, time)
+                                } else if inner.end - inner.start >= 16 {
+                                    put32(&bytes, inner.start + 12, UInt32(truncatingIfNeeded: time))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            offset += size
+        }
+        return Data(bytes)
+    }
+
+    // MARK: Boxes
+
+    private struct Box {
+        let type: String
+        let start: Int
+        let end: Int
+    }
+
+    private static func children(_ bytes: [UInt8], from: Int, to: Int) -> [Box] {
+        var result: [Box] = []
+        var offset = from
+        while offset + 8 <= min(to, bytes.count) {
+            let size = Int(be32(bytes, offset))
+            guard size >= 8, offset + size <= to else { break }
+            result.append(Box(type: boxType(bytes, offset), start: offset, end: offset + size))
+            offset += size
+        }
+        return result
+    }
+
+    private static func boxType(_ bytes: [UInt8], _ offset: Int) -> String {
+        String(decoding: bytes[(offset + 4)..<(offset + 8)], as: UTF8.self)
+    }
+
+    private static func be32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+        UInt32(bytes[offset]) << 24 | UInt32(bytes[offset + 1]) << 16 | UInt32(bytes[offset + 2]) << 8 | UInt32(bytes[offset + 3])
+    }
+
+    private static func put32(_ bytes: inout [UInt8], _ offset: Int, _ value: UInt32) {
+        for i in 0..<4 { bytes[offset + i] = UInt8(truncatingIfNeeded: value >> UInt32(24 - 8 * i)) }
+    }
+
+    private static func put64(_ bytes: inout [UInt8], _ offset: Int, _ value: UInt64) {
+        for i in 0..<8 { bytes[offset + i] = UInt8(truncatingIfNeeded: value >> UInt64(56 - 8 * i)) }
+    }
+}

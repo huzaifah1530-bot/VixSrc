@@ -176,7 +176,22 @@ final class LocalHLSServer: @unchecked Sendable {
                     method: method, range: nil, closeAfter: close, next: next)
             return
         }
-        guard parts[2].hasSuffix(".ts"), let number = Int(parts[2].dropLast(3)) else {
+        // HEVC: the init segment shared by every fragment.
+        if parts[2] == "init.mp4" {
+            session.initSegment { [weak self] data in
+                guard let self else { return }
+                self.queue.async {
+                    if let data {
+                        self.respond(box, status: 200, type: "video/mp4", body: data, method: method, range: range, closeAfter: close, next: next)
+                    } else {
+                        self.respond(box, status: 503, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+                    }
+                }
+            }
+            return
+        }
+        let isTransportStream = parts[2].hasSuffix(".ts")
+        guard isTransportStream || parts[2].hasSuffix(".m4s"), let number = Int(parts[2].dropLast(isTransportStream ? 3 : 4)) else {
             respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
             return
         }
@@ -184,7 +199,8 @@ final class LocalHLSServer: @unchecked Sendable {
             guard let self else { return }
             self.queue.async {
                 if let data {
-                    self.respond(box, status: 200, type: "video/mp2t", body: data, method: method, range: range, closeAfter: close, next: next)
+                    self.respond(box, status: 200, type: isTransportStream ? "video/mp2t" : "video/mp4", body: data,
+                                 method: method, range: range, closeAfter: close, next: next)
                 } else {
                     self.respond(box, status: 503, body: Data(), method: method, range: nil, closeAfter: close, next: next)
                 }

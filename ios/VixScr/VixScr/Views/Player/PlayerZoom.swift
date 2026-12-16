@@ -144,6 +144,8 @@ final class PlayerZoomModel {
 
     var fillScale: CGFloat { PlayerZoomMath.fillScale(video: videoSize, canvas: canvasSize) }
     var notchScale: CGFloat? { PlayerZoomMath.notchScale(video: videoSize, canvas: canvasSize, insets: safeInsets) }
+    /// The smallest the picture can be left at: clear of the notch where that's below 1×, otherwise 1×.
+    var zoomFloor: CGFloat { min(1, notchScale ?? 1) }
 
     func updateSafeInsets(_ insets: UIEdgeInsets) {
         guard insets != safeInsets else { return }
@@ -165,7 +167,10 @@ final class PlayerZoomModel {
             let upper = PlayerZoomMath.upperLimit(fill: PlayerZoomMath.fillScale(video: videoSize, canvas: canvas))
             let oldScale = max(scale, PlayerZoomMath.minScale)
             raw = PlayerZoomMath.clampRaw(raw * event.scaleDelta, upper: upper)
-            let newScale = PlayerZoomMath.displayed(raw: raw, upper: upper)
+            var newScale = PlayerZoomMath.displayed(raw: raw, upper: upper)
+            // Below the lowest allowed size it gives only a little, like the upper limit does.
+            let floor = zoomFloor
+            if newScale < floor { newScale = floor - (floor - newScale) * PlayerZoomMath.resistance }
             // A finger lifting or landing moves the centroid; re-anchor
             // instead of treating that jump as a pan.
             let previous = event.touches == touches ? (anchor ?? event.location) : event.location
@@ -215,9 +220,17 @@ final class PlayerZoomModel {
 
         var target = min(shown, upper)
         var snap: Snap?
-        if let nearest {
+        var landed = false
+        let floor = zoomFloor
+        if shown < floor - 0.001 {
+            // Zoomed out past the lowest allowed size: back to it.
+            target = floor
+            snap = (notchScale.map { abs($0 - floor) < 0.001 } ?? false) ? .notch : .original
+            landed = true
+        } else if let nearest {
             snap = nearest.0
             target = nearest.1
+            landed = true
         } else if shown > upper, fill > 1.01, abs(upper - fill) < 0.001 {
             snap = .fill
         }
@@ -241,7 +254,7 @@ final class PlayerZoomModel {
         }
         raw = target
         // Reaching the upper limit isn't a snap; landing on a snap point is.
-        if nearest != nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        if landed { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         showBadge(Self.badgeText(snap, scale: target))
         save()
     }
@@ -287,7 +300,7 @@ final class PlayerZoomModel {
         } else if wantsNotch {
             newScale = notchScale ?? 1
         } else {
-            newScale = min(max(state.scale, PlayerZoomMath.minScale), upper)
+            newScale = min(max(state.scale, zoomFloor), upper)
         }
         let pan = wantsNotch ? .zero : CGSize(width: state.panX * canvasSize.width, height: state.panY * canvasSize.height)
         scale = newScale

@@ -26,9 +26,9 @@ final class RemuxService: @unchecked Sendable {
 
     /// Opens `url` and returns the local playlist for AVPlayer. Throws when the
     /// file can't be played this way; callers then use mpv.
-    func open(url: URL, preferredLanguages: [String]) async throws -> Opened {
+    func open(url: URL, preferredLanguages: [String], startPosition: Double = 0) async throws -> Opened {
         let port = try await LocalHLSServer.shared.start()
-        let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages)
+        let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages, startPosition: startPosition)
         // One playback at a time.
         for stale in replaceSessions(with: session) { stale.close() }
         let base = "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)"

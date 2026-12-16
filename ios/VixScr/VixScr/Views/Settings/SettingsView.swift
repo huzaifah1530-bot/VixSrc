@@ -345,7 +345,7 @@ struct SettingsView: View {
         } header: {
             Text("Torrentio player")
         } footer: {
-            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. Sound Apple’s player can’t play (DTS, TrueHD and so on) is converted to AAC, and the file’s own subtitles are read as it plays. H.264 files only for now; HEVC and 4K HDR still play in the built-in player. If it can’t start a file it falls back by itself.")
+            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. Sound is converted to AAC, and the file’s own subtitles are read as it plays. H.264 and HEVC (including HDR10) files use it; AV1, VP9, 10-bit H.264 and Dolby Vision profile 5 still play in the built-in player. On HEVC files, auto-generated captions and sound-based segment detection aren’t available yet. If it can’t start a file it falls back by itself.")
         }
     }
 
