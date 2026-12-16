@@ -102,6 +102,11 @@ struct SegmentRecorderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 RecorderVideo(model: model)
+                if let note = model.sourceNote {
+                    Text(note)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 RecorderTimeline(model: model)
                 transportRow
                 markButtons

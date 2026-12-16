@@ -953,6 +953,7 @@ final class CatalogViewModel {
         }
         let loadedSeason = selectedSeason?.seasonNumber
         let loadedEpisodes = episodes
+        let webServer = webServerStream(item: item)
         return TitleContext(
             key: item.id,
             item: item,
@@ -974,24 +975,91 @@ final class CatalogViewModel {
                 }
                 return list.map { Self.episodeRef(item: item, season: season, episode: $0) }
             },
-            resolveStream: { [weak self] episode in
-                // The server being watched first, then the others.
-                let preferred = self?.activeServer
-                let servers = (preferred.map { [$0] } ?? []) + store.servers.filter { $0.id != preferred?.id }
-                for server in servers where !server.isTorrentio {
-                    let url = item.type == .movie
-                        ? server.movieURL(tmdbId: item.tmdbId)
-                        : server.tvURL(tmdbId: item.tmdbId, season: episode.season ?? 1, episode: episode.number)
-                    guard let url else { continue }
-                    if let stream = await StreamURLExtractor.resolveStreams(for: url).first {
-                        RemuxLog.shared.add("recorder opens \(server.name) (\(stream.url.host ?? "?"))")
-                        return stream
-                    }
-                }
-                return nil
-            },
-            apply: { [weak self] in self?.applyTitleSettings() }
+            resolveStream: webServer,
+            apply: { [weak self] in self?.applyTitleSettings() },
+            openRecording: { [weak self] episode in
+                await self?.recordingStream(for: episode, item: item, fallback: webServer)
+            }
         )
+    }
+
+    // MARK: - Segment recorder streams
+
+    /// A stream from the servers that have a web page behind them (not Torrentio), the server being
+    /// watched first. Season suggestions use this, and the recorder when Torrentio can't be used.
+    private func webServerStream(item: MediaItem) -> @MainActor (EpisodeRef) async -> StreamURLExtractor.ResolvedStream? {
+        let store = store
+        return { [weak self] episode in
+            let preferred = self?.activeServer
+            let servers = (preferred.map { [$0] } ?? []) + store.servers.filter { $0.id != preferred?.id }
+            for server in servers where !server.isTorrentio {
+                let url = item.type == .movie
+                    ? server.movieURL(tmdbId: item.tmdbId)
+                    : server.tvURL(tmdbId: item.tmdbId, season: episode.season ?? 1, episode: episode.number)
+                guard let url else { continue }
+                if let stream = await StreamURLExtractor.resolveStreams(for: url).first {
+                    RemuxLog.shared.add("recorder opens \(server.name) (\(stream.url.host ?? "?"))")
+                    return stream
+                }
+            }
+            return nil
+        }
+    }
+
+    /// What the segment recorder plays: on Torrentio, a Real-Debrid file repackaged on this phone (the very
+    /// file playing, for the episode being watched; the closest match to it for any other episode), so the
+    /// recording comes from the same kind of file the segment will be looked for in. Anything else, or when
+    /// that fails, the web servers as before, with the reason shown on the recorder.
+    private func recordingStream(for episode: EpisodeRef, item: MediaItem,
+                                 fallback: @MainActor (EpisodeRef) async -> StreamURLExtractor.ResolvedStream?) async -> RecordingStream? {
+        var reason: String?
+        if activeServer?.isTorrentio == true {
+            do {
+                let file = try await torrentioRecordingFile(for: episode, item: item)
+                var languages = ["en"]
+                if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
+                let opened = try await RemuxService.shared.open(url: file.url, preferredLanguages: languages, role: .recorder)
+                let sessionID = opened.id
+                RemuxLog.shared.add("recorder opens Torrentio: \(file.name)")
+                return RecordingStream(stream: StreamURLExtractor.ResolvedStream(id: sessionID, name: file.name, url: opened.playlist),
+                                       timelineBase: RemuxSession.timelineBase,
+                                       note: "Recording from Torrentio: \(file.name)",
+                                       close: { RemuxService.shared.close(sessionID) })
+            } catch {
+                reason = error.localizedDescription
+                RemuxLog.shared.add("recorder can’t use Torrentio: \(error.localizedDescription)")
+            }
+        }
+        guard let stream = await fallback(episode) else { return nil }
+        let note = reason.map { "Recording from \(stream.url.host ?? "another server") instead: \($0)" }
+        return RecordingStream(stream: stream, note: note)
+    }
+
+    /// The Real-Debrid file to record from. The episode being watched uses the file that's playing; another
+    /// episode gets the file most like it (same release, then group, then resolution: the player's own matching).
+    private func torrentioRecordingFile(for episode: EpisodeRef, item: MediaItem) async throws -> (url: URL, name: String) {
+        let playing = currentNativeVideoURL.flatMap { url in nativeSources.first { $0.url == url } }
+        if episode.id == currentProgressID, let playing, !Torrentio.isResolveLink(playing.url) {
+            return (playing.url, playing.name)
+        }
+        guard let token = RealDebrid.token() else { throw UserFacingError("Real-Debrid isn’t connected.") }
+        guard let imdb = await client.imdbID(type: item.type, tmdbId: item.tmdbId, credential: store.credential) else {
+            throw UserFacingError("TMDB has no IMDb id for this title, which Torrentio needs.")
+        }
+        let season: Int? = item.type == .tv ? (episode.season ?? 1) : nil
+        let number: Int? = item.type == .tv ? episode.number : nil
+        let found = try await Torrentio.sources(imdbId: imdb, season: season, episode: number, token: token)
+        guard !found.isEmpty else { throw UserFacingError("Real-Debrid has no cached copy of \(episode.label).") }
+        let listed = found.map { source -> StreamURLExtractor.ResolvedStream in
+            var stream = StreamURLExtractor.ResolvedStream(id: source.url.absoluteString, name: source.name, url: source.url)
+            stream.release = source.release
+            return stream
+        }
+        let preference = playing.map { SourcePreference(server: "", name: $0.name, release: $0.release) }
+            ?? sourcePreferenceKey.flatMap { SourcePreferences.load($0) }
+        let index = SourcePreferences.closest(in: listed, to: preference) ?? 0
+        let url = try await Torrentio.playableURL(for: found[index])
+        return (url, found[index].name)
     }
 
     private static func episodeRef(item: MediaItem, season: Int, episode: Episode) -> EpisodeRef {

@@ -1,13 +1,21 @@
 import Foundation
 
 /// Plays Torrentio's Real-Debrid files through AVPlayer instead of mpv, by
-/// repackaging them on the phone (see `RemuxSession`). One file at a time.
+/// repackaging them on the phone (see `RemuxSession`). One file for playback
+/// and one for the segment recorder can be open at once.
 final class RemuxService: @unchecked Sendable {
     static let shared = RemuxService()
 
     /// Settings › Servers › Torrentio player. Off by default while the Apple-player path is new.
     static let enabledKey = "vela_torrentio_avplayer"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+
+    /// What a session is for. Opening one replaces the previous session of the same kind only, so opening
+    /// the recorder doesn't stop the episode that's playing.
+    enum Role: Sendable {
+        case playback
+        case recorder
+    }
 
     struct Opened: Sendable {
         struct Subtitle: Sendable {
@@ -22,49 +30,49 @@ final class RemuxService: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var sessions: [String: RemuxSession] = [:]
+    private var sessions: [String: (session: RemuxSession, role: Role)] = [:]
 
     /// Opens `url` and returns the local playlist for AVPlayer. Throws when the
-    /// file can't be played this way; callers then use mpv.
-    func open(url: URL, preferredLanguages: [String], startPosition: Double = 0) async throws -> Opened {
+    /// file can't be played this way; callers then use mpv (or another server).
+    func open(url: URL, preferredLanguages: [String], startPosition: Double = 0, role: Role = .playback) async throws -> Opened {
         let port = try await LocalHLSServer.shared.start()
         let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages, startPosition: startPosition)
-        // One playback at a time.
-        for stale in replaceSessions(with: session) { stale.close() }
+        for stale in replaceSessions(role, with: session) { stale.close() }
         let base = "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)"
         guard let playlist = URL(string: "\(base)/index.m3u8") else {
-            session.close()
+            close(session.id)
             throw RemuxError.open("bad local address")
         }
         let subtitles = session.plan.subtitles.compactMap { track in
             URL(string: "\(base)/sub\(track.ordinal).vtt").map { Opened.Subtitle(label: track.label, url: $0) }
         }
-        RemuxLog.shared.add("ready: \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
+        RemuxLog.shared.add("ready\(role == .recorder ? " for the recorder" : ""): \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
         return Opened(id: session.id, playlist: playlist, plan: session.plan, subtitles: subtitles)
     }
 
-    /// Makes `session` the only one and returns the ones it replaced. (Locking has to stay out of async code.)
-    private func replaceSessions(with session: RemuxSession) -> [RemuxSession] {
+    /// Makes `session` the only one of its kind and returns the ones it replaced. (Locking has to stay out of async code.)
+    private func replaceSessions(_ role: Role, with session: RemuxSession) -> [RemuxSession] {
         lock.lock()
         defer { lock.unlock() }
-        let old = Array(sessions.values)
-        sessions = [session.id: session]
+        let old = sessions.values.filter { $0.role == role }.map { $0.session }
+        for stale in old { sessions[stale.id] = nil }
+        sessions[session.id] = (session, role)
         return old
     }
 
     func session(id: String) -> RemuxSession? {
         lock.lock()
         defer { lock.unlock() }
-        return sessions[id]
+        return sessions[id]?.session
     }
 
     func close(_ id: String) {
         lock.lock()
-        let session = sessions.removeValue(forKey: id)
+        let entry = sessions.removeValue(forKey: id)
         lock.unlock()
-        if let session {
-            session.close()
-            RemuxLog.shared.add("closed")
+        if let entry {
+            entry.session.close()
+            RemuxLog.shared.add(entry.role == .recorder ? "recorder closed" : "closed")
         }
     }
 }

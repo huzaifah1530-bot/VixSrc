@@ -61,18 +61,35 @@ final class SegmentRecorderModel {
         timeline = FeatureTimeline()
         initialPosition = max(0, position)
         stage = .loading("Opening \(episode.label)…")
+        sourceNote = nil
         loadTask = Task { @MainActor [weak self] in
-            let stream = await context.resolveStream(episode)
-            guard let self, !Task.isCancelled, self.episode == episode else { return }
-            guard let stream else {
+            let recording: RecordingStream?
+            if let openRecording = context.openRecording {
+                recording = await openRecording(episode)
+            } else {
+                recording = await context.resolveStream(episode).map { RecordingStream(stream: $0) }
+            }
+            guard let self, !Task.isCancelled, self.episode == episode else {
+                recording?.close?()
+                return
+            }
+            guard let recording else {
                 self.stage = .failed("Couldn't open \(episode.label). Try another episode, or switch server in the player.")
                 return
             }
-            self.attach(stream)
+            self.closeStream = recording.close
+            self.sourceNote = recording.note
+            self.attach(recording.stream, timelineBase: recording.timelineBase)
         }
     }
 
-    private func attach(_ stream: StreamURLExtractor.ResolvedStream) {
+    /// Where the recorder is playing from ("Recording from Torrentio: 1080p · WEB…"), and why when it isn't the
+    /// server being watched.
+    private(set) var sourceNote: String?
+    /// Releases the stream's repackaging session, if it has one.
+    @ObservationIgnored private var closeStream: (@Sendable () -> Void)?
+
+    private func attach(_ stream: StreamURLExtractor.ResolvedStream, timelineBase: UInt64? = nil) {
         let asset = VideoPlayerManager.asset(url: stream.url, requestHeaders: stream.requestHeaders, httpCookies: stream.httpCookies)
         let item = AVPlayerItem(asset: asset)
         let player = AVPlayer(playerItem: item)
@@ -92,7 +109,7 @@ final class SegmentRecorderModel {
         tap.start()
         self.tap = tap
         reader = HLSStreamReader(url: stream.url, requestHeaders: stream.requestHeaders, cookies: stream.httpCookies,
-                                 audioLanguage: audioLanguage)
+                                 audioLanguage: audioLanguage, timelineBase: timelineBase)
         directFailure = nil
     }
 
@@ -160,6 +177,11 @@ final class SegmentRecorderModel {
         currentTime = 0
         duration = 0
         recordingProgress = nil
+        // After the player is gone, so it doesn't ask the closed session for more.
+        if let closeStream {
+            self.closeStream = nil
+            closeStream()
+        }
     }
 
     // MARK: Playback
