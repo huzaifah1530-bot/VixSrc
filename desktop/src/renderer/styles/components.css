@@ -142,7 +142,7 @@ body.window-inactive .traffic:not(:hover) .tl { background: rgba(255,255,255,.18
 .row-head p { margin: 2px 0 0; font-size: 12px; }
 .row-nav { display: flex; gap: 2px; opacity: 0; transition: opacity .2s; }
 .row:hover .row-nav { opacity: 1; }
-.row-scroller { display: flex; gap: 16px; overflow-x: auto; padding: 4px 4px 10px; margin: -4px -4px 0; scroll-snap-type: x proximity; }
+.row-scroller { display: flex; gap: 16px; overflow-x: auto; padding: 4px 4px 10px; margin: -4px -4px 0; scroll-snap-type: x proximity; overflow-anchor: none; }
 
 /* Poster card */
 .poster { flex: none; width: 168px; padding: 0; border: 0; background: transparent; text-align: left; scroll-snap-align: start; color: inherit; }
