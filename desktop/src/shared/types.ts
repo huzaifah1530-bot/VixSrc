@@ -124,6 +124,38 @@ export interface SourcePreference {
   release?: string
 }
 
+/** A file the Download page can choose: Torrentio's, including ones Real-Debrid doesn't have yet. */
+export interface DownloadCandidate {
+  /** "1080p · WEB-DL · H.264 · DDP · 3.6 GB" */
+  name: string
+  release: string
+  /** The torrent's info hash, lower case. */
+  hash: string
+  /** The file's own name inside the torrent, to pick it out of a season pack. */
+  filename: string
+  sizeBytes?: number
+  seeders?: number
+  /** Real-Debrid already has it: downloading it is instant. */
+  cached: boolean
+}
+/** A torrent in the Real-Debrid account, as its Torrents page lists it. */
+export interface DebridTorrent {
+  id: string
+  filename: string
+  hash: string
+  bytes: number
+  /** 0…100 */
+  progress: number
+  /** magnet_conversion, waiting_files_selection, queued, downloading, downloaded, error, virus, compressing, uploading, dead */
+  status: string
+  /** Bytes a second, while downloading. */
+  speed?: number
+  seeders?: number
+  added?: string
+}
+/** One torrent to add: its hash and the files wanted from it, by name (empty: every video file). */
+export interface DownloadStartItem { hash: string; filenames: string[] }
+
 /** What the player gets for a Torrentio source once Real-Debrid has the file. */
 export interface TorrentioPlayable {
   url: string
@@ -219,6 +251,11 @@ export interface VelaApi {
     /** Checks the token with Real-Debrid, then stores it encrypted. Throws if rejected. */
     setToken(token: string): Promise<DebridStatus>
     clear(): Promise<void>
+    /** The account's newest torrents, with progress. */
+    torrents(): Promise<DebridTorrent[]>
+    /** Adds torrents (by hash) and starts the wanted files; `started` lists the ones that did. */
+    startDownloads(items: DownloadStartItem[]): Promise<{ started: string[]; error?: string }>
+    deleteTorrent(id: string): Promise<void>
   }
   torrentio: {
     /** Real-Debrid-cached files for a movie, or an episode when season and episode are set. */
@@ -230,6 +267,8 @@ export interface VelaApi {
     resolve(id: string): Promise<TorrentioPlayable>
     /** Stops the local HLS stream, if any. */
     release(): void
+    /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */
+    downloadCandidates(imdbId: string, season?: number, episode?: number): Promise<DownloadCandidate[]>
   }
   /** SubDL API key for Torrentio subtitles; stored encrypted in main. */
   subdl: {

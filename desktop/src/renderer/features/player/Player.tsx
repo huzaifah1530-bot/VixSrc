@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
-import { recordProgress, sourcePending, usePlayer } from '@/stores/player'
+import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
+import { openDownload } from '../downloads/DownloadDialog'
 import { useSettings } from '@/stores/settings'
 import { captionAt, parseVtt, type Cue } from '@/lib/vtt'
 import { cx, formatTime } from '@/lib/format'
@@ -886,9 +887,22 @@ export function Player() {
       )}
       {p.error && (
         <div className="player-error glass-strong" role="alert">
-          <strong>Can’t play this</strong>
+          <strong>{p.error.endsWith(NOT_CACHED) ? 'Not on Real-Debrid yet' : 'Can’t play this'}</strong>
           <p>{p.error}</p>
-          <div className="hero-actions"><button className="btn btn-primary" onClick={p.reload}>Try again</button></div>
+          <div className="hero-actions">
+            {p.error.endsWith(NOT_CACHED) && p.item && p.kind === 'tmdb' ? (
+              <>
+                <button className="btn btn-primary" onClick={() => {
+                  // The dialog sits over the main window, so leave fullscreen first.
+                  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+                  if (p.item) openDownload(p.item, p.tv ? { season: p.tv.season, episode: p.tv.episode } : null)
+                }}>
+                  <Icon name="download" size={14} stroke={2.2} />Download
+                </button>
+                <button className="btn" onClick={p.reload}>Try again</button>
+              </>
+            ) : <button className="btn btn-primary" onClick={p.reload}>Try again</button>}
+          </div>
         </div>
       )}
       {!minimized && <PartyPanel />}

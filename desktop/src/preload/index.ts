@@ -14,12 +14,16 @@ const api: VelaApi & { account: AccountApi } = {
   debrid: {
     status: () => ipcRenderer.invoke('debrid:status'),
     setToken: token => ipcRenderer.invoke('debrid:set-token', token),
-    clear: () => ipcRenderer.invoke('debrid:clear')
+    clear: () => ipcRenderer.invoke('debrid:clear'),
+    torrents: () => ipcRenderer.invoke('debrid:torrents'),
+    startDownloads: items => ipcRenderer.invoke('debrid:start-downloads', items),
+    deleteTorrent: id => ipcRenderer.invoke('debrid:delete-torrent', id)
   },
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
     resolve: id => ipcRenderer.invoke('torrentio:resolve', id),
-    release: () => ipcRenderer.send('torrentio:release')
+    release: () => ipcRenderer.send('torrentio:release'),
+    downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
   },
   subdl: {
     status: () => ipcRenderer.invoke('subdl:status'),

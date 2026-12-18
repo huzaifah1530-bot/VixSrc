@@ -13,6 +13,8 @@ import { guardPartyLeave } from '../party/ConfirmDialog'
 import { PlayerSlot, revealPlayer } from './PlayerSlot'
 import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
 import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
+import { openDownload } from '../downloads/DownloadDialog'
+import { useCanDownload } from '../downloads/downloads'
 
 export function DetailsPage({ item }: { item: MediaItem }) {
   const [tv, setTv] = useState<TvDetails | null>(null)
@@ -28,6 +30,7 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   const startTmdb = usePlayer(s => s.playTmdb)
   const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => { startTmdb(...args); revealPlayer() })
   const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
+  const canDownload = useCanDownload()
 
   useEffect(() => {
     let live = true
@@ -101,6 +104,12 @@ export function DetailsPage({ item }: { item: MediaItem }) {
                 <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons.map(s => s.seasonNumber))}>
                   <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie' : 'Show'} Settings
                 </button>
+                {canDownload && (
+                  <button className="btn" onClick={() => openDownload(item, season !== null ? { season, episode: 1 } : null)}
+                    title={item.type === 'tv' ? 'Download a season to Real-Debrid' : 'Download to Real-Debrid'}>
+                    <Icon name="download" size={14} />Download
+                  </button>
+                )}
                 <button className="btn btn-icon" aria-label="View on TMDB" title="View on TMDB" onClick={() => window.vela.openExternal(`https://www.themoviedb.org/${item.type}/${item.tmdbId}`)}><Icon name="info" size={15} /></button>
               </div>
             </div>

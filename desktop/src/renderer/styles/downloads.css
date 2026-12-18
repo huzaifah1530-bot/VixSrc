@@ -1,0 +1,39 @@
+/* ── Download dialog (main window) ───────────────────────────────── */
+.dl-sheet .ts-body { padding-bottom: 12px; }
+.dl-file { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; }
+.dl-file + .dl-file { border-top: 1px solid var(--hairline); }
+.dl-file.is-selected { background: rgba(255,255,255,.06); }
+/* Already on Real-Debrid: shown, not choosable. */
+.dl-file.is-cached { opacity: .42; cursor: not-allowed; }
+.dl-file.is-cached:hover { background: transparent; }
+.dl-file .menu-check { padding-top: 2px; }
+.dl-file-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.dl-avail { font-size: 11px; font-weight: 600; color: var(--text-3); }
+.dl-avail.is-good { color: #30d158; }
+.dl-avail.is-bad { color: #ffb340; }
+.dl-wait { justify-content: flex-start; gap: 10px; color: var(--text-2); }
+.dl-error { color: #ff6961; font-size: 12px; }
+.dl-episode { gap: 6px; }
+.dl-episode + .dl-episode { border-top: 1px solid var(--hairline); }
+.dl-episode.is-skipped { opacity: .55; }
+.dl-episode-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dl-episode-head .segment-note { margin-top: 0; flex: none; }
+.dl-episode-num { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 30px; }
+select.text-input.dl-episode-file { width: 100%; min-width: 0; font-size: 12px; }
+.dl-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
+.dl-foot .btn-primary { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ── Downloads (Settings › Torrentio) ────────────────────────────── */
+.dl-row { align-items: flex-start; gap: 12px; }
+.dl-poster { width: 34px; height: 51px; flex: none; border-radius: 5px; object-fit: cover; display: grid; place-items: center;
+  background: rgba(255,255,255,.08); border: 1px solid var(--hairline); color: var(--text-3); }
+.dl-row-text { display: flex; flex-direction: column; gap: 4px; }
+.dl-row-title { font-weight: 650; }
+.dl-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); overflow: hidden; margin-top: 2px; }
+.dl-bar > div { height: 100%; border-radius: 2px; background: var(--accent, #0a84ff); transition: width .6s var(--ease); }
+.dl-state { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.dl-state.is-ok { color: #30d158; font-weight: 600; }
+.dl-state.is-bad { color: #ff6961; font-weight: 600; }
+.dl-actions { display: flex; align-items: center; gap: 6px; align-self: center; }
+.dl-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 20px; text-align: center; color: var(--text-2); }
+.dl-empty .form-hint { max-width: 340px; }

@@ -90,6 +90,9 @@ function embedFor(item: MediaItem, tv: TvContext | null, index: number): string 
   return item.type === 'movie' ? `${base}/movie/${item.tmdbId}` : tv ? `${base}/tv/${item.tmdbId}/${tv.season}/${tv.episode}` : null
 }
 
+/** Torrentio found nothing Real-Debrid already has: the player's error offers Download (same text as iOS). */
+export const NOT_CACHED = 'Real-Debrid doesn’t have this yet. Download it, or try another server.'
+
 /** One remembered source per movie / show (not per episode). */
 const sourcePrefKey = (item: MediaItem) => `${item.type}:${item.tmdbId}`
 
@@ -179,7 +182,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       ])
       if (gen !== generation) return
       const sources = listed.map(s => (s.sizeBytes && minutes ? { ...s, mbps: (s.sizeBytes * 8) / (minutes * 60) / 1e6 } : s))
-      if (!sources.length) throw new Error('Real-Debrid has no cached copy of this yet. Try another server.')
+      if (!sources.length) throw new Error(NOT_CACHED)
       set({ resolving: false, status: null, sources })
       loadSource(preferredIndex(sources))
     } catch (err) {

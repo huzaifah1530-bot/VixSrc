@@ -39,7 +39,8 @@ const paths: Record<string, string> = {
   expand: 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7',
   fill: 'M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8h10v8H7z',
   textSize: 'M4 18 9 6l5 12M5.8 14h6.4M15 18l3-7.5 3 7.5M16 16h4',
-  people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8'
+  people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8',
+  download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14'
 }
 
 export type IconName = keyof typeof paths

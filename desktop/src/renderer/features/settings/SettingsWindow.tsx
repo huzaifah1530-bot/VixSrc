@@ -16,8 +16,10 @@ import { toast } from '@/stores/ui'
 import { cx, formatTime, uuid } from '@/lib/format'
 import type { DebridStatus, UpdateCheckResult } from '@shared/types'
 import { startLinkStatus, useLink } from '@/stores/link'
+import { DownloadsPane } from '../downloads/DownloadsPane'
+import { SETTINGS_PANE_KEY } from '../downloads/downloads'
 
-type Pane = 'account' | 'general' | 'playback' | 'appearance' | 'servers' | 'anime' | 'devices' | 'data'
+type Pane = 'account' | 'general' | 'playback' | 'appearance' | 'servers' | 'torrentio' | 'anime' | 'devices' | 'data'
 /** Categories in the sidebar, grouped like System Settings. */
 const paneGroups: { id: Pane; label: string; icon: IconName; hint: string }[][] = [
   [{ id: 'account', label: 'Account', icon: 'people', hint: 'Vela Cloud sign-in and sync' }],
@@ -28,6 +30,8 @@ const paneGroups: { id: Pane; label: string; icon: IconName; hint: string }[][] 
   ],
   [
     { id: 'servers', label: 'Servers', icon: 'server', hint: 'Where movies and shows play from' },
+    // Only listed with Real-Debrid connected (see `hidden` below).
+    { id: 'torrentio', label: 'Torrentio', icon: 'download', hint: 'Downloads to your Real-Debrid account' },
     { id: 'anime', label: 'Anime', icon: 'tv', hint: 'Anime section and its servers' }
   ],
   [
@@ -37,8 +41,29 @@ const paneGroups: { id: Pane; label: string; icon: IconName; hint: string }[][] 
 ]
 const panes = paneGroups.flat()
 
+/** A pane another window asked for (Download opens Torrentio), read once and cleared. */
+function takeRequestedPane(): Pane | null {
+  const v = localStorage.getItem(SETTINGS_PANE_KEY)
+  if (v) localStorage.removeItem(SETTINGS_PANE_KEY)
+  return panes.some(p => p.id === v) ? (v as Pane) : null
+}
+
 export function SettingsWindow() {
-  const [pane, setPane] = useState<Pane>('account')
+  const [pane, setPane] = useState<Pane>(() => takeRequestedPane() ?? 'account')
+  // The Torrentio pane is only there with Real-Debrid connected (assumed while it's being checked, if asked for).
+  const [debridConnected, setDebridConnected] = useState(pane === 'torrentio')
+  useEffect(() => { window.vela.debrid.status().then(s => setDebridConnected(s.connected)).catch(() => setDebridConnected(false)) }, [])
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SETTINGS_PANE_KEY || !e.newValue) return
+      const next = takeRequestedPane()
+      if (next) { if (next === 'torrentio') setDebridConnected(true); setPane(next) }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+  useEffect(() => { if (!debridConnected && pane === 'torrentio') setPane('servers') }, [debridConnected, pane])
+  const hidden = (id: Pane) => id === 'torrentio' && !debridConnected
   const perf = useSettings(s => s.performanceMode)
   const ultra = useSettings(s => s.ultraPerformanceMode)
   useWindowFocusClass()
@@ -61,7 +86,7 @@ export function SettingsWindow() {
         <nav className="prefs-nav" role="tablist" aria-orientation="vertical" aria-label="Settings categories">
           {paneGroups.map((group, i) => (
             <div key={i} className="prefs-nav-group">
-              {group.map(p => (
+              {group.filter(p => !hidden(p.id)).map(p => (
                 <button key={p.id} role="tab" aria-selected={pane === p.id} className={cx('prefs-nav-item', pane === p.id && 'is-active')} onClick={() => setPane(p.id)}>
                   <span className="prefs-nav-icon"><Icon name={p.icon} size={14} /></span>{p.label}
                 </button>
@@ -77,7 +102,8 @@ export function SettingsWindow() {
             {pane === 'general' && <General />}
             {pane === 'playback' && <Playback />}
             {pane === 'appearance' && <Appearance />}
-            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid /><SubDL /></>}
+            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid onConnected={setDebridConnected} /><SubDL /></>}
+            {pane === 'torrentio' && <DownloadsPane />}
             {pane === 'anime' && <AnimePane />}
             {pane === 'devices' && <DevicesPane />}
             {pane === 'data' && <DataPane />}
@@ -422,11 +448,13 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
 }
 
 /** Real-Debrid account for the Torrentio server. The token is stored encrypted by main. */
-function RealDebrid() {
+function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => void }) {
   const [status, setStatus] = useState<DebridStatus | null>(null)
   const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { window.vela.debrid.status().then(setStatus).catch(() => setStatus({ connected: false })) }, [])
+  // The sidebar shows the Torrentio pane while an account is connected.
+  useEffect(() => { if (status) onConnected?.(status.connected) }, [status, onConnected])
 
   const connect = async () => {
     setBusy(true)

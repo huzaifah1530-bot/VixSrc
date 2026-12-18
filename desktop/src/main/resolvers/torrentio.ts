@@ -6,7 +6,7 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DebridStatus, ExternalSubtitle, ResolvedStream, TorrentioPlayable } from '@shared/types'
+import type { DebridStatus, DownloadCandidate, ExternalSubtitle, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, openRemux, remoteSubtitle } from '../media/remux'
@@ -186,7 +186,10 @@ function describe(s: TorrentioStream, order: number) {
     ext,
     foreign,
     release: text,
+    filename,
     sizeBytes: sizeToBytes(size),
+    /** People sharing the torrent, as Torrentio reports it. */
+    seeders: (() => { const n = Number(/👤\s*(\d+)/u.exec(info)?.[1]); return Number.isFinite(n) ? n : undefined })(),
     label: [resolution || 'Unknown quality', source?.label, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
     // Resolution first, then how the release was made (BluRay > WEB-DL >
     // WEBRip > HDTV), then audio Chromium plays as it is and video codec.
@@ -251,6 +254,51 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
       links.set(id, { link: st.url!, format, release: d.release })
       return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format, release: d.release, sizeBytes: d.sizeBytes } satisfies ResolvedStream
     })
+}
+
+/** As OPTIONS, but listing the files Real-Debrid hasn't got yet too ("[RD download]"). */
+const DOWNLOAD_OPTIONS = 'sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nocatalog'
+
+/** The Real-Debrid token for the download functions in main (never sent to the renderer). */
+export const debridToken = () => savedToken()
+
+/**
+ * Every file Torrentio finds for a movie or episode, including the ones Real-Debrid doesn't have, for the
+ * Download page. Within each quality, files Real-Debrid already has come first, then the most shared.
+ */
+export async function torrentioDownloadCandidates(imdbId: unknown, season: unknown, episode: unknown): Promise<DownloadCandidate[]> {
+  if (typeof imdbId !== 'string' || !/^tt\d{5,10}$/.test(imdbId)) throw new Error('This title has no IMDb id, which Torrentio needs.')
+  const key = savedToken()
+  if (!key) throw new Error('Connect Real-Debrid in Settings › Servers to download.')
+  const s = Number(season), e = Number(episode)
+  const episodePath = season != null && episode != null
+  if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
+  const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
+  const res = await fetch(`${BASE}/${DOWNLOAD_OPTIONS}|realdebrid=${key}/stream/${path}.json`, {
+    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(25_000)
+  })
+  if (!res.ok) throw new Error(`Torrentio returned HTTP ${res.status}.`)
+  const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
+  const all = (json.streams ?? [])
+    .map((st, i) => {
+      // /resolve/realdebrid/<token>/<hash>/…: the 40-character info hash.
+      let hash: string | undefined
+      try { hash = /\/([a-f0-9]{40})(?:\/|$)/i.exec(new URL(st.url ?? '').pathname)?.[1]?.toLowerCase() } catch { hash = undefined }
+      return { st, d: describe(st, i), hash, cached: /RD\+/.test(st.name ?? '') }
+    })
+    .filter(x => x.d.playable && !!x.hash && x.st.url?.startsWith(BASE + '/resolve/'))
+  const english = all.filter(x => !x.d.foreign)
+  const seen = new Set<string>()
+  return (english.length ? english : all)
+    .sort((a, b) => a.d.rank[0] - b.d.rank[0] || a.d.rank[1] - b.d.rank[1] || a.d.rank[2] - b.d.rank[2] ||
+      Number(b.cached) - Number(a.cached) || (b.d.seeders ?? 0) - (a.d.seeders ?? 0) || a.d.rank[3] - b.d.rank[3])
+    .filter(x => !seen.has(x.d.label) && !!seen.add(x.d.label))
+    .slice(0, 40)
+    .map(({ d, hash, cached }) => ({
+      name: d.label, release: d.release, hash: hash!, filename: d.filename, cached,
+      ...(d.sizeBytes ? { sizeBytes: d.sizeBytes } : {}), ...(d.seeders !== undefined ? { seeders: d.seeders } : {})
+    }))
 }
 
 /** Torrentio redirects to one of its own short videos when it can't give a link. */

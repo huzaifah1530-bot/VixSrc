@@ -24,6 +24,7 @@ import { ConfirmDialog } from './features/party/ConfirmDialog'
 import { StatusPill } from './components/StatusPill'
 import { requestSync } from './lib/syncStatus'
 import { TitleSettingsHost } from './features/titlesettings/TitleSettingsDialog'
+import { DownloadHost } from './features/downloads/DownloadDialog'
 
 const useJoinDialog = create<{ open: boolean }>(() => ({ open: false }))
 
@@ -152,6 +153,7 @@ export function App() {
       <UpdateDialog />
       {joinOpen && <JoinPartyDialog onClose={() => useJoinDialog.setState({ open: false })} />}
       <TitleSettingsHost />
+      <DownloadHost />
       <ContextMenuHost />
       <Toast />
       <StatusPill />

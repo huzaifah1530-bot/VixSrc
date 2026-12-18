@@ -26,6 +26,8 @@ struct EpisodePlan: Identifiable {
         case sameGroup
         case closest
         case different
+        /// Real-Debrid already has a file for this episode: nothing to download for it.
+        case ready
         case notFound
     }
     var id: Int { number }
@@ -95,6 +97,7 @@ final class DownloadPlanner {
                 return
             }
             var reference: Int?
+            referenceEpisode = nil
             if isTV {
                 guard let season else { fail("This show has no seasons to download."); return }
                 episodes = await request.episodes(season).sorted { $0.episodeNumber < $1.episodeNumber }
@@ -104,22 +107,45 @@ final class DownloadPlanner {
                 reference = season == request.season && episodes.contains(where: { $0.episodeNumber == request.episode })
                     ? request.episode : first.episodeNumber
             }
-            referenceEpisode = reference
             do {
-                let found = try await Torrentio.downloadCandidates(imdbId: imdb, season: isTV ? season : nil,
+                var found = try await Torrentio.downloadCandidates(imdbId: imdb, season: isTV ? season : nil,
                                                                    episode: reference, token: token)
                 guard !Task.isCancelled else { return }
                 if let reference { cache[reference] = found }
+                // A season: if Real-Debrid already has everything for that episode, list the next one that still
+                // has something to download.
+                if isTV, let season, let first = reference, found.allSatisfy(\.cached) {
+                    let numbers = episodes.map(\.episodeNumber)
+                    for number in numbers.filter({ $0 > first }) + numbers.filter({ $0 < first }) {
+                        let next = (try? await Torrentio.downloadCandidates(imdbId: imdb, season: season, episode: number, token: token)) ?? []
+                        guard !Task.isCancelled else { return }
+                        cache[number] = next
+                        if next.contains(where: { !$0.cached }) {
+                            reference = number
+                            found = next
+                            break
+                        }
+                    }
+                }
+                referenceEpisode = reference
                 candidates = found
                 loading = false
                 if found.isEmpty {
                     errorMessage = "Torrentio found no files for this\(isTV ? " episode" : ""). Try another season, or later."
                     return
                 }
-                // First pick: the closest to what was watched before, else the best file people are sharing.
-                let start = SourcePreferences.closest(in: found.map(stream), to: request.remembered)
-                    ?? found.firstIndex { $0.cached || ($0.seeders ?? 0) > 0 } ?? 0
-                choose(found[start])
+                // Files Real-Debrid already has play at once: they're never downloaded again.
+                let downloadable = found.filter { !$0.cached }
+                guard !downloadable.isEmpty else {
+                    errorMessage = isTV
+                        ? "Real-Debrid already has every file Torrentio found for season \(season ?? 0), so there’s nothing to download. Play it, or pick another season."
+                        : "Real-Debrid already has every file Torrentio found for this, so there’s nothing to download. Play it instead."
+                    return
+                }
+                // First pick: the closest to what was watched before, else the file most people are sharing.
+                let start = SourcePreferences.closest(in: downloadable.map(stream), to: request.remembered)
+                    ?? downloadable.firstIndex { ($0.seeders ?? 0) > 0 } ?? 0
+                choose(downloadable[start])
             } catch {
                 guard !Task.isCancelled else { return }
                 fail(TorrentioTrust.isCertificateProblem(error) ? TorrentioTrust.explanation : error.localizedDescription)
@@ -168,7 +194,7 @@ final class DownloadPlanner {
     }
 
     func setChoice(_ source: Torrentio.Source, for number: Int) {
-        guard let index = plan.firstIndex(where: { $0.id == number }), let picked = chosen else { return }
+        guard !source.cached, let index = plan.firstIndex(where: { $0.id == number }), let picked = chosen else { return }
         plan[index].choice = source
         plan[index].match = Self.closest(in: [source], to: picked).match
         plan[index].skipped = false
@@ -263,8 +289,10 @@ final class DownloadPlanner {
 
     /// The file in `options` most like `picked`: the same torrent first (a season pack), then the same release
     /// group, resolution, source and codec (`SourcePreferences.similarity`).
-    static func closest(in options: [Torrentio.Source], to picked: Torrentio.Source) -> (choice: Torrentio.Source?, match: EpisodePlan.Match) {
-        guard !options.isEmpty else { return (nil, .notFound) }
+    static func closest(in all: [Torrentio.Source], to picked: Torrentio.Source) -> (choice: Torrentio.Source?, match: EpisodePlan.Match) {
+        // Files Real-Debrid already has play at once: they're never downloaded again.
+        let options = all.filter { !$0.cached }
+        guard !options.isEmpty else { return (nil, all.isEmpty ? .notFound : .ready) }
         if let hash = picked.hash, let pack = options.first(where: { $0.hash == hash }) { return (pack, .samePack) }
         let preference = SourcePreference(server: "", name: picked.name, release: picked.release)
         var best = 0, bestScore = -1
@@ -366,6 +394,7 @@ struct DownloadSheet: View {
                                      selected: source.url == planner.chosen?.url)
                     }
                     .buttonStyle(.plain)
+                    .disabled(source.cached)
                 }
             } header: {
                 if planner.isTV, let season = planner.season, let episode = planner.referenceEpisode {
@@ -374,7 +403,7 @@ struct DownloadSheet: View {
                     Text("Files")
                 }
             } footer: {
-                Text("Mbps is the file’s average bitrate, worked out from its size and TMDB’s runtime. Files with more seeders arrive sooner; ones already on Real-Debrid are ready at once.")
+                Text("Mbps is the file’s average bitrate, worked out from its size and TMDB’s runtime. Files with more seeders arrive sooner. Greyed-out files are already on Real-Debrid and play straight away, so they can’t be downloaded again.")
             }
         }
     }
@@ -450,6 +479,8 @@ private struct CandidateRow: View {
                 AvailabilityTag(source: source)
             }
         }
+        // Already on Real-Debrid: shown, but not choosable.
+        .opacity(source.cached ? 0.4 : 1)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -495,6 +526,7 @@ private struct EpisodeRow: View {
         case .sameGroup: return ("Same release", .green)
         case .closest: return ("Closest match", .yellow)
         case .different: return ("Different release", .orange)
+        case .ready: return ("Already on Real-Debrid", .secondary)
         case .notFound: return ("Not found", .red)
         }
     }
@@ -527,6 +559,7 @@ private struct EpisodeChoiceView: View {
                                          selected: source.url == entry.choice?.url)
                         }
                         .buttonStyle(.plain)
+                        .disabled(source.cached)
                     }
                 }
             }
