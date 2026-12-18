@@ -6,7 +6,7 @@ import Foundation
 final class RemuxService: @unchecked Sendable {
     static let shared = RemuxService()
 
-    /// Settings › Servers › Torrentio player. Off by default while the Apple-player path is new.
+    /// Settings › Torrentio › Torrentio player. Off by default while the Apple-player path is new.
     static let enabledKey = "vela_torrentio_avplayer"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 

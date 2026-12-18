@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { AnimeServer, IntroOverride, SourcePreference, StreamServer } from '@shared/types'
+import type { AnimeServer, DownloadInfo, IntroOverride, SourcePreference, StreamServer } from '@shared/types'
 import { legacySettings } from '@/lib/legacy'
 import { uuid } from '@/lib/format'
 
@@ -58,6 +58,8 @@ export interface SettingsState {
   rotateClockwise: boolean
   /** Last source chosen per movie / show, keyed `movie:<tmdbId>` or `tv:<tmdbId>`. */
   sourcePrefs: Record<string, SourcePreference>
+  /** Titles downloaded to Real-Debrid through Vela, keyed by torrent hash (synced). */
+  downloads: Record<string, DownloadInfo>
   set: (patch: Partial<Omit<SettingsState, 'set'>>) => void
 }
 
@@ -84,6 +86,7 @@ export const useSettings = create<SettingsState>()(
       introOverrides: {},
       rotateClockwise: true,
       sourcePrefs: {},
+      downloads: {},
       ...(fresh ? legacySettings() : {}),
       set: patch => set(patch)
     }),

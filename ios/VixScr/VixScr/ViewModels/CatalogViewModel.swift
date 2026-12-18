@@ -59,6 +59,38 @@ final class CatalogViewModel {
     private(set) var streamErrorMessage: String?
     /// The error is the network swapping Torrentio's security certificate, which the viewer can choose to accept.
     var streamErrorIsCertificate: Bool { streamErrorMessage == TorrentioTrust.explanation }
+    /// Torrentio found nothing Real-Debrid already has: the error offers to download it instead.
+    var streamErrorOffersDownload: Bool {
+        guard let message = streamErrorMessage else { return false }
+        return message.hasSuffix(Self.notCachedMessage) && activeServer?.isTorrentio == true
+    }
+    static let notCachedMessage = "Real-Debrid doesn’t have this yet. Download it, or try another server."
+    /// The Torrentio server is the one being watched (it offers Download next to its files).
+    var isOnTorrentio: Bool { activeServer?.isTorrentio == true }
+
+    /// What the Download page needs for the title on screen.
+    func downloadRequest() -> DownloadRequest? {
+        guard let item = selected else { return nil }
+        let client = client
+        let credential = store.credential
+        let loadedSeason = selectedSeason?.seasonNumber
+        let loadedEpisodes = episodes
+        var remembered = SourcePreferences.load("\(item.type.rawValue):\(item.tmdbId)")
+        if remembered?.server != SourcePreferences.serverKey(Torrentio.base) { remembered = nil }
+        return DownloadRequest(
+            item: item,
+            seasons: item.type == .tv ? (tvDetails?.usableSeasons.map(\.seasonNumber) ?? []) : [],
+            season: item.type == .tv ? loadedSeason : nil,
+            episode: item.type == .tv ? selectedEpisode?.episodeNumber : nil,
+            imdbID: { await client.imdbID(type: item.type, tmdbId: item.tmdbId, credential: credential) },
+            episodes: { season in
+                if season == loadedSeason, !loadedEpisodes.isEmpty { return loadedEpisodes }
+                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential))?.episodes ?? []
+            },
+            runtime: { await client.runtimeMinutes(type: item.type, tmdbId: item.tmdbId, credential: credential) },
+            remembered: remembered
+        )
+    }
     /// The viewer closed an error; the player area then offers "Try again".
     private(set) var streamErrorDismissed = false
 
@@ -1217,9 +1249,7 @@ final class CatalogViewModel {
                 let subdlList = await subdl
                 let minutes = await runtime
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
-                guard !found.isEmpty else {
-                    throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
-                }
+                guard !found.isEmpty else { throw UserFacingError(Self.notCachedMessage) }
                 self.torrentioSubtitles = subtitleList
                 self.torrentioSubDL = subdlList
                 self.torrentioSources = Dictionary(found.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })

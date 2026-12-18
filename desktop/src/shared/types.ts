@@ -101,7 +101,22 @@ export interface ResolvedStream {
   mbps?: number
 }
 
-/** The source a viewer last chose for a movie or show (see shared/sourceMatch.ts). */
+/**
+ * A download started through Vela, keyed by the torrent's hash (lower case). Real-Debrid lists the torrent itself
+ * (name, progress, speed); this says which title, season and episodes it's for, which Real-Debrid can't. Synced
+ * (DownloadRec in shared/sync.ts).
+ */
+export interface DownloadInfo {
+  type: 'movie' | 'tv'
+  tmdbId: string
+  title: string
+  /** TMDB poster path ("/abc.jpg"), or "". */
+  poster: string
+  season?: number
+  episodes?: number[]
+  /** The chosen file's description ("1080p · WEB-DL · H.264 · 3.6 GB"), shown until Real-Debrid lists the torrent. */
+  name: string
+}/** The source a viewer last chose for a movie or show (see shared/sourceMatch.ts). */
 export interface SourcePreference {
   /** Address of the server the source belongs to (`serverKey` in shared/sync.ts). */
   server: string

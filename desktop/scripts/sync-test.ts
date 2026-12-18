@@ -153,4 +153,24 @@ test('new lists and settings survive validation; older docs without them still v
   assert.equal(mergeDocs(full, old as SyncDoc).sourcePrefs.length, 1)
 })
 
+test('downloads merge by torrent hash, newest wins, removals stay removed, and bad ones are rejected', () => {
+  const hash = 'a'.repeat(40)
+  const pc = doc({ downloads: [{ key: hash, type: 'tv', tmdbId: '1399', title: 'Show', poster: '/p.jpg', season: 2, episodes: [1, 2], name: '1080p', at: 10 }] })
+  // The phone asked for more episodes of the same season pack later.
+  const phone = doc({ downloads: [{ key: hash, type: 'tv', tmdbId: '1399', title: 'Show', poster: '/p.jpg', season: 2, episodes: [1, 2, 3], name: '1080p', at: 20 },
+    { key: 'b'.repeat(40), type: 'movie', tmdbId: '27205', title: 'Film', poster: '', name: '4K', at: 5 }] })
+  const m = mergeDocs(pc, phone)
+  assert.deepEqual(m.downloads.find(r => r.key === hash)!.episodes, [1, 2, 3])
+  assert.equal(m.downloads.length, 2)
+  assert.deepEqual(mergeDocs(phone, pc), m)
+  // Removed on one device after it was added on the other: stays removed.
+  const removed = doc({ downloads: [{ ...phone.downloads[1], del: true, at: 30 }] })
+  assert.equal(mergeDocs(m, removed).downloads.find(r => r.key === 'b'.repeat(40))!.del, true)
+  assert.equal(validateDoc(JSON.parse(JSON.stringify(m)))!.downloads.length, 2)
+  assert.equal(validateDoc({ ...m, downloads: [{ ...m.downloads[0], type: 'anime' }] }), null)
+  // Older docs have no downloads list.
+  const old = JSON.parse(JSON.stringify(emptyDoc()))
+  delete old.downloads
+  assert.deepEqual(validateDoc(old)!.downloads, [])
+})
 console.log(`\n${n} sync tests passed`)

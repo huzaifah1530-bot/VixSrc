@@ -18,6 +18,8 @@ export const SYNCED_SETTINGS = ['credential', 'animeEnabled', 'seekInterval', 'c
 export const MAX_DOC_BYTES = 50 * 1024 * 1024
 /** Remembered sources kept (and synced) per device; the cloud doc must stay under 512 KB. */
 export const MAX_SOURCE_PREFS = 200
+/** Titles downloaded to Real-Debrid through Vela that are remembered (and synced). */
+export const MAX_DOWNLOADS = 500
 export const CAPTION_SCALES = [0.5, 0.65, 0.8, 1, 1.3, 1.6]
 export type SyncedSetting = typeof SYNCED_SETTINGS[number]
 
@@ -30,6 +32,11 @@ export interface SearchRec extends Rec { key: string; q: string }
 export interface IntroRec extends Rec { key: string; title: string; start?: number | null; end?: number | null }
 /** The source last chosen for a movie / show (`movie:<id>` / `tv:<id>`); `server` is the server's address. */
 export interface SourcePrefRec extends Rec { key: string; server: string; name: string; release: string }
+/**
+ * A download started through Vela, keyed by the torrent's hash (lower case). Real-Debrid lists the torrent itself
+ * (name, progress, speed); this says which title it is, which Real-Debrid can't.
+ */
+export interface DownloadRec extends Rec { key: string; type: 'movie' | 'tv'; tmdbId: string; title: string; poster: string; season?: number; episodes?: number[]; name: string }
 
 export interface SyncDoc {
   v: number
@@ -43,9 +50,10 @@ export interface SyncDoc {
   animeSearches: SearchRec[]
   introOverrides: IntroRec[]
   sourcePrefs: SourcePrefRec[]
+  downloads: DownloadRec[]
 }
 
-export const emptyDoc = (): SyncDoc => ({ v: SYNC_VERSION, settings: {}, servers: [], animeServers: [], favorites: [], recents: [], progress: [], searches: [], animeSearches: [], introOverrides: [], sourcePrefs: [] })
+export const emptyDoc = (): SyncDoc => ({ v: SYNC_VERSION, settings: {}, servers: [], animeServers: [], favorites: [], recents: [], progress: [], searches: [], animeSearches: [], introOverrides: [], sourcePrefs: [], downloads: [] })
 
 /** Server address as both apps compare it. */
 export const serverKey = (base: string) => base.trim().toLowerCase().replace(/\/+$/, '')
@@ -57,6 +65,9 @@ function lww<T extends Rec>(a: T, b: T, tie: (r: T) => string): T {
   if (!!a.del !== !!b.del) return a.del ? a : b
   return tie(a) >= tie(b) ? a : b
 }
+
+/** Same order of fields on iOS (SyncMerge.downloadTie). */
+export const downloadTie = (r: DownloadRec) => `${r.type}|${r.tmdbId}|${r.season ?? ''}|${(r.episodes ?? []).join(',')}|${r.title}|${r.poster}|${r.name}`
 
 export function mergeProgress(a: ProgressRec, b: ProgressRec): ProgressRec {
   return lww(a, b, r => String(Math.round(r.position)).padStart(12, '0'))
@@ -110,7 +121,8 @@ export function mergeDocs(a: SyncDoc, b: SyncDoc, now = Date.now()): SyncDoc {
     searches: prune(mergeList(a.searches, b.searches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
     animeSearches: prune(mergeList(a.animeSearches, b.animeSearches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
     introOverrides: prune(mergeList(a.introOverrides ?? [], b.introOverrides ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.start ?? ''}|${r.end ?? ''}|${r.title}`)), now),
-    sourcePrefs: prune(mergeList(a.sourcePrefs ?? [], b.sourcePrefs ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.server}|${r.name}|${r.release}`)), now)
+    sourcePrefs: prune(mergeList(a.sourcePrefs ?? [], b.sourcePrefs ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.server}|${r.name}|${r.release}`)), now),
+    downloads: prune(mergeList(a.downloads ?? [], b.downloads ?? [], r => r.key, (p, q) => lww(p, q, downloadTie)), now)
   }
 }
 
@@ -137,7 +149,8 @@ export function replaceWith(dest: SyncDoc, source: SyncDoc, now = Date.now()): S
     searches: kill(dest.searches, source.searches, r => r.key),
     animeSearches: kill(dest.animeSearches, source.animeSearches, r => r.key),
     introOverrides: kill(dest.introOverrides ?? [], source.introOverrides ?? [], r => r.key),
-    sourcePrefs: kill(dest.sourcePrefs ?? [], source.sourcePrefs ?? [], r => r.key)
+    sourcePrefs: kill(dest.sourcePrefs ?? [], source.sourcePrefs ?? [], r => r.key),
+    downloads: kill(dest.downloads ?? [], source.downloads ?? [], r => r.key)
   }
 }
 
@@ -158,6 +171,8 @@ export function validateDoc(raw: unknown): SyncDoc | null {
   const time = (v: unknown) => v === undefined || v === null || (num(v) && (v as number) >= 0)
   const intro = (r: any) => s(r.key, 300) && s(r.title, 500) && time(r.start) && time(r.end)
   const sourcePref = (r: any) => s(r.key, 100) && s(r.server, 500) && s(r.name, 300) && s(r.release, 1000)
+  const download = (r: any) => s(r.key, 100) && (r.type === 'movie' || r.type === 'tv') && s(r.tmdbId, 300) && s(r.title, 500) && s(r.poster, 500) && s(r.name, 300) &&
+    (r.season === undefined || num(r.season)) && (r.episodes === undefined || (Array.isArray(r.episodes) && r.episodes.length <= 500 && r.episodes.every(num)))
   // Any malformed list rejects the whole document: a silently emptied list
   // would be harmless in a merge but destructive in a fresh copy.
   const lists = {
@@ -169,7 +184,8 @@ export function validateDoc(raw: unknown): SyncDoc | null {
     searches: arr<SearchRec>(d.searches, search, 1000),
     animeSearches: arr<SearchRec>(d.animeSearches, search, 1000),
     introOverrides: arr<IntroRec>(d.introOverrides, intro, 2000),
-    sourcePrefs: arr<SourcePrefRec>(d.sourcePrefs, sourcePref, 2000)
+    sourcePrefs: arr<SourcePrefRec>(d.sourcePrefs, sourcePref, 2000),
+    downloads: arr<DownloadRec>(d.downloads, download, 2000)
   }
   if (Object.values(lists).some(l => l === null)) return null
   const out: SyncDoc = { v: SYNC_VERSION, settings: {}, ...(lists as Omit<SyncDoc, 'v' | 'settings'>) }
@@ -216,7 +232,8 @@ export function shiftDoc(doc: SyncDoc, d: number): SyncDoc {
     searches: recs(doc.searches),
     animeSearches: recs(doc.animeSearches),
     introOverrides: recs(doc.introOverrides ?? []),
-    sourcePrefs: recs(doc.sourcePrefs ?? [])
+    sourcePrefs: recs(doc.sourcePrefs ?? []),
+    downloads: recs(doc.downloads ?? [])
   }
 }
 
@@ -228,7 +245,7 @@ export function compactIfHuge(doc: SyncDoc): SyncDoc {
     ...doc,
     servers: live(doc.servers), animeServers: live(doc.animeServers), favorites: live(doc.favorites), recents: live(doc.recents),
     progress: live(doc.progress), searches: live(doc.searches), animeSearches: live(doc.animeSearches),
-    introOverrides: live(doc.introOverrides ?? []), sourcePrefs: live(doc.sourcePrefs ?? [])
+    introOverrides: live(doc.introOverrides ?? []), sourcePrefs: live(doc.sourcePrefs ?? []), downloads: live(doc.downloads ?? [])
   }
   return JSON.stringify(slim).length <= MAX_DOC_BYTES ? slim : doc
 }

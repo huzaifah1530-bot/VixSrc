@@ -69,6 +69,12 @@ struct SettingsView: View {
                         SettingsCategoryRow(title: "Servers", symbol: "server.rack", color: .indigo,
                                             value: "\(store.servers.count)")
                     }
+                    // Only with Real-Debrid connected: everything on it works through that account.
+                    if debridConnected {
+                        NavigationLink { torrentioPage } label: {
+                            SettingsCategoryRow(title: "Torrentio", symbol: "arrow.down.circle.fill", color: .teal)
+                        }
+                    }
                     NavigationLink { animePage } label: {
                         SettingsCategoryRow(title: "Anime", symbol: "sparkles", color: .pink,
                                             value: store.animeEnabled ? "On" : "Off")
@@ -175,9 +181,24 @@ struct SettingsView: View {
             serverManagementSection
             realDebridSection
             subdlSection
-            torrentioPlayerSection
         }
         .navigationTitle("Servers")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Everything that works through the Real-Debrid account: downloads and how Torrentio's files play.
+    private var torrentioPage: some View {
+        Form {
+            Section {
+                NavigationLink { DownloadsView() } label: {
+                    Label("Downloads", systemImage: "arrow.down.circle")
+                }
+            } footer: {
+                Text("What you’ve asked Real-Debrid to fetch, with progress and time left. Start one from a title’s page on the Torrentio server.")
+            }
+            torrentioPlayerSection
+        }
+        .navigationTitle("Torrentio")
         .navigationBarTitleDisplayMode(.inline)
     }
 

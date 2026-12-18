@@ -65,6 +65,11 @@ struct SyncDoc: Codable, Equatable, Sendable {
     struct SourcePrefRec: Codable, Equatable, Sendable {
         var key: String; var server: String; var name: String; var release: String; var at: Double; var del: Bool?
     }
+    /// A download started through Vela, keyed by the torrent's hash: which title it's for (see `DownloadLibrary`).
+    struct DownloadRec: Codable, Equatable, Sendable {
+        var key: String; var type: String; var tmdbId: String; var title: String; var poster: String
+        var season: Int?; var episodes: [Int]?; var name: String; var at: Double; var del: Bool?
+    }
 
     var v = 1
     var settings: [String: Setting] = [:]
@@ -77,6 +82,7 @@ struct SyncDoc: Codable, Equatable, Sendable {
     var animeSearches: [Search] = []
     var introOverrides: [IntroRec] = []
     var sourcePrefs: [SourcePrefRec] = []
+    var downloads: [DownloadRec] = []
 
     init() {}
 
@@ -94,6 +100,7 @@ struct SyncDoc: Codable, Equatable, Sendable {
         // Older builds don't send these.
         introOverrides = try c.decodeIfPresent([IntroRec].self, forKey: .introOverrides) ?? []
         sourcePrefs = try c.decodeIfPresent([SourcePrefRec].self, forKey: .sourcePrefs) ?? []
+        downloads = try c.decodeIfPresent([DownloadRec].self, forKey: .downloads) ?? []
     }
 
     /// Decodes and sanity-checks a document received from the desktop.
@@ -115,7 +122,12 @@ struct SyncDoc: Codable, Equatable, Sendable {
                   r.key.count <= 300 && r.title.count <= 500 &&
                       [r.start, r.end].allSatisfy { $0.map { $0.isFinite && $0 >= 0 } ?? true }
               }),
-              doc.sourcePrefs.allSatisfy({ $0.key.count <= 100 && $0.server.count <= 500 && $0.name.count <= 300 && $0.release.count <= 1000 })
+              doc.sourcePrefs.allSatisfy({ $0.key.count <= 100 && $0.server.count <= 500 && $0.name.count <= 300 && $0.release.count <= 1000 }),
+              doc.downloads.count <= 2000,
+              doc.downloads.allSatisfy({ r in
+                  r.key.count <= 100 && ["movie", "tv"].contains(r.type) && r.tmdbId.count <= 300 && r.title.count <= 500 &&
+                      r.poster.count <= 500 && r.name.count <= 300 && (r.episodes?.count ?? 0) <= 500
+              })
         else { return nil }
         var clean = doc
         clean.settings = doc.settings.filter { key, setting in
@@ -154,6 +166,7 @@ struct SyncDoc: Codable, Equatable, Sendable {
         o.animeSearches = animeSearches.map { var r = $0; r.at = t(r.at); return r }
         o.introOverrides = introOverrides.map { var r = $0; r.at = t(r.at); return r }
         o.sourcePrefs = sourcePrefs.map { var r = $0; r.at = t(r.at); return r }
+        o.downloads = downloads.map { var r = $0; r.at = t(r.at); return r }
         return o
     }
 
@@ -170,6 +183,7 @@ struct SyncDoc: Codable, Equatable, Sendable {
         s.animeSearches = animeSearches.filter { $0.del != true }
         s.introOverrides = introOverrides.filter { $0.del != true }
         s.sourcePrefs = sourcePrefs.filter { $0.del != true }
+        s.downloads = downloads.filter { $0.del != true }
         guard let slim = try? JSONEncoder().encode(s).count, slim <= SyncMerge.maxDocBytes else { return self }
         return s
     }
@@ -272,7 +286,16 @@ enum SyncMerge {
         out.sourcePrefs = prune(mergeList(a.sourcePrefs, b.sourcePrefs, key: \.key) { p, q in
             lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\($0.server)|\($0.name)|\($0.release)" })
         }, at: \.at, del: { $0.del == true })
+        out.downloads = prune(mergeList(a.downloads, b.downloads, key: \.key) { p, q in
+            lww(p, q, at: \.at, del: { $0.del == true }, tie: downloadTie)
+        }, at: \.at, del: { $0.del == true })
         return out
+    }
+
+    /// Same fields, in the same order, as the desktop's `downloadTie` (shared/sync.ts).
+    static func downloadTie(_ r: SyncDoc.DownloadRec) -> String {
+        let episodes = (r.episodes ?? []).map(String.init).joined(separator: ",")
+        return "\(r.type)|\(r.tmdbId)|\(r.season.map(String.init) ?? "")|\(episodes)|\(r.title)|\(r.poster)|\(r.name)"
     }
 
     /// `dest` becomes a copy of `source`; everything else it had is tombstoned.
@@ -302,6 +325,8 @@ enum SyncMerge {
         let keepI = Set(source.introOverrides.map(\.key)), keepSP = Set(source.sourcePrefs.map(\.key))
         out.introOverrides += dest.introOverrides.filter { $0.del != true && !keepI.contains($0.key) }.map { var r = $0; r.del = true; r.at = now; return r }
         out.sourcePrefs += dest.sourcePrefs.filter { $0.del != true && !keepSP.contains($0.key) }.map { var r = $0; r.del = true; r.at = now; return r }
+        let keepD = Set(source.downloads.map(\.key))
+        out.downloads += dest.downloads.filter { $0.del != true && !keepD.contains($0.key) }.map { var r = $0; r.del = true; r.at = now; return r }
         return out
     }
 
@@ -514,6 +539,21 @@ final class SyncEngine {
         for o in p.sourcePrefs where prefs[o.key] == nil {
             if o.del == true { doc.sourcePrefs.append(o) } else { var t = o; t.del = true; t.at = now; doc.sourcePrefs.append(t) }
         }
+        let oldD = Dictionary(p.downloads.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let downloads = DownloadLibrary.all()
+        for (key, info) in downloads.sorted(by: { $0.key < $1.key }) {
+            let rec = SyncDoc.DownloadRec(key: key, type: info.type, tmdbId: info.tmdbId, title: info.title, poster: info.poster,
+                                          season: info.season, episodes: info.episodes.isEmpty ? nil : info.episodes,
+                                          name: info.name, at: first ? 1 : now, del: nil)
+            if let old = oldD[key], old.del != true, SyncMerge.downloadTie(old) == SyncMerge.downloadTie(rec) {
+                doc.downloads.append(old)
+            } else {
+                doc.downloads.append(rec)
+            }
+        }
+        for o in p.downloads where downloads[o.key] == nil {
+            if o.del == true { doc.downloads.append(o) } else { var t = o; t.del = true; t.at = now; doc.downloads.append(t) }
+        }
         return doc
     }
 
@@ -555,6 +595,10 @@ final class SyncEngine {
         // Oldest first, so the newest survive the cap.
         SourcePreferences.replaceAll(doc.sourcePrefs.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
             ($0.key, SourcePreference(server: $0.server, name: $0.name, release: $0.release))
+        })
+        DownloadLibrary.replaceAll(doc.downloads.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
+            ($0.key, DownloadInfo(type: $0.type, tmdbId: $0.tmdbId, title: $0.title, poster: $0.poster,
+                                  season: $0.season, episodes: $0.episodes ?? [], name: $0.name))
         })
 
         func live(_ l: [SyncDoc.Server]) -> [SyncDoc.Server] {

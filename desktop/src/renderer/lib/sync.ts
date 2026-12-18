@@ -2,8 +2,8 @@
 // zustand stores (stamping each change), and applies merged docs back.
 import type { MediaItem, StreamServer, WatchProgress } from '@shared/types'
 import {
-  CAPS, MAX_SOURCE_PREFS, SYNCED_SETTINGS, emptyDoc, mergeDocs, replaceWith, topProgress,
-  type IntroRec, type ItemRec, type ProgressRec, type SearchRec, type ServerRec, type SourcePrefRec, type SyncDoc
+  CAPS, MAX_DOWNLOADS, MAX_SOURCE_PREFS, SYNCED_SETTINGS, emptyDoc, mergeDocs, replaceWith, topProgress,
+  type DownloadRec, type IntroRec, type ItemRec, type ProgressRec, type SearchRec, type ServerRec, type SourcePrefRec, type SyncDoc
 } from '@shared/sync'
 import { useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
@@ -142,6 +142,10 @@ export function docFromState(prev: SyncDoc | null, now = Date.now()): SyncDoc {
   doc.sourcePrefs = keyed<SourcePrefRec>(Object.fromEntries(Object.entries(s.sourcePrefs ?? {}).map(([k, x]) => [k, {
     server: x.server, name: x.name, release: x.release ?? ''
   }])), p.sourcePrefs, r => [r.server, r.name, r.release ?? ''])
+  doc.downloads = keyed<DownloadRec>(Object.fromEntries(Object.entries(s.downloads ?? {}).map(([k, x]) => [k, {
+    type: x.type, tmdbId: x.tmdbId, title: x.title, poster: x.poster, name: x.name,
+    ...(x.season !== undefined ? { season: x.season } : {}), ...(x.episodes?.length ? { episodes: x.episodes } : {})
+  }])), p.downloads, r => [r.type, r.tmdbId, r.title, r.poster, r.season ?? null, r.episodes ?? [], r.name])
   return doc
 }
 
@@ -160,6 +164,11 @@ function applyToStores(doc: SyncDoc) {
   // Oldest first, so the newest survive the cap.
   patch.sourcePrefs = Object.fromEntries(alive(doc.sourcePrefs ?? []).sort((a, b) => a.at - b.at).slice(-MAX_SOURCE_PREFS)
     .map(r => [r.key, { server: r.server, name: r.name, ...(r.release ? { release: r.release } : {}) }]))
+  patch.downloads = Object.fromEntries(alive(doc.downloads ?? []).sort((a, b) => a.at - b.at).slice(-MAX_DOWNLOADS)
+    .map(r => [r.key, {
+      type: r.type, tmdbId: r.tmdbId, title: r.title, poster: r.poster, name: r.name,
+      ...(r.season !== undefined ? { season: r.season } : {}), ...(r.episodes?.length ? { episodes: r.episodes } : {})
+    }]))
   useSettings.getState().set(patch)
 
   const items = (l: ItemRec[], cap: number) => alive(l).sort((a, b) => b.at - a.at).slice(0, cap).map(r => ({ ...(r.item as unknown as MediaItem) }))
@@ -203,7 +212,7 @@ const schedule = () => { clearTimeout(timer); timer = setTimeout(refresh, 800) }
 if (isMain) useLibrary.subscribe(schedule)
 if (isMain) useSettings.subscribe((s, prev) => {
   if (SYNCED_SETTINGS.some(k => s[k] !== prev[k]) || s.servers !== prev.servers || s.animeServers !== prev.animeServers ||
-      s.introOverrides !== prev.introOverrides || s.sourcePrefs !== prev.sourcePrefs) schedule()
+      s.introOverrides !== prev.introOverrides || s.sourcePrefs !== prev.sourcePrefs || s.downloads !== prev.downloads) schedule()
 })
 
 /** Merges a remote doc into ours and applies it. Returns the merged doc. */

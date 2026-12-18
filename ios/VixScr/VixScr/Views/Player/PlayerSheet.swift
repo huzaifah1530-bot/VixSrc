@@ -4,6 +4,7 @@ struct PlayerSheet: View {
     @Bindable var viewModel: CatalogViewModel
     @Environment(\.glassFidelity) private var fidelity
     @State private var showSourcePicker = false
+    @State private var downloadRequest: DownloadRequest?
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,9 @@ struct PlayerSheet: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: viewModel.toastMessage)
+        .sheet(item: $downloadRequest) { request in
+            DownloadSheet(request: request)
+        }
         // Link prompts must come from the front-most presentation.
         .deviceLinkPrompts()
         .overlay(alignment: .top) { PartyBanner() }
@@ -122,6 +126,19 @@ struct PlayerSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
+                // Torrentio: download this movie, or a whole season, to Real-Debrid.
+                if viewModel.isOnTorrentio {
+                    Button {
+                        downloadRequest = viewModel.downloadRequest()
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(viewModel.selected?.type == .tv ? "Download a season" : "Download")
+                    .padding(.trailing, 8)
+                }
                 Button {
                     showSourcePicker = true
                 } label: {
@@ -204,6 +221,14 @@ struct PlayerSheet: View {
                         HStack(spacing: 10) {
                             Button("Dismiss") { viewModel.dismissStreamError() }
                                 .buttonStyle(.bordered)
+                            if viewModel.streamErrorOffersDownload {
+                                Button {
+                                    downloadRequest = viewModel.downloadRequest()
+                                } label: {
+                                    Label("Download", systemImage: "arrow.down.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
                             if viewModel.streamErrorIsCertificate {
                                 Button("Connect anyway") { viewModel.connectToTorrentioAnyway() }
                                     .buttonStyle(.borderedProminent)

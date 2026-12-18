@@ -17,6 +17,14 @@ enum Torrentio {
         /// Whether Apple's player can take this file, judged from its release name (the file itself is only
         /// known once it's opened): H.264 or HEVC, and not 10-bit H.264.
         var appleCompatible = false
+        /// The torrent's info hash (lower case), from the /resolve/ link. Downloads add it to Real-Debrid.
+        var hash: String?
+        /// The file's own name inside the torrent, used to pick it out of a season pack.
+        var filename = ""
+        /// People sharing the torrent, as Torrentio reports it. A download with none never finishes.
+        var seeders: Int?
+        /// Real-Debrid already has the file ("RD+"): it plays at once, and downloading it is instant.
+        var cached = true
     }
 
     static let base = "https://torrentio.strem.fun"
@@ -69,6 +77,40 @@ enum Torrentio {
     /// English-only releases are preferred; dubbed / multi-language ones are
     /// only listed when there's nothing else.
     static func sources(imdbId: String, season: Int?, episode: Int?, token: String) async throws -> [Source] {
+        let all = try await listing(imdbId: imdbId, season: season, episode: episode, token: token, options: options)
+        let english = all.filter { !$0.foreign }
+        var seen = Set<String>()
+        return (english.isEmpty ? all : english)
+            .sorted { ($0.rank.resolution, $0.rank.tier, $0.rank.codec, $0.order) < ($1.rank.resolution, $1.rank.tier, $1.rank.codec, $1.order) }
+            // Re-uploads of one release look identical in the menu.
+            .filter { seen.insert($0.source.name).inserted }
+            .prefix(maxSources)
+            .map(\.source)
+    }
+
+    /// Every file Torrentio finds for a movie or episode, including the ones Real-Debrid doesn't have yet,
+    /// for the Download page. Files with people sharing them come first within each quality, and the ones
+    /// Real-Debrid already has before those.
+    static func downloadCandidates(imdbId: String, season: Int?, episode: Int?, token: String) async throws -> [Source] {
+        let all = try await listing(imdbId: imdbId, season: season, episode: episode, token: token, options: downloadOptions)
+            .filter { $0.source.hash != nil }
+        let english = all.filter { !$0.foreign }
+        var seen = Set<String>()
+        return (english.isEmpty ? all : english)
+            .sorted {
+                let a = ($0.rank.resolution, $0.rank.tier, $0.rank.codec, $0.source.cached ? 0 : 1, -($0.source.seeders ?? 0), $0.order)
+                let b = ($1.rank.resolution, $1.rank.tier, $1.rank.codec, $1.source.cached ? 0 : 1, -($1.source.seeders ?? 0), $1.order)
+                return a < b
+            }
+            .filter { seen.insert($0.source.name).inserted }
+            .prefix(40)
+            .map(\.source)
+    }
+
+    /// As `options`, but listing files Real-Debrid hasn't got yet too ("[RD download]").
+    private static let downloadOptions = "sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nocatalog"
+
+    private static func listing(imdbId: String, season: Int?, episode: Int?, token: String, options: String) async throws -> [Candidate] {
         guard imdbId.range(of: "^tt\\d{5,10}$", options: .regularExpression) != nil else {
             throw UserFacingError("This title has no IMDb id, which Torrentio needs.")
         }
@@ -87,15 +129,7 @@ enum Torrentio {
         guard status == 200 else { throw UserFacingError("Torrentio returned HTTP \(status).") }
 
         let streams = (try? JSONDecoder().decode(Response.self, from: data))?.streams ?? []
-        let all = streams.enumerated().compactMap { describe($0.element, order: $0.offset) }
-        let english = all.filter { !$0.foreign }
-        var seen = Set<String>()
-        return (english.isEmpty ? all : english)
-            .sorted { ($0.rank.resolution, $0.rank.tier, $0.rank.codec, $0.order) < ($1.rank.resolution, $1.rank.tier, $1.rank.codec, $1.order) }
-            // Re-uploads of one release look identical in the menu.
-            .filter { seen.insert($0.source.name).inserted }
-            .prefix(maxSources)
-            .map(\.source)
+        return streams.enumerated().compactMap { describe($0.element, order: $0.offset) }
     }
 
     private static func describe(_ stream: Stream, order: Int) -> Candidate? {
@@ -142,8 +176,14 @@ enum Torrentio {
         let label = parts.compactMap { $0 }.joined(separator: " · ")
         let tenBit = matches("\\b(10[\\s._-]?bit|Hi10P?)\\b", text)
         let appleCompatible = codec == "HEVC" || (codec == "H.264" && !tenBit)
+        // /resolve/realdebrid/<token>/<hash>/…: the 40-character info hash.
+        let hash = capture("/([a-fA-F0-9]{40})(?:/|$)", in: url.path)?.lowercased()
+        let seeders = capture("👤\\s*(\\d+)", in: info).flatMap { Int($0) }
+        // "[RD+] Torrentio" is a file Real-Debrid has; "[RD download] Torrentio" one it would have to fetch.
+        let cached = (stream.name ?? "").contains("RD+")
         return Candidate(source: Source(name: label, url: url, release: text, sizeBytes: size.flatMap(bytes(of:)),
-                                        appleCompatible: appleCompatible),
+                                        appleCompatible: appleCompatible, hash: hash, filename: filename,
+                                        seeders: seeders, cached: cached),
                          foreign: foreign, rank: rank, order: order)
     }
 

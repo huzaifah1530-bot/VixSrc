@@ -94,7 +94,7 @@ actor SegmentScanner {
     }
 }
 
-/// Settings › Servers › Find segments in mpv: whether files mpv plays are read a second time to find segments.
+/// Settings › Torrentio › Find segments in mpv: whether files mpv plays are read a second time to find segments.
 enum SegmentScanSetting: String {
     case wifiOnly = "wifi"
     case always

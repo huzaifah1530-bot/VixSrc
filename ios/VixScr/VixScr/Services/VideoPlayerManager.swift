@@ -108,7 +108,7 @@ final class VideoPlayerManager {
             // couldn't start it.
             return "This file is playing in the built-in player, which can’t make auto-generated captions. Apple’s player doesn’t take this kind of file (AV1, VP9, 10-bit H.264, Dolby Vision profile 5) or couldn’t start it. Use the file’s own subtitles or one below."
         }
-        return "Auto-generated captions need Apple’s player. Turn on “Use Apple’s player” in Settings › Servers › Torrentio player (it takes H.264 and HEVC files), or use the file’s own subtitles or one below."
+        return "Auto-generated captions need Apple’s player. Turn on “Use Apple’s player” in Settings › Torrentio (it takes H.264 and HEVC files), or use the file’s own subtitles or one below."
     }
     /// The menu stays available whenever this device can play a native item:
     /// auto-generated captions are relevant even when the stream ships no
@@ -1095,7 +1095,7 @@ final class VideoPlayerManager {
     /// whatever player is on screen. Returns what to say in the Player log.
     private func startScanSearch(targets: [SegmentDetector.Target], url: URL) -> String {
         guard SegmentScanSetting.current != .off else {
-            return "not searching: “Find segments in mpv” is off (Settings › Servers)"
+            return "not searching: “Find segments in mpv” is off (Settings › Torrentio)"
         }
         // Whether the picture can be read is only known once the file is open, so the detector is made then.
         let looking = targets.filter { $0.segment.effectiveDetection != nil }
@@ -1111,7 +1111,7 @@ final class VideoPlayerManager {
         let wifiOnly = SegmentScanSetting.current == .wifiOnly
         scanTask = Task { @MainActor [weak self] in
             if wifiOnly, await NetworkCost.isExpensive() {
-                RemuxLog.shared.add("segments: not searching on mobile data (Settings › Servers › Find segments in mpv)")
+                RemuxLog.shared.add("segments: not searching on mobile data (Settings › Torrentio › Find segments in mpv)")
                 self?.searchingSegmentIDs = []
                 return
             }
