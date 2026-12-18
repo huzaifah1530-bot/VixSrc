@@ -98,22 +98,32 @@ enum DownloadStarter {
 
     private static let videoExtensions: Set<String> = ["mkv", "mp4", "m4v", "avi", "webm", "mov", "ts", "wmv"]
 
-    /// Adds each torrent (or reuses it when it's already in the account) and starts its files. Stops at the first
-    /// failure, after remembering the ones that worked.
-    static func start(_ items: [Item], token: String) async throws {
+    /// Adds each torrent (or reuses it when it's already in the account), starts its files and remembers it.
+    /// Torrents Real-Debrid blocks are skipped and returned, and the rest carry on; any other failure stops there
+    /// (the ones before it have started and are remembered).
+    @discardableResult
+    static func start(_ items: [Item], token: String) async throws -> (started: Set<String>, blocked: Set<String>) {
         let existing = (try? await RealDebrid.torrents(token: token)) ?? []
+        var started = Set<String>(), blocked = Set<String>()
         for item in items {
-            if let torrent = existing.first(where: { $0.hash == item.hash && !$0.isFailed }) {
-                // Already there (played before, or asked for twice): only a torrent still waiting needs its files.
-                if torrent.status == "waiting_files_selection" {
-                    try await chooseFiles(id: torrent.id, wanted: item.filenames, token: token)
+            do {
+                if let torrent = existing.first(where: { $0.hash == item.hash && !$0.isFailed }) {
+                    // Already there (played before, or asked for twice): only a torrent still waiting needs its files.
+                    if torrent.status == "waiting_files_selection" {
+                        try await chooseFiles(id: torrent.id, wanted: item.filenames, token: token)
+                    }
+                } else {
+                    let id = try await RealDebrid.addMagnet(hash: item.hash, token: token)
+                    try await chooseFiles(id: id, wanted: item.filenames, token: token)
                 }
-            } else {
-                let id = try await RealDebrid.addMagnet(hash: item.hash, token: token)
-                try await chooseFiles(id: id, wanted: item.filenames, token: token)
+            } catch is RealDebrid.Blocked {
+                blocked.insert(item.hash)
+                continue
             }
             DownloadLibrary.save(item.info, hash: item.hash)
+            started.insert(item.hash)
         }
+        return (started, blocked)
     }
 
     /// Waits (up to 30 s) for Real-Debrid to read the torrent, then starts the wanted files.

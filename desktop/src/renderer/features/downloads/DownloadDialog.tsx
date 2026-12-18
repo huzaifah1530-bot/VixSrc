@@ -52,11 +52,11 @@ const MATCH: Record<Match, { text: string; tone: string }> = {
  * The file in `options` most like `picked`: the same torrent first (a season pack), then the same release group,
  * resolution, source and codec. Files nobody shares are only picked when there's nothing else.
  */
-function closest(all: DownloadCandidate[], picked: DownloadCandidate): { choice: DownloadCandidate | null; match: Match } {
-  // Files Real-Debrid already has play at once: they're never downloaded again.
-  const options = all.filter(o => !o.cached)
+function closest(all: DownloadCandidate[], picked: DownloadCandidate, blocked: Set<string> = new Set()): { choice: DownloadCandidate | null; match: Match } {
+  // Files Real-Debrid already has play at once: they're never downloaded again. Ones it blocks never arrive.
+  const options = all.filter(o => !o.cached && !blocked.has(o.hash))
   if (!options.length) return { choice: null, match: all.length ? 'ready' : 'none' }
-  const pack = options.find(o => o.hash === picked.hash)
+  const pack = blocked.has(picked.hash) ? undefined : options.find(o => o.hash === picked.hash)
   if (pack) return { choice: pack, match: 'pack' }
   const pref = { server: '', name: picked.name, release: picked.release }
   let best = 0, bestScore = -Infinity
@@ -77,7 +77,8 @@ function Group({ title, footer, children }: { title?: ReactNode; footer?: ReactN
   )
 }
 
-function Availability({ c }: { c: DownloadCandidate }) {
+function Availability({ c, blocked }: { c: DownloadCandidate; blocked?: boolean }) {
+  if (blocked) return <span className="dl-avail is-bad">Blocked by Real-Debrid</span>
   const a = availability(c)
   return <span className={cx('dl-avail', `is-${a.tone}`)}>{a.text}</span>
 }
@@ -97,6 +98,9 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
   const [error, setError] = useState<string | null>(null)
   const [startError, setStartError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
+  /** Torrents Real-Debrid refused (its filename filter, HTTP 451): greyed out like cached ones. */
+  const [blocked, setBlocked] = useState<Set<string>>(new Set())
+  const unavailable = (c: DownloadCandidate) => c.cached || blocked.has(c.hash)
   const imdb = useRef<string | null>(null)
   const usual = useRef<number | null>(null)
   const cache = useRef(new Map<string, DownloadCandidate[]>())
@@ -235,7 +239,7 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
     if (!groups.size) return
     setStarting(true); setStartError(null)
     try {
-      const { started, error: failed } = await window.vela.debrid.startDownloads([...groups].map(([hash, g]) => ({ hash, filenames: g.names })))
+      const { started, blocked: refused, error: failed } = await window.vela.debrid.startDownloads([...groups].map(([hash, g]) => ({ hash, filenames: g.names })))
       for (const hash of started) {
         const g = groups.get(hash)!
         const info: DownloadInfo = {
@@ -245,6 +249,26 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
         rememberDownload(hash, info)
       }
       if (failed) { setStartError(failed); setStarting(false); return }
+      if (refused.length) {
+        // Grey those out and move their episodes to the next closest file, so the viewer can try again.
+        const nowBlocked = new Set([...blocked, ...refused])
+        setBlocked(nowBlocked)
+        const startedSet = new Set(started)
+        const blockedEpisodes = isTV ? planned.filter(p => refused.includes(p.choice!.hash)).length : 1
+        if (isTV) {
+          setPlan(list => list.map(p => {
+            // Episodes that started are done: leave them out of a second try.
+            if (p.choice && startedSet.has(p.choice.hash)) return { ...p, skipped: true }
+            if (!p.choice || !nowBlocked.has(p.choice.hash)) return p
+            const best = closest(p.options, chosen, nowBlocked)
+            return { ...p, choice: best.choice, match: best.match }
+          }))
+        }
+        if (chosen && nowBlocked.has(chosen.hash) && !isTV) setChosen(candidates.find(c => !c.cached && !nowBlocked.has(c.hash)) ?? null)
+        setStartError(`Real-Debrid blocks ${blockedEpisodes === 1 ? 'that file' : `the file for ${blockedEpisodes} episodes`} (its copyright filter), so it can’t be downloaded.${started.length ? ` ${started.length} other torrent${started.length === 1 ? '' : 's'} started.` : ''} ${isTV ? 'Those episodes now have the next closest file: check them and try again.' : 'Pick another file.'}`)
+        setStarting(false)
+        return
+      }
       // Remembered like a played file, so the next season starts from the same release.
       const prefs = { ...useSettings.getState().sourcePrefs }
       prefs[`${item.type}:${item.tmdbId}`] = { server: serverKey(TORRENTIO_BASE), name: chosen.name, release: chosen.release.slice(0, 1000) }
@@ -301,13 +325,14 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
               footer="Mbps is the file’s average bitrate, worked out from its size and TMDB’s runtime. Files with more seeders arrive sooner. Greyed-out files are already on Real-Debrid and play straight away, so they can’t be downloaded again.">
               <div className="dl-files" role="listbox" aria-label="Files">
                 {candidates.map(c => (
-                  <button key={`${c.hash}:${c.filename}`} role="option" aria-selected={c === chosen} aria-disabled={c.cached} disabled={c.cached}
-                    title={c.cached ? 'Real-Debrid already has this file: it plays straight away from the Torrentio server.' : undefined}
-                    className={cx('choice-row dl-file', c === chosen && 'is-selected', c.cached && 'is-cached')} onClick={() => setChosen(c)}>
+                  <button key={`${c.hash}:${c.filename}`} role="option" aria-selected={c === chosen} aria-disabled={unavailable(c)} disabled={unavailable(c)}
+                    title={c.cached ? 'Real-Debrid already has this file: it plays straight away from the Torrentio server.'
+                      : blocked.has(c.hash) ? 'Real-Debrid’s copyright filter blocks this file.' : undefined}
+                    className={cx('choice-row dl-file', c === chosen && 'is-selected', unavailable(c) && 'is-cached')} onClick={() => { setStartError(null); setChosen(c) }}>
                     <span className="menu-check">{c === chosen && <Icon name="check" size={12} stroke={2.6} />}</span>
                     <span className="dl-file-text">
                       <SourceLabel name={c.name} mbps={mbpsOf(c.sizeBytes, runtimeOf(reference))} />
-                      <Availability c={c} />
+                      <Availability c={c} blocked={blocked.has(c.hash)} />
                     </span>
                   </button>
                 ))}
@@ -332,14 +357,14 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
                     <select className="text-input dl-episode-file" aria-label={`File for episode ${p.number}`} value={p.options.indexOf(p.choice)}
                       onChange={e => {
                         const pick = p.options[Number(e.target.value)]
-                        if (!pick || pick.cached || !chosen) return
+                        if (!pick || unavailable(pick) || !chosen) return
                         const m = closest([pick], chosen).match
                         setPlan(list => list.map(x => (x.number === p.number ? { ...x, choice: pick, match: m } : x)))
                       }}>
                       {p.options.map((o, i) => {
                         const mbps = mbpsOf(o.sizeBytes, p.runtime ?? usual.current)
                         // Files Real-Debrid already has are listed (so it's clear they exist) but can't be chosen.
-                        return <option key={i} value={i} disabled={o.cached}>{o.name}{mbps ? ` · ${mbps < 10 ? mbps.toFixed(1) : Math.round(mbps)} Mbps` : ''} · {availability(o).text}</option>
+                        return <option key={i} value={i} disabled={unavailable(o)}>{o.name}{mbps ? ` · ${mbps < 10 ? mbps.toFixed(1) : Math.round(mbps)} Mbps` : ''} · {blocked.has(o.hash) ? 'Blocked by Real-Debrid' : availability(o).text}</option>
                       })}
                     </select>
                   )}

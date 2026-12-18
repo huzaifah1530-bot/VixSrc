@@ -95,6 +95,8 @@ enum RealDebrid {
         case 200..<300: return data
         case 401: throw UserFacingError("Real-Debrid rejected this token.")
         case 403: throw UserFacingError("Real-Debrid refused this request. Check that your account has premium time.")
+        // Real-Debrid's filename filter ("infringing_file"): it won't fetch this torrent at all.
+        case 451: throw Blocked()
         default:
             // Real-Debrid explains itself in `error` ("too_many_active_downloads", "infringing_file", …).
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -103,6 +105,11 @@ enum RealDebrid {
             }
             throw UserFacingError("Real-Debrid returned HTTP \(status).")
         }
+    }
+
+    /// Real-Debrid won't download this torrent (HTTP 451, "infringing_file").
+    struct Blocked: LocalizedError, Sendable {
+        var errorDescription: String? { "Real-Debrid blocks this file, so it can’t be downloaded. Pick another one." }
     }
 
     // MARK: Torrents (downloads)

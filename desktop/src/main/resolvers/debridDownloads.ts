@@ -9,6 +9,11 @@ const API = 'https://api.real-debrid.com/rest/1.0/'
 const VIDEO = /\.(mkv|mp4|m4v|avi|webm|mov|ts|wmv)$/i
 const FAILED = new Set(['error', 'virus', 'dead', 'magnet_error'])
 
+/** Real-Debrid won't download this torrent (HTTP 451, "infringing_file"). */
+class BlockedError extends Error {
+  constructor() { super('Real-Debrid blocks this file, so it can’t be downloaded. Pick another one.') }
+}
+
 function token(): string {
   const key = debridToken()
   if (!key) throw new Error('Connect Real-Debrid in Settings › Servers to download.')
@@ -28,6 +33,8 @@ async function rd(path: string, init: { method?: string; form?: Record<string, s
   })
   if (res.status === 401) throw new Error('Real-Debrid rejected this token.')
   if (res.status === 403) throw new Error('Real-Debrid refused this request. Check that your account has premium time.')
+  // Real-Debrid's filename filter ("infringing_file"): it won't fetch this torrent at all.
+  if (res.status === 451) throw new BlockedError()
   const text = await res.text()
   let json: unknown = null
   try { json = text ? JSON.parse(text) : null } catch { json = null }
@@ -90,10 +97,11 @@ async function chooseFiles(id: string, wanted: string[]): Promise<void> {
 }
 
 /**
- * Adds each torrent (or reuses it when it's already in the account) and starts its files. Stops at the first
- * failure; `started` lists the hashes that did start, so they can still be remembered.
+ * Adds each torrent (or reuses it when it's already in the account) and starts its files. A torrent Real-Debrid
+ * blocks is skipped (listed in `blocked`) and the rest carry on; any other failure stops there (`error`).
+ * `started` lists the hashes that did start, so they can be remembered.
  */
-export async function debridStartDownloads(raw: unknown): Promise<{ started: string[]; error?: string }> {
+export async function debridStartDownloads(raw: unknown): Promise<{ started: string[]; blocked: string[]; error?: string }> {
   if (!Array.isArray(raw) || !raw.length || raw.length > 100) throw new Error('Nothing to download.')
   const items: DownloadStartItem[] = raw.map((x: any) => {
     if (typeof x?.hash !== 'string' || !/^[a-f0-9]{40}$/i.test(x.hash)) throw new Error('Bad torrent.')
@@ -102,6 +110,7 @@ export async function debridStartDownloads(raw: unknown): Promise<{ started: str
   })
   const existing = await debridTorrents().catch(() => [] as DebridTorrent[])
   const started: string[] = []
+  const blocked: string[] = []
   for (const item of items) {
     try {
       const there = existing.find(t => t.hash === item.hash && !FAILED.has(t.status))
@@ -115,10 +124,11 @@ export async function debridStartDownloads(raw: unknown): Promise<{ started: str
       }
       started.push(item.hash)
     } catch (err) {
-      return { started, error: (err as Error).message }
+      if (err instanceof BlockedError) { blocked.push(item.hash); continue }
+      return { started, blocked, error: (err as Error).message }
     }
   }
-  return { started }
+  return { started, blocked }
 }
 
 export async function debridDeleteTorrent(id: unknown): Promise<void> {

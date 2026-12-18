@@ -253,8 +253,11 @@ export interface VelaApi {
     clear(): Promise<void>
     /** The account's newest torrents, with progress. */
     torrents(): Promise<DebridTorrent[]>
-    /** Adds torrents (by hash) and starts the wanted files; `started` lists the ones that did. */
-    startDownloads(items: DownloadStartItem[]): Promise<{ started: string[]; error?: string }>
+    /**
+     * Adds torrents (by hash) and starts the wanted files. `started`: the ones that did; `blocked`: ones Real-Debrid
+     * refuses (its filename filter, HTTP 451), skipped while the rest carry on; `error`: what stopped it otherwise.
+     */
+    startDownloads(items: DownloadStartItem[]): Promise<{ started: string[]; blocked: string[]; error?: string }>
     deleteTorrent(id: string): Promise<void>
   }
   torrentio: {

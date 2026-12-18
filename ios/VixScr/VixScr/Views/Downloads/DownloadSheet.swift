@@ -58,7 +58,14 @@ final class DownloadPlanner {
     private(set) var starting = false
     private(set) var errorMessage: String?
     private(set) var startError: String?
+    /// Torrents Real-Debrid refused (its filename filter, HTTP 451): greyed out like cached ones.
+    private(set) var blocked: Set<String> = []
     var finished = false
+
+    /// Shown but not choosable: already on Real-Debrid, or blocked by it.
+    func isUnavailable(_ source: Torrentio.Source) -> Bool {
+        source.cached || source.hash.map { blocked.contains($0) } == true
+    }
 
     private var imdb: String?
     private var usualRuntime: Int?
@@ -194,7 +201,7 @@ final class DownloadPlanner {
     }
 
     func setChoice(_ source: Torrentio.Source, for number: Int) {
-        guard !source.cached, let index = plan.firstIndex(where: { $0.id == number }), let picked = chosen else { return }
+        guard !isUnavailable(source), let index = plan.firstIndex(where: { $0.id == number }), let picked = chosen else { return }
         plan[index].choice = source
         plan[index].match = Self.closest(in: [source], to: picked).match
         plan[index].skipped = false
@@ -240,7 +247,11 @@ final class DownloadPlanner {
         startError = nil
         Task {
             do {
-                try await DownloadStarter.start(items, token: token)
+                let result = try await DownloadStarter.start(items, token: token)
+                if !result.blocked.isEmpty {
+                    handleBlocked(result.blocked, started: result.started)
+                    return
+                }
                 // The choice is remembered like a played file, so the next season starts from it.
                 if let chosen { SourcePreferences.save(SourcePreference(server: SourcePreferences.serverKey(Torrentio.base), name: chosen.name,
                                                                        release: String(chosen.release.prefix(1000))),
@@ -257,6 +268,35 @@ final class DownloadPlanner {
     private func fail(_ message: String) {
         loading = false
         errorMessage = message
+    }
+
+    /// Real-Debrid refused some torrents: grey them out, leave out the episodes that did start, and give the
+    /// blocked episodes the next closest file, so the viewer can check them and try again.
+    private func handleBlocked(_ refused: Set<String>, started: Set<String>) {
+        blocked.formUnion(refused)
+        starting = false
+        var count = 0
+        if isTV, let picked = chosen {
+            plan = plan.map { entry in
+                var entry = entry
+                guard let hash = entry.choice?.hash, !entry.skipped else { return entry }
+                if started.contains(hash) { entry.skipped = true; return entry }
+                guard blocked.contains(hash) else { return entry }
+                count += 1
+                let best = Self.closest(in: entry.options, to: picked, blocked: blocked)
+                entry.choice = best.choice
+                entry.match = best.match
+                return entry
+            }
+        } else {
+            count = 1
+            if let current = chosen, isUnavailable(current) {
+                chosen = candidates.first { !isUnavailable($0) }
+            }
+        }
+        let others = started.isEmpty ? "" : " \(started.count) other torrent\(started.count == 1 ? "" : "s") started."
+        startError = "Real-Debrid blocks \(count == 1 ? "that file" : "the file for \(count) episodes") (its copyright filter), so it can’t be downloaded.\(others) "
+            + (isTV ? "Those episodes now have the next closest file: check them and try again." : "Pick another file.")
     }
 
     /// Each episode's files, four requests at a time (Torrentio answers each in a second or two).
@@ -289,11 +329,12 @@ final class DownloadPlanner {
 
     /// The file in `options` most like `picked`: the same torrent first (a season pack), then the same release
     /// group, resolution, source and codec (`SourcePreferences.similarity`).
-    static func closest(in all: [Torrentio.Source], to picked: Torrentio.Source) -> (choice: Torrentio.Source?, match: EpisodePlan.Match) {
-        // Files Real-Debrid already has play at once: they're never downloaded again.
-        let options = all.filter { !$0.cached }
+    static func closest(in all: [Torrentio.Source], to picked: Torrentio.Source,
+                        blocked: Set<String> = []) -> (choice: Torrentio.Source?, match: EpisodePlan.Match) {
+        // Files Real-Debrid already has play at once: they're never downloaded again. Ones it blocks never arrive.
+        let options = all.filter { !$0.cached && !($0.hash.map { blocked.contains($0) } ?? false) }
         guard !options.isEmpty else { return (nil, all.isEmpty ? .notFound : .ready) }
-        if let hash = picked.hash, let pack = options.first(where: { $0.hash == hash }) { return (pack, .samePack) }
+        if let hash = picked.hash, !blocked.contains(hash), let pack = options.first(where: { $0.hash == hash }) { return (pack, .samePack) }
         let preference = SourcePreference(server: "", name: picked.name, release: picked.release)
         var best = 0, bestScore = -1
         for (index, option) in options.enumerated() {
@@ -390,11 +431,11 @@ struct DownloadSheet: View {
             Section {
                 ForEach(planner.candidates, id: \.url) { source in
                     Button { planner.choose(source) } label: {
-                        CandidateRow(source: source, mbps: planner.mbps(source, episode: planner.referenceEpisode),
+                        CandidateRow(source: source, blocked: planner.blocked.contains(source.hash ?? ""), mbps: planner.mbps(source, episode: planner.referenceEpisode),
                                      selected: source.url == planner.chosen?.url)
                     }
                     .buttonStyle(.plain)
-                    .disabled(source.cached)
+                    .disabled(planner.isUnavailable(source))
                 }
             } header: {
                 if planner.isTV, let season = planner.season, let episode = planner.referenceEpisode {
@@ -464,6 +505,8 @@ struct DownloadSheet: View {
 /// whether Real-Debrid has it or how many people share it.
 private struct CandidateRow: View {
     let source: Torrentio.Source
+    /// Real-Debrid refused it (its copyright filter).
+    var blocked = false
     let mbps: String?
     let selected: Bool
 
@@ -476,11 +519,15 @@ private struct CandidateRow: View {
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 4) {
                 SourceRowLabel(title: source.name, trailing: mbps)
-                AvailabilityTag(source: source)
+                if blocked {
+                    Label("Blocked by Real-Debrid", systemImage: "nosign").font(.caption).foregroundStyle(.red)
+                } else {
+                    AvailabilityTag(source: source)
+                }
             }
         }
-        // Already on Real-Debrid: shown, but not choosable.
-        .opacity(source.cached ? 0.4 : 1)
+        // Already on Real-Debrid, or blocked by it: shown, but not choosable.
+        .opacity(source.cached || blocked ? 0.4 : 1)
         .contentShape(Rectangle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -555,11 +602,11 @@ private struct EpisodeChoiceView: View {
                             planner.setChoice(source, for: number)
                             dismiss()
                         } label: {
-                            CandidateRow(source: source, mbps: planner.mbps(source, episode: number),
+                            CandidateRow(source: source, blocked: planner.blocked.contains(source.hash ?? ""), mbps: planner.mbps(source, episode: number),
                                          selected: source.url == entry.choice?.url)
                         }
                         .buttonStyle(.plain)
-                        .disabled(source.cached)
+                        .disabled(planner.isUnavailable(source))
                     }
                 }
             }
