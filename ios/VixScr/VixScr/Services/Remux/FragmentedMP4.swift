@@ -9,13 +9,18 @@ enum FragmentedMP4 {
     static func split(_ data: Data) -> (initSegment: Data, media: Data)? {
         let bytes = [UInt8](data)
         var offset = 0
+        var header: [UInt8] = []
         while offset + 8 <= bytes.count {
             let size = Int(be32(bytes, offset))
-            if boxType(bytes, offset) == "moof" {
-                guard offset > 0 else { return nil }
-                return (Data(bytes[..<offset]), Data(bytes[offset...]))
+            guard size >= 8, offset + size <= bytes.count else { return nil }
+            let type = boxType(bytes, offset)
+            if type == "moof" {
+                guard !header.isEmpty else { return nil }
+                return (Data(header), Data(bytes[offset...]))
             }
-            guard size >= 8 else { return nil }
+            // The init segment is the file type and the movie box. FFmpeg's DASH-style output also puts a
+            // segment-type box (styp) before each fragment; that belongs to the fragment, not to the init.
+            if type == "ftyp" || type == "moov" { header.append(contentsOf: bytes[offset..<(offset + size)]) }
             offset += size
         }
         return nil

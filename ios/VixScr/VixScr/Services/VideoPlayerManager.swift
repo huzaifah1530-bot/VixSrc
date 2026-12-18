@@ -559,6 +559,15 @@ final class VideoPlayerManager {
                 case .failed:
                     self.isLoading = false
                     self.error = player.error?.localizedDescription ?? "Failed to load video"
+                    // What the server answered, for a file the Apple player was handed (shows in the Player log).
+                    if self.currentURL?.host == "127.0.0.1" {
+                        var detail = ""
+                        if let event = player.currentItem?.errorLog()?.events.last {
+                            detail = " (HTTP \(event.errorStatusCode)\(event.uri.map { " " + ($0 as NSString).lastPathComponent } ?? ""), \(event.errorComment ?? "no comment"))"
+                        }
+                        let underlying = (player.error as NSError?).map { "\($0.domain) \($0.code)" } ?? "no error"
+                        RemuxLog.shared.add("Apple player failed: \(underlying)\(detail)")
+                    }
                     
                 case .unknown:
                     break

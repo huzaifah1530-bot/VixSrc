@@ -822,6 +822,20 @@ final class CatalogViewModel {
         }
     }
 
+    /// If Apple's player hasn't started the repackaged file after a while (it doesn't always report a
+    /// failure: a stream it can't parse can just sit at 0:00), say so in the Player log and play the file in
+    /// mpv instead.
+    private func watchRemuxStart(source: StreamURLExtractor.ResolvedStream, sessionID: String) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url,
+                  self.playerManager.isLoading || self.playerManager.duration <= 0 else { return }
+            RemuxLog.shared.add("Apple player hadn’t started after 20 s (loading: \(self.playerManager.isLoading), length: \(Int(self.playerManager.duration)) s); using mpv for this file")
+            self.remuxFallbackURLs.insert(source.url)
+            self.loadNativeSource(at: self.selectedNativeSourceIndex)
+        }
+    }
+
     /// Starts `source` in the player: through the local Apple-player stream when
     /// `remux` is given, otherwise mpv (Torrentio) or AVPlayer on its own URL.
     private func beginPlayback(_ source: StreamURLExtractor.ResolvedStream, remux: RemuxService.Opened?) {
@@ -845,6 +859,7 @@ final class CatalogViewModel {
             let sessionID = remux.id
             playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
             remuxSessionID = sessionID
+            watchRemuxStart(source: source, sessionID: sessionID)
         } else if source.usesMPV {
             playerManager.loadWithMPV(
                 url: source.url,

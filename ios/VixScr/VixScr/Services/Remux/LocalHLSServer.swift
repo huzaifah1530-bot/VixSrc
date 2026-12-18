@@ -58,10 +58,15 @@ final class LocalHLSServer: @unchecked Sendable {
         lock.lock()
         listenerBox = box
         boundPort = port
+        loggedRequests = 0
         lock.unlock()
     }
 
     func start() async throws -> UInt16 {
+        // Every new file logs its first requests again.
+        lock.lock()
+        loggedRequests = 0
+        lock.unlock()
         if let existing = runningPort() { return existing }
 
         let parameters = NWParameters.tcp
@@ -165,6 +170,7 @@ final class LocalHLSServer: @unchecked Sendable {
             return
         }
         let range = headers["range"]
+        logRequest("\(method) \(parts[2])")
         // HEVC: the sound-only stream the sound reader uses (audio.m3u8, a0.ts, a1.ts…).
         if parts[2] == "audio.m3u8" {
             respond(box, status: 200, type: "application/vnd.apple.mpegurl", body: Data(session.soundPlaylist().utf8),
@@ -227,8 +233,20 @@ final class LocalHLSServer: @unchecked Sendable {
         }
     }
 
+    /// The first requests after the server (re)starts go in the Player log, so a stream that never starts can
+    /// be told apart from one that was never asked for.
+    private var loggedRequests = 0
+    private func logRequest(_ text: String) {
+        lock.lock()
+        loggedRequests += 1
+        let count = loggedRequests
+        lock.unlock()
+        if count <= 14 { RemuxLog.shared.add("player asked: \(text)") }
+    }
+
     private func respond(_ box: ConnectionBox, status: Int, type: String? = nil, body: Data, method: String,
                          range: String?, closeAfter: Bool, next: @escaping @Sendable () -> Void) {
+        if status >= 400 { RemuxLog.shared.add("local server answered \(status) (\(method))") }
         var status = status
         var payload = body
         var extra = ""
