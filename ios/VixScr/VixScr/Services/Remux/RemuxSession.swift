@@ -144,6 +144,9 @@ final class RemuxSession: @unchecked Sendable {
     let url: URL
     private let preferredLanguages: [String]
 
+    /// Most pictures read past a segment's end while waiting for the last of its sound (about 4 s at 24 fps,
+    /// and fewer than a segment holds, so the held pictures never include the next keyframe).
+    private static let maxHeldPictures = 90
     /// Segment length: cut on the first keyframe at least this far on.
     private static let targetSegment = 4.0
     /// Segments made beyond the one the player last asked for.
@@ -182,7 +185,9 @@ final class RemuxSession: @unchecked Sendable {
     // Used by the worker thread only.
     private var input: UnsafeMutablePointer<AVFormatContext>?
     private var scratch: UnsafeMutablePointer<AVPacket>?
-    private var held: UnsafeMutablePointer<AVPacket>?
+    /// Picture packets read past the end of a segment (its next keyframe, and what follows it while the last of
+    /// the sound owed to the segment was being read), kept for the next segment.
+    private var heldVideo: [UnsafeMutablePointer<AVPacket>] = []
     private var carry: [UnsafeMutablePointer<AVPacket>] = []
     private var videoIndex: Int32 = -1
     private var audioIndex: Int32 = -1
@@ -708,6 +713,13 @@ final class RemuxSession: @unchecked Sendable {
         }
         carry.removeAll()
 
+        // The picture of this segment ends at the next segment's first keyframe in the file. The sound that
+        // belongs to it can come later than that: after the keyframe in the file (muxers interleave by decode
+        // time, and the picture is ahead of its display time), and out of the converter, which works in whole
+        // frames and lags what it is fed. Dropping it made a gap in the sound at every segment boundary. So once
+        // the keyframe is read, reading goes on ("closing"), holding the picture for the next segment, until a
+        // sound packet that belongs to the next segment turns up.
+        var closing = false
         var sinceCheck = 0
         readLoop: while true {
             sinceCheck += 1
@@ -715,15 +727,17 @@ final class RemuxSession: @unchecked Sendable {
                 sinceCheck = 0
                 if shouldAbort(k) { outcome = .aborted; break readLoop }
             }
-            if let heldPacket = held {
+            if !closing, !heldVideo.isEmpty {
+                let heldPacket = heldVideo.removeFirst()
                 av_packet_move_ref(scratch, heldPacket)
                 var toFree: UnsafeMutablePointer<AVPacket>? = heldPacket
                 av_packet_free(&toFree)
-                held = nil
             } else {
                 let result = av_read_frame(input, scratch)
                 if result < 0 {
-                    if result == averrorEOF {
+                    if closing {
+                        // The file ended while waiting for the last of the sound: this segment is complete.
+                    } else if result == averrorEOF {
                         outcome = .endOfFile
                     } else {
                         RemuxLog.shared.add("read failed in segment \(k): \(Self.message(result))")
@@ -735,13 +749,36 @@ final class RemuxSession: @unchecked Sendable {
 
             let streamIndex = scratch.pointee.stream_index
             if streamIndex == videoIndex {
+                if closing {
+                    // Picture past the end of this segment: kept for the next one.
+                    if let copy = av_packet_alloc() {
+                        av_packet_move_ref(copy, scratch)
+                        heldVideo.append(copy)
+                    } else {
+                        av_packet_unref(scratch)
+                    }
+                    if heldVideo.count >= Self.maxHeldPictures {
+                        closingGaveUp += 1
+                        break readLoop
+                    }
+                    continue
+                }
                 guard let time = seconds(of: scratch, videoTimeBase) else { av_packet_unref(scratch); continue }
                 let isKey = Int(scratch.pointee.flags) & 1 != 0
                 if started, isKey, let nextStart, time >= nextStart - 0.003 {
-                    // The keyframe that starts the next segment: keep it for that one.
-                    held = av_packet_alloc()
-                    if let held { av_packet_move_ref(held, scratch) }
+                    // The keyframe that starts the next segment: keep it for that one (in front of any picture
+                    // already held, which follows it in the file).
+                    if let copy = av_packet_alloc() {
+                        av_packet_move_ref(copy, scratch)
+                        heldVideo.insert(copy, at: 0)
+                    } else {
+                        av_packet_unref(scratch)
+                    }
                     outcome = .completed
+                    if output.hasAudio {
+                        closing = true
+                        continue
+                    }
                     break readLoop
                 }
                 if !started {
@@ -755,15 +792,20 @@ final class RemuxSession: @unchecked Sendable {
                 }
                 if plan.soundOnly { av_packet_unref(scratch) } else { emit(scratch, output: output, timeBase: videoTimeBase, outIndex: 0) }
             } else if streamIndex == audioIndex, output.hasAudio {
+                var keptForNext = false
                 if convertsAudio {
                     let converted = converter?.feed(scratch)
                     av_packet_unref(scratch)
                     for packet in converted ?? [] {
-                        routeAudio(packet, owned: true, output: output, segmentStart: segmentStart, nextStart: nextStart)
+                        if routeAudio(packet, owned: true, output: output, segmentStart: segmentStart, nextStart: nextStart) {
+                            keptForNext = true
+                        }
                     }
                 } else {
-                    routeAudio(scratch, owned: false, output: output, segmentStart: segmentStart, nextStart: nextStart)
+                    keptForNext = routeAudio(scratch, owned: false, output: output, segmentStart: segmentStart, nextStart: nextStart)
                 }
+                // Sound from the next segment has turned up: everything this segment is owed has been read.
+                if closing, keptForNext { break readLoop }
             } else if let track = subtitleStreams[streamIndex] {
                 collectSubtitle(scratch, track: track)
                 av_packet_unref(scratch)
@@ -841,6 +883,8 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Puts a sound packet in the segment it belongs to by time: before this one is dropped, after it is kept for the next.
     /// `owned` packets (made by the converter) are freed here; the reader's own packet is left empty.
+    /// True when the packet belongs to a later segment and was kept for it.
+    @discardableResult
     private func routeAudio(_ packet: UnsafeMutablePointer<AVPacket>, owned: Bool, output: Output,
                             segmentStart: Double, nextStart: Double?) {
         func release() {
@@ -850,9 +894,11 @@ final class RemuxSession: @unchecked Sendable {
                 av_packet_free(&toFree)
             }
         }
-        guard let time = seconds(of: packet, audioTimeBase) else { release(); return }
+        guard let time = seconds(of: packet, audioTimeBase) else { release(); return false }
         if time < segmentStart - 0.0005 {
+            soundBeforeStart += 1
             release()
+            return false
         } else if let nextStart, time >= nextStart - 0.0005 {
             if owned {
                 carry.append(packet)
@@ -862,12 +908,14 @@ final class RemuxSession: @unchecked Sendable {
             } else {
                 av_packet_unref(packet)
             }
+            return true
         } else {
             writeAudio(packet, output: output)
             if owned {
                 var toFree: UnsafeMutablePointer<AVPacket>? = packet
                 av_packet_free(&toFree)
             }
+            return false
         }
     }
 
@@ -1057,17 +1105,22 @@ final class RemuxSession: @unchecked Sendable {
     private func logStats() {
         var megabytes = 0.0
         if let input, let pb = input.pointee.pb { megabytes = Double(pb.pointee.bytes_read) / 1_048_576 }
-        RemuxLog.shared.add(String(format: "%d segments made, %.0f MB downloaded", madeSegments, megabytes))
+        RemuxLog.shared.add(String(format: "%d segments made, %.0f MB downloaded", madeSegments, megabytes)
+            + (plan.soundOnly ? "" : ", \(soundBeforeStart) sound packets dropped for being before their segment, \(closingGaveUp) segments closed without the sound that follows"))
     }
+    /// Counters for the Player log: a segment's sound that turned up too late to be kept (should stay near the
+    /// number of seeks), and segments whose last sound never came within the picture held for it.
+    private var soundBeforeStart = 0
+    private var closingGaveUp = 0
 
     // MARK: Cleanup
 
     private func releaseHeld() {
-        if held != nil {
-            var toFree: UnsafeMutablePointer<AVPacket>? = held
+        for packet in heldVideo {
+            var toFree: UnsafeMutablePointer<AVPacket>? = packet
             av_packet_free(&toFree)
         }
-        held = nil
+        heldVideo.removeAll()
     }
 
     private func releaseCarry() {
