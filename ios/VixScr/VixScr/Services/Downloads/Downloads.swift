@@ -15,7 +15,7 @@ struct DownloadInfo: Codable, Equatable, Sendable {
     /// The chosen file's description ("1080p · WEB-DL · H.264 · 3.6 GB"), shown until Real-Debrid lists the torrent.
     var name: String
 
-    var posterURL: URL? { TMDBImage.url(path: poster.isEmpty ? nil : poster, size: .w185) }
+    var posterURL: URL? { TMDBImage.url(path: poster.isEmpty ? nil : poster, size: .w500) }
 
     /// "Season 2 · 10 episodes", "Season 2 · Episode 3", or nil for a movie.
     var detail: String? {
