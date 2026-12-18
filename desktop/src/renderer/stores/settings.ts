@@ -44,6 +44,8 @@ export interface SettingsState {
   cardSize: CardSize
   performanceMode: boolean
   ultraPerformanceMode: boolean
+  /** Removes every animation and transition (separate from the performance modes). */
+  reduceAnimations: boolean
   contentFilter: ContentFilter
   sidebarCollapsed: boolean
   volume: number
@@ -77,6 +79,7 @@ export const useSettings = create<SettingsState>()(
       cardSize: 'large',
       performanceMode: false,
       ultraPerformanceMode: false,
+      reduceAnimations: false,
       contentFilter: 'all',
       sidebarCollapsed: false,
       volume: 1,

@@ -6,11 +6,11 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { DebridStatus, DownloadCandidate, ExternalSubtitle, ResolvedStream, TorrentioPlayable } from '@shared/types'
+import type { DebridStatus, DownloadCandidate, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, openRemux, remoteSubtitle } from '../media/remux'
-import { subdlSearch, subdlText, type SubdlCandidate } from '../subtitles/subdl'
+import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
+import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 
 const BASE = 'https://torrentio.strem.fun'
 // Remuxes are huge and carry TrueHD/DTS; Dolby Vision-only, 3D and cam
@@ -78,57 +78,9 @@ interface TorrentioStream { name?: string; title?: string; url?: string; behavio
 /** Opaque source id → Torrentio /resolve/ URL. Replaced on every lookup. */
 const links = new Map<string, { link: string; format: ResolvedStream['format']; release: string }>()
 
-// ── Subtitles from OpenSubtitles (Stremio's addon) ──────────────────
-// For files with no subtitle track of their own. Ones made for the same
-// release are listed first, since their timing matches.
-interface OpenSubtitle { url?: string; lang?: string; movieReleaseName?: string; subtitleFileName?: string; releaseGroup?: string }
-let openSubtitles: OpenSubtitle[] = []
-const MAX_OPEN_SUBTITLES = 6
+// Third-party subtitles (SubDL, OpenSubtitles) for this lookup, listed best match for the playing file first.
+let thirdParty: ThirdPartyCandidates = { open: [], subdl: [] }
 
-async function fetchOpenSubtitles(path: string): Promise<OpenSubtitle[]> {
-  try {
-    const res = await fetch(`https://opensubtitles-v3.strem.io/subtitles/${path}.json`, {
-      headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' }, signal: AbortSignal.timeout(10_000)
-    })
-    const json = (await res.json()) as { subtitles?: OpenSubtitle[] }
-    return (json.subtitles ?? []).filter(s => s.lang === 'eng' && typeof s.url === 'string' && /^https:\/\//.test(s.url))
-  } catch { return [] }
-}
-
-const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !/^(the|and|mkv|mp4|srt|zip)$/.test(w)))
-/** Release group: "…WEB.H264-CAKES[EZTVx.to].mkv" → "cakes". */
-const group = (s: string) => /-([a-z0-9]+)(?:\[[^\]]*\])?(?:\.[a-z0-9]{2,4})?\s*$/i.exec(s.trim())?.[1]?.toLowerCase()
-
-/** Orders subtitles by how well their release names match the playing file; same group first. */
-function byRelease<T>(release: string, items: T[], names: (t: T) => string[]): { item: T; same: boolean }[] {
-  const mine = words(release)
-  const myGroup = group(release.split(' ').pop() ?? release)
-  return items.map((item, i) => {
-    const list = names(item)
-    let score = 0
-    for (const w of words(list.join(' '))) if (mine.has(w)) score++
-    const same = !!myGroup && list.some(n => group(n) === myGroup || n.toLowerCase() === myGroup)
-    return { item, i, score: score + (same ? 10 : 0), same }
-  }).sort((a, b) => b.score - a.score || a.i - b.i)
-}
-
-const MAX_SUBDL = 6
-let subdlCandidates: SubdlCandidate[] = []
-
-/** SubDL (when a key is set) then OpenSubtitles, best match for this file first. */
-async function subtitlesFor(release: string, fileUrl: string): Promise<ExternalSubtitle[]> {
-  const subdl = await Promise.all(byRelease(release, subdlCandidates, c => c.releases).slice(0, MAX_SUBDL).map(async ({ item, same }, i) => ({
-    label: `English · SubDL ${i + 1}${same ? ' (this release)' : ''}${item.hi ? ' · SDH' : ''}`,
-    url: await remoteSubtitle(fileUrl, () => subdlText(item)),
-    referer: ''
-  })))
-  const seen = new Set<string>()
-  const open = byRelease(release, openSubtitles, s => [s.movieReleaseName ?? '', s.subtitleFileName ?? '', s.releaseGroup ?? ''])
-    .filter(x => !seen.has(x.item.url!) && !!seen.add(x.item.url!))
-    .slice(0, MAX_OPEN_SUBTITLES)
-    .map(({ item, same }, i) => ({ label: `English · OpenSubtitles ${i + 1}${same ? ' (this release)' : ''}`, url: item.url!, referer: '' }))
-  return [...subdl, ...open]
-}
 let nextId = 0
 
 const GOOD_AUDIO = /\b(AAC|Opus|MP3|FLAC)\b/i
@@ -227,14 +179,14 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
   if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
   const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
 
-  const subs = Promise.all([fetchOpenSubtitles(path), episodePath ? subdlSearch(imdbId, s, e) : subdlSearch(imdbId)])
+  const subs = findThirdParty(episodePath ? { imdbId, season: s, episode: e } : { imdbId })
   const res = await fetch(`${BASE}/${OPTIONS}|realdebrid=${key}/stream/${path}.json`, {
     headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
     signal: AbortSignal.timeout(25_000)
   })
   if (!res.ok) throw new Error(`Torrentio returned HTTP ${res.status}.`)
   const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
-  ;[openSubtitles, subdlCandidates] = await subs
+  thirdParty = await subs
 
   links.clear()
   const seen = new Set<string>()
@@ -327,7 +279,7 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
   // converts just the audio into a local HLS stream.
   focusFile(target.href)
-  const external = await subtitlesFor(entry.release, target.href)
+  const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
   if (!ffmpegDir()) return { url: target.href, format: entry.format, subtitles: external }
   let plan: PlaybackPlan
   try { plan = planPlayback(await probe(target.href)) } catch (err) {
@@ -335,7 +287,7 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
     if (/can’t play|no video/.test((err as Error).message)) throw err
     return { url: target.href, format: entry.format, subtitles: external }
   }
-  // The file's own subtitle tracks first (timed for it), then OpenSubtitles.
+  // The file's own subtitle tracks first (timed for it), then third-party ones.
   const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
   if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
   const local = await openRemux(target.href, plan)

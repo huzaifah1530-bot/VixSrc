@@ -66,9 +66,11 @@ export function SettingsWindow() {
   const hidden = (id: Pane) => id === 'torrentio' && !debridConnected
   const perf = useSettings(s => s.performanceMode)
   const ultra = useSettings(s => s.ultraPerformanceMode)
+  const noMotion = useSettings(s => s.reduceAnimations)
   useWindowFocusClass()
   useEffect(() => { document.title = 'Vela Settings' }, [])
   useEffect(() => { document.body.classList.toggle('perf', perf && !ultra); document.body.classList.toggle('ultra', ultra) }, [perf, ultra])
+  useEffect(() => { document.body.classList.toggle('no-motion', noMotion) }, [noMotion])
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape' || (e.ctrlKey && e.key.toLowerCase() === 'w')) window.vela.window.close() }
     window.addEventListener('keydown', k)
@@ -377,12 +379,13 @@ function Playback() {
 function Appearance() {
   const s = useSettings()
   return (
-    <Group title="Display" footer="Performance modes turn off the glass blur on slower PCs. Ultra also removes translucency.">
+    <Group title="Display" footer="Performance modes turn off the glass blur on slower PCs. Ultra also removes translucency. Reduce animations is separate: it turns off every animation and transition, including page changes, hover effects, the player’s fades and loading spinners.">
       <Field label="Poster size">
         <div className="segmented small">{(['compact', 'large'] as const).map(v => <button key={v} className={cx('seg', s.cardSize === v && 'is-active')} onClick={() => s.set({ cardSize: v })}>{v === 'compact' ? 'Compact' : 'Large'}</button>)}</div>
       </Field>
       <Field label="Performance mode"><Toggle label="Performance mode" checked={s.performanceMode} onChange={v => s.set({ performanceMode: v, ultraPerformanceMode: v ? s.ultraPerformanceMode : false })} /></Field>
       <Field label="Ultra performance mode"><Toggle label="Ultra performance mode" checked={s.ultraPerformanceMode} onChange={v => s.set({ ultraPerformanceMode: v, performanceMode: v || s.performanceMode })} /></Field>
+      <Field label="Reduce animations"><Toggle label="Reduce animations" checked={s.reduceAnimations} onChange={v => s.set({ reduceAnimations: v })} /></Field>
     </Group>
   )
 }
@@ -491,7 +494,7 @@ function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => voi
   )
 }
 
-/** SubDL API key: subtitles for Torrentio files. Stored encrypted by main. */
+/** SubDL API key: third-party subtitles for every server and anime. Stored encrypted by main. */
 function SubDL() {
   const [status, setStatus] = useState<{ connected: boolean; error?: string } | null>(null)
   const [key, setKey] = useState('')
@@ -509,7 +512,7 @@ function SubDL() {
   }
   const disconnect = async () => { await window.vela.subdl.clear(); setStatus({ connected: false }); toast('SubDL disconnected') }
   return (
-    <Group title="SubDL subtitles" footer="Adds subtitles from SubDL to Torrentio files, alongside the file’s own tracks and OpenSubtitles. The free key allows 2,000 lookups a day. It’s stored encrypted on this PC and isn’t synced or included in backups.">
+    <Group title="SubDL subtitles" footer="Adds subtitles from SubDL to the player’s Captions menu under Third-party, for Torrentio files, other servers and anime. OpenSubtitles is included without a key (not for anime). The free key allows 2,000 lookups a day. It’s stored encrypted on this PC and isn’t synced or included in backups.">
       {status === null ? (
         <div className="form-row"><span className="muted">Checking…</span></div>
       ) : status.connected ? (

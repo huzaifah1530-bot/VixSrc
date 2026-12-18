@@ -1,4 +1,4 @@
-// SubDL (subdl.com) subtitles for Torrentio files, through its API. The API
+// SubDL (subdl.com) subtitles for any playing title, through its API. The API
 // needs the user's own free key (subdl.com account panel); it's stored
 // encrypted with safeStorage like the Real-Debrid token and never reaches
 // the renderer. Downloads are zip files (or single files from packs), which
@@ -73,14 +73,18 @@ export interface SubdlCandidate {
   episode?: { season: number; episode: number }
 }
 
+/** What SubDL is searched for: an IMDb id, or (anime has none) a title and optional year. */
+export type SubdlTarget = { imdbId: string } | { title: string; year?: string }
+
 /** English SubDL subtitles for a movie or an episode; empty without a key or on any failure. */
-export async function subdlSearch(imdbId: string, season?: number, episode?: number): Promise<SubdlCandidate[]> {
+export async function subdlSearch(target: SubdlTarget, season?: number, episode?: number): Promise<SubdlCandidate[]> {
   const k = savedKey()
   if (!k) return []
   const tv = season !== undefined && episode !== undefined
   try {
     const json = await api<{ subtitles?: SubdlSubtitle[] }>('subtitles', {
-      imdb_id: imdbId, type: tv ? 'tv' : 'movie', languages: 'EN', subs_per_page: '30', releases: '1', unpack: '1', client: 'custom_integration',
+      ...('imdbId' in target ? { imdb_id: target.imdbId } : { film_name: target.title, ...(target.year ? { year: target.year } : {}) }),
+      type: tv ? 'tv' : 'movie', languages: 'EN', subs_per_page: '30', releases: '1', unpack: '1', client: 'custom_integration',
       ...(tv ? { season_number: String(season), episode_number: String(episode) } : {})
     }, k)
     const out: SubdlCandidate[] = []

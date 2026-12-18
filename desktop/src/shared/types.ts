@@ -49,6 +49,21 @@ export interface ExternalSubtitle {
   label: string
   url: string
   referer: string
+  /**
+   * Where the track comes from: the video file or its stream (default), or a subtitle site
+   * (SubDL, OpenSubtitles) whose timing may not match this exact release.
+   */
+  origin?: 'file' | 'third-party'
+}
+
+/** What to look up third-party subtitles (SubDL, OpenSubtitles) for. */
+export interface ThirdPartyQuery {
+  /** TMDB titles; OpenSubtitles needs it. */
+  imdbId?: string
+  season?: number
+  episode?: number
+  /** Anime-catalogue titles have no IMDb id: SubDL is searched by name, with `episode` counted from 1 in the entry's own season. */
+  anime?: { title: string; year?: string }
 }
 
 /** A skippable part of an episode, in seconds. See shared/introSkip.ts. */
@@ -273,7 +288,11 @@ export interface VelaApi {
     /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */
     downloadCandidates(imdbId: string, season?: number, episode?: number): Promise<DownloadCandidate[]>
   }
-  /** SubDL API key for Torrentio subtitles; stored encrypted in main. */
+  subtitles: {
+    /** SubDL and OpenSubtitles subtitles for a title, for streams that don't come from Torrentio. Empty on any failure. */
+    thirdParty(query: ThirdPartyQuery): Promise<ExternalSubtitle[]>
+  }
+  /** SubDL API key for third-party subtitles; stored encrypted in main. */
   subdl: {
     status(): Promise<{ connected: boolean; error?: string }>
     /** Checks the key with SubDL, then stores it. Throws if rejected. */

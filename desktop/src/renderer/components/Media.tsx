@@ -7,6 +7,7 @@ import { progressFor, progressFraction, useIsFavorite, useLibrary } from '@/stor
 import { useSettings } from '@/stores/settings'
 import { toast, useToast } from '@/stores/ui'
 import { cx } from '@/lib/format'
+import { scrollBehavior } from '@/lib/motion'
 
 // ── Context menu ──────────────────────────────────────────────────────
 export interface MenuAction { label: string; onSelect: () => void; danger?: boolean; separator?: boolean }
@@ -199,7 +200,7 @@ function PosterPreview({ item, rect, meta, progress, favorite, onClose, onContex
 
 export function Row({ row, onOpen, onPlay, showProgress }: { row: MediaRow; onOpen: (i: MediaItem) => void; onPlay?: (i: MediaItem) => void; showProgress?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null)
-  const scroll = (dir: number) => scroller.current?.scrollBy({ left: dir * scroller.current.clientWidth * 0.85, behavior: 'smooth' })
+  const scroll = (dir: number) => scroller.current?.scrollBy({ left: dir * scroller.current.clientWidth * 0.85, behavior: scrollBehavior() })
   // Continue watching: when a newer title takes the first place (watched on another device, then synced),
   // bring the row back to the start so it's in view rather than hidden to the left of what was on screen.
   const first = row.items[0] ? row.items[0].type + row.items[0].tmdbId : ''
@@ -207,7 +208,7 @@ export function Row({ row, onOpen, onPlay, showProgress }: { row: MediaRow; onOp
   useEffect(() => {
     if (shownFirst.current === first) return
     shownFirst.current = first
-    if (showProgress) scroller.current?.scrollTo({ left: 0, behavior: 'smooth' })
+    if (showProgress) scroller.current?.scrollTo({ left: 0, behavior: scrollBehavior() })
   }, [first, showProgress])
   return (
     <section className="row" aria-label={row.title}>

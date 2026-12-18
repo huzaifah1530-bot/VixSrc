@@ -25,6 +25,9 @@ const api: VelaApi & { account: AccountApi } = {
     release: () => ipcRenderer.send('torrentio:release'),
     downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
   },
+  subtitles: {
+    thirdParty: query => ipcRenderer.invoke('subtitles:third-party', query)
+  },
   subdl: {
     status: () => ipcRenderer.invoke('subdl:status'),
     setKey: key => ipcRenderer.invoke('subdl:set-key', key),

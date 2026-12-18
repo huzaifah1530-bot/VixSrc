@@ -131,9 +131,11 @@ export function Player() {
 
   const source = p.sources[p.sourceIndex]
   const native = !!source
+  // Everything the Captions menu can pick (Torrentio's third-party tracks are already in the source).
+  const subtitles = useMemo(() => [...(source?.subtitles ?? []), ...(source && !source.debrid ? p.thirdParty : [])], [source, p.thirdParty])
   const chooseCaption = (choice: Caption) => {
     captionPreference = choice.kind === 'external'
-      ? { kind: 'external', label: source?.subtitles[choice.index]?.label, index: choice.index }
+      ? { kind: 'external', label: subtitles[choice.index]?.label, index: choice.index }
       : choice.kind === 'hls'
         ? { kind: 'hls', label: hlsTracks[choice.index], index: choice.index }
         : choice.kind === 'generated'
@@ -176,7 +178,7 @@ export function Player() {
   /** The Captions button: off, or back to whatever was on last time. */
   const toggleCaptions = () => {
     if (caption.kind !== 'off') { chooseCaption({ kind: 'off' }); return }
-    const subs = source?.subtitles ?? []
+    const subs = subtitles
     const last = lastCaption
     if (last?.kind === 'external') {
       const i = subs.findIndex(t => t.label === last.label)
@@ -306,7 +308,7 @@ export function Player() {
     if (hls.current) hls.current.subtitleDisplay = false
     setHlsCaption(null)
     if (caption.kind !== 'external' || !source) return
-    const track = source.subtitles[caption.index]
+    const track = subtitles[caption.index]
     if (!track) return
     let live = true
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -324,7 +326,17 @@ export function Player() {
     }
     load()
     return () => { live = false; clearTimeout(timer) }
-  }, [caption, source])
+  }, [caption, source, subtitles])
+
+  // Third-party tracks arrive after playback has started: the remembered or default captions can use them.
+  useEffect(() => {
+    if (!p.thirdParty.length || !source || source.debrid || caption.kind !== 'off') return
+    if (applyTitleCaption(subtitles.map(t => t.label), hlsTracks)) return
+    if (captionPreference?.kind !== 'external') return
+    const i = subtitles.findIndex(t => t.origin === 'third-party' && t.label === captionPreference?.label)
+    if (i >= 0) setCaption({ kind: 'external', index: i })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.thirdParty])
 
   useEffect(() => { if (video.current) { video.current.volume = volume; video.current.muted = muted } }, [volume, muted, p.loadToken])
 
@@ -489,7 +501,7 @@ export function Player() {
   useEffect(() => {
     if (captionSetting === firstCaptionSetting.current) return
     firstCaptionSetting.current = captionSetting
-    if (source && native) applyTitleCaption(source.subtitles.map(t => t.label), hlsTracks)
+    if (source && native) applyTitleCaption(subtitles.map(t => t.label), hlsTracks)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captionSetting])
   // What the Show Settings window reads about the playing episode.
@@ -518,10 +530,10 @@ export function Player() {
   // Caption list for the remote: side-loaded tracks first, then HLS tracks.
   const captionApi = useRef({ list: [] as string[], index: -1, set: (_i: number) => {} })
   captionApi.current = {
-    list: [...(source?.subtitles.map(t => t.label) ?? []), ...hlsTracks],
-    index: caption.kind === 'off' || caption.kind === 'generated' ? -1 : caption.kind === 'external' ? caption.index : (source?.subtitles.length ?? 0) + caption.index,
+    list: [...subtitles.map(t => t.label), ...hlsTracks],
+    index: caption.kind === 'off' || caption.kind === 'generated' ? -1 : caption.kind === 'external' ? caption.index : subtitles.length + caption.index,
     set: (i: number) => {
-      const ext = source?.subtitles.length ?? 0
+      const ext = subtitles.length
       chooseCaption(i < 0 ? { kind: 'off' } : i < ext ? { kind: 'external', index: i } : { kind: 'hls', index: i - ext })
     }
   }
@@ -656,7 +668,7 @@ export function Player() {
       : caption.kind === 'generated' ? captionAt(genCues, time - captionOffset)
         : null
   const captionLabel = caption.kind === 'off' ? 'Captions off'
-    : caption.kind === 'external' ? source?.subtitles[caption.index]?.label ?? 'Captions'
+    : caption.kind === 'external' ? subtitles[caption.index]?.label ?? 'Captions'
       : caption.kind === 'hls' ? hlsTracks[caption.index] ?? 'Captions'
         : generatedLabel(caption.language, caption.translate)
   const captionStatus = caption.kind === 'generated' && genState.status !== 'ready'
@@ -716,6 +728,12 @@ export function Player() {
   const qualityLabel = source ? (source.quality ? `${source.quality}${source.audio ? ' · ' + source.audio : ''}` : source.name) : 'Quality'
   const captionSizeLabel = CAPTION_SIZES.find(c => c.v === captionScale)?.label ?? 'Medium'
 
+  const indexed = subtitles.map((t, i) => ({ t, i }))
+  const fileTracks = indexed.filter(x => x.t.origin !== 'third-party')
+  const siteTracks = indexed.filter(x => x.t.origin === 'third-party')
+  const captionChoice = (t: (typeof subtitles)[number], i: number) => ({
+    key: 'x' + t.url, label: t.label, selected: caption.kind === 'external' && caption.index === i, onSelect: () => chooseCaption({ kind: 'external', index: i })
+  })
   const captionSections = native ? [
     { choices: [{ key: 'off', label: 'Off', selected: caption.kind === 'off', onSelect: () => chooseCaption({ kind: 'off' }) }] },
     {
@@ -729,13 +747,18 @@ export function Player() {
         ] : [])
       ]
     },
-    ...(source?.subtitles.length ? [{
-      title: 'This video',
-      choices: source.subtitles.map((t, i) => ({ key: 'x' + t.url, label: t.label, selected: caption.kind === 'external' && caption.index === i, onSelect: () => chooseCaption({ kind: 'external', index: i }) }))
+    // Tracks that come with the video (its own, the stream's) and ones from subtitle sites (SubDL, OpenSubtitles).
+    ...(fileTracks.length || hlsTracks.length ? [{
+      title: 'In file',
+      choices: [
+        ...fileTracks.map(({ t, i }) => captionChoice(t, i)),
+        ...hlsTracks.map((t, i) => ({ key: 'h' + i, label: t, selected: caption.kind === 'hls' && caption.index === i, onSelect: () => chooseCaption({ kind: 'hls', index: i }) }))
+      ]
     }] : []),
-    ...(hlsTracks.length ? [{
-      title: 'Stream',
-      choices: hlsTracks.map((t, i) => ({ key: 'h' + i, label: t, selected: caption.kind === 'hls' && caption.index === i, onSelect: () => chooseCaption({ kind: 'hls', index: i }) }))
+    ...(siteTracks.length ? [{
+      title: 'Third-party',
+      note: 'From subtitle sites. Timing can be off for this release: use Caption timing to adjust.',
+      choices: siteTracks.map(({ t, i }) => captionChoice(t, i))
     }] : [])
   ] : []
 

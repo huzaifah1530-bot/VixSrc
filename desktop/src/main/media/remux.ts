@@ -462,7 +462,7 @@ export function focusFile(url: string) {
   for (const [id, x] of subtitles) if (x.url !== url) { x.dispose(); subtitles.delete(id) }
 }
 
-export interface EmbeddedSubtitle { label: string; url: string; referer: string }
+export interface EmbeddedSubtitle { label: string; url: string; referer: string; origin: 'file' }
 
 const LANGUAGES: Record<string, string> = {
   eng: 'English', en: 'English', spa: 'Spanish', es: 'Spanish', fre: 'French', fra: 'French', fr: 'French', ger: 'German', deu: 'German', de: 'German',
@@ -491,7 +491,7 @@ export async function embeddedSubtitles(url: string, plan: PlaybackPlan): Promis
     ].filter(Boolean)
     const extract = new SubtitleExtract(url, t.index, ffmpeg)
     subtitles.set(extract.id, extract)
-    return { label: `${lang}${notes.length ? ` (${notes.join(', ')})` : ''} · In file`, url: `http://127.0.0.1:${port}/${secret}/sub/${extract.id}.vtt`, referer: '' }
+    return { label: `${lang}${notes.length ? ` (${notes.join(', ')})` : ''}`, url: `http://127.0.0.1:${port}/${secret}/sub/${extract.id}.vtt`, referer: '', origin: 'file' as const }
   })
 }
 

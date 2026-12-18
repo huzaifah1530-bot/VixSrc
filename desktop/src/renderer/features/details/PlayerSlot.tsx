@@ -9,6 +9,7 @@ import { showKey } from '@shared/introSkip'
 import { Icon } from '@/components/Icon'
 import { useDock } from '@/stores/dock'
 import { usePlayer } from '@/stores/player'
+import { scrollBehavior } from '@/lib/motion'
 
 const left = (p: WatchProgress) => {
   const min = Math.max(1, Math.round((p.duration - p.position) / 60))
@@ -77,4 +78,4 @@ export function PlayerSlot({ item, image, label, detail, progress, disabled, onP
 }
 
 /** Brings the page's picture into view when something starts playing. */
-export const revealPlayer = () => document.querySelector('.content')?.scrollTo({ top: 0, behavior: 'smooth' })
+export const revealPlayer = () => document.querySelector('.content')?.scrollTo({ top: 0, behavior: scrollBehavior() })

@@ -70,6 +70,7 @@ export function App() {
   const collapsed = useSettings(s => s.sidebarCollapsed)
   const perf = useSettings(s => s.performanceMode)
   const ultra = useSettings(s => s.ultraPerformanceMode)
+  const noMotion = useSettings(s => s.reduceAnimations)
   const animeEnabled = useSettings(s => s.animeEnabled)
   const playerOpen = usePlayer(s => s.open && !s.minimized && !s.docked)
   const miniPlayer = usePlayer(s => s.open && s.minimized)
@@ -81,6 +82,7 @@ export function App() {
     document.body.classList.toggle('perf', perf && !ultra)
     document.body.classList.toggle('ultra', ultra)
   }, [perf, ultra])
+  useEffect(() => { document.body.classList.toggle('no-motion', noMotion) }, [noMotion])
 
   // Leaving the anime section when anime is switched off.
   useEffect(() => {

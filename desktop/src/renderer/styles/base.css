@@ -45,4 +45,4 @@ a { color: inherit; }
 
 /* Motion is part of how Vela feels, so Windows' "animation effects" switch
    doesn't turn it off (it is often off by default on VMs and remote desktops).
-   Ultra performance mode in Settings still removes decorative motion. */
+   Ultra performance mode and Reduce animations in Settings still remove it. */

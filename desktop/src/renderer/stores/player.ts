@@ -2,7 +2,7 @@
 // playback paths). Components only render this state; all source choice,
 // fallback and progress keys live here.
 import { create } from 'zustand'
-import type { AnimeDetails, AnimeEpisode, MediaItem, ResolvedStream } from '@shared/types'
+import type { AnimeDetails, AnimeEpisode, ExternalSubtitle, MediaItem, ResolvedStream, ThirdPartyQuery } from '@shared/types'
 import { isTorrentio, useSettings } from './settings'
 import { useLibrary } from './library'
 import { toast } from './ui'
@@ -45,6 +45,8 @@ interface PlayerState {
   serverIndex: number
   sources: ResolvedStream[]
   sourceIndex: number
+  /** SubDL / OpenSubtitles tracks for the title, shared by every source of a non-Torrentio server or anime episode (Torrentio's come with each source). */
+  thirdParty: ExternalSubtitle[]
   embedUrl: string | null
   resolving: boolean
   status: string | null
@@ -134,7 +136,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     generation++
     window.vela.setPlaybackHeaders(null)
     window.vela.torrentio.release()
-    return { sources: [], sourceIndex: 0, embedUrl: null, resolving: false, status: null, error: null, rejected: [] }
+    return { sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false, status: null, error: null, rejected: [] }
+  }
+
+  /** Looks up third-party subtitles in the background: playback never waits for them, and a failed lookup just leaves the list empty. */
+  const loadThirdParty = async (gen: number, query: () => Promise<ThirdPartyQuery | null>) => {
+    try {
+      const q = await query()
+      if (!q || gen !== generation) return
+      const thirdParty = await window.vela.subtitles.thirdParty(q)
+      if (gen === generation) set({ thirdParty })
+    } catch { /* none */ }
   }
 
   const loadSource = (index: number) => {
@@ -198,6 +210,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, server.name); return }
     const url = embedFor(item, tv, serverIndex)
     if (!url) { set({ error: 'No servers configured. Add one in Settings.' }); return }
+    loadThirdParty(gen, async () => {
+      const ids = await tmdb<{ imdb_id?: string | null }>(`/${item.type}/${item.tmdbId}/external_ids`)
+      if (!ids?.imdb_id) return null
+      return item.type === 'tv' && tv ? { imdbId: ids.imdb_id, season: tv.season, episode: tv.episode } : { imdbId: ids.imdb_id }
+    })
     set({ resolving: true, status: `Finding a stream on ${useSettings.getState().servers[serverIndex]?.name}…`, embedUrl: null, sources: [] })
     let sources: ResolvedStream[] = []
     try { sources = await window.vela.resolveStreams(url) } catch { /* fall back to embed */ }
@@ -217,6 +234,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const server = useSettings.getState().animeServers[anime.serverIndex]
     if (!server) { set({ error: 'No anime servers configured.' }); return }
     set({ resolving: true, status: `Loading episode ${anime.episode.number}…` })
+    const number = Math.floor(Number(anime.episode.number) || 0)
+    loadThirdParty(gen, async () => {
+      const { identity } = anime.details
+      return {
+        anime: { title: anime.details.show.title, ...(identity?.aired && /^\d{4}/.test(identity.aired) ? { year: identity.aired.slice(0, 4) } : {}) },
+        ...(identity?.type !== 'movie' && number > 0 ? { episode: number } : {})
+      }
+    })
     try {
       const sources = await window.vela.anime.streams(server.base, anime.episode.ids)
       if (gen !== generation) return
@@ -237,7 +262,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   return {
     open: false, minimized: false, docked: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
-    serverIndex: 0, sources: [], sourceIndex: 0, embedUrl: null, resolving: false,
+    serverIndex: 0, sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false,
     status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0,
 
     playTmdb: (item, tv = null, serverIndex) => {

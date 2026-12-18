@@ -8,6 +8,7 @@ import { clearDebridToken, debridStatus, setDebridToken, torrentioDownloadCandid
 import { debridDeleteTorrent, debridStartDownloads, debridTorrents } from './resolvers/debridDownloads'
 import * as anime from './resolvers/animekai'
 import { clearSubdlKey, setSubdlKey, subdlStatus } from './subtitles/subdl'
+import { thirdPartyFor } from './subtitles/thirdParty'
 import { applyUpdate, checkForUpdate } from './updater'
 import { getResponse, getText, DESKTOP_UA } from './http'
 import { LinkServer } from './link/server'
@@ -187,7 +188,8 @@ ipcMain.handle('torrentio:download-candidates', (_e, imdbId: unknown, season: un
 ipcMain.handle('debrid:torrents', () => debridTorrents())
 ipcMain.handle('debrid:start-downloads', (_e, items: unknown) => debridStartDownloads(items))
 ipcMain.handle('debrid:delete-torrent', (_e, id: unknown) => debridDeleteTorrent(id))
-  ipcMain.handle('subdl:status', () => subdlStatus())
+  ipcMain.handle('subtitles:third-party', (_e, query: unknown) => thirdPartyFor(query).catch(() => []))
+ipcMain.handle('subdl:status', () => subdlStatus())
   ipcMain.handle('subdl:set-key', (_e, key: unknown) => setSubdlKey(key))
   ipcMain.handle('subdl:clear', () => clearSubdlKey())
   ipcMain.handle('anime:list', (_e, base: string, path: string) => anime.list(base, path))

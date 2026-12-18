@@ -6,6 +6,7 @@ import { useNav, useSearch, useRefresh, type Route } from '@/stores/ui'
 import { useSettings, type ContentFilter } from '@/stores/settings'
 import { useLibrary } from '@/stores/library'
 import { cx } from '@/lib/format'
+import { scrollBehavior } from '@/lib/motion'
 import { useLink } from '@/stores/link'
 
 /** Greys the traffic lights only when the window itself is inactive, like macOS. */
@@ -135,7 +136,7 @@ export function Sidebar() {
         {items.map(i => (
           <button key={i.label} className={cx('sidebar-item', section === i.route.name && 'is-active')} aria-current={section === i.route.name ? 'page' : undefined}
             title={collapsed ? i.label : undefined}
-            onClick={() => { setQuery(''); root(i.route); document.querySelector('.content')?.scrollTo({ top: 0, behavior: 'smooth' }) }}>
+            onClick={() => { setQuery(''); root(i.route); document.querySelector('.content')?.scrollTo({ top: 0, behavior: scrollBehavior() }) }}>
             <Icon name={i.icon} size={16} fill={section === i.route.name} />
             {!collapsed && <span>{i.label}</span>}
           </button>
