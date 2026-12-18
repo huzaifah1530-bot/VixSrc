@@ -31,11 +31,13 @@ enum SourceMenu {
         return mbps < 10 ? String(format: "%.1f Mbps", mbps) : String(format: "%.0f Mbps", mbps)
     }
 
-    /// Whether the viewer's recorded segments can be found in this file as things stand: Apple's player with
-    /// a codec it takes. (mpv plays everything else, and segments aren't searched there yet. This is the one
-    /// place to widen as more kinds of file are covered.)
+    /// Whether the viewer's recorded segments can be found in this file as things stand: in Apple's player
+    /// for a codec it takes, and otherwise (mpv) by reading the file a second time, which works for any file
+    /// with sound unless "Find segments in mpv" is off. (Segments recorded by picture alone can't be found
+    /// in a file whose picture can't be read, which is only known once the file is open.)
     static func segmentsSupported(_ source: StreamURLExtractor.ResolvedStream) -> Bool {
-        RemuxService.enabled && source.appleCompatible == true
+        if RemuxService.enabled, source.appleCompatible == true { return true }
+        return SegmentScanSetting.current != .off
     }
 
     /// `remembered`: the source last chosen for this title on this server, if any.

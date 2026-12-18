@@ -36,6 +36,9 @@ struct RemuxPlan: Sendable {
     var subtitles: [RemuxSubtitleTrack] = []
     /// HEVC goes out as fragmented MP4 (init segment + .m4s); H.264 as MPEG-TS.
     var fragmentedMP4 = false
+    /// Segment search only: the picture can't be read (AV1, VP9, 10-bit H.264, Dolby Vision profile 5), so the
+    /// segments hold the sound alone.
+    var soundOnly = false
     /// HEVC files with sound also get a sound-only MPEG-TS copy of every segment (`audio.m3u8`), which is
     /// what the sound reader behind segment detection and auto captions reads. No extra download: it's the
     /// same AAC the segments carry.
@@ -315,16 +318,27 @@ final class RemuxSession: @unchecked Sendable {
             }
         }
         guard let video else { throw RemuxError.unsupported("no picture") }
-        guard video.codec == "h264" || video.codec == "hevc" else { throw RemuxError.unsupported("video \(video.codec)") }
+        // Which pictures can be handed on (to Apple's player, or to the picture reader behind segment search).
+        var unreadable: String?
         if video.codec == "h264" {
-            guard video.bits <= 8 else { throw RemuxError.unsupported("10-bit H.264") }
-        } else {
+            if video.bits > 8 { unreadable = "10-bit H.264" }
+        } else if video.codec == "hevc" {
             // Profile 5 Dolby Vision has no HDR10 fallback: shown as plain HEVC it comes out purple and green.
             if let videoStream = context.pointee.streams[Int(video.index)], let parameters = videoStream.pointee.codecpar,
                let profile = Self.dolbyVisionProfile(of: parameters), profile == 5 {
-                throw RemuxError.unsupported("Dolby Vision profile 5")
+                unreadable = "Dolby Vision profile 5"
+            } else {
+                plan.fragmentedMP4 = !scanOnly
             }
-            plan.fragmentedMP4 = !scanOnly
+        } else {
+            unreadable = "video \(video.codec)"
+        }
+        if let unreadable {
+            // Playback can't use such a file. A segment search still can: it reads the sound only (the video is
+            // read past, to find where to cut, and not written).
+            guard scanOnly else { throw RemuxError.unsupported(unreadable) }
+            plan.soundOnly = true
+            RemuxLog.shared.add("segment search: \(unreadable), so sound only")
         }
         videoIndex = video.index
         plan.videoCodec = video.codec
@@ -357,6 +371,8 @@ final class RemuxSession: @unchecked Sendable {
                 plan.audioCodec = "\(chosen.codec) to \(made.summary)"
             }
         }
+
+        if plan.soundOnly, audioIndex < 0 { throw RemuxError.unsupported("no sound track to search") }
 
         // Text subtitle tracks, English first. Their lines are collected from the packets the
         // segment maker passes over anyway.
@@ -449,8 +465,13 @@ final class RemuxSession: @unchecked Sendable {
     func playlist() -> String {
         let longest = Int((plan.segments.map { $0.end - $0.start }.max() ?? 6).rounded(.up))
         let fragmented = plan.fragmentedMP4
-        var lines = ["#EXTM3U", "#EXT-X-VERSION:\(fragmented ? 7 : 3)", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
+        // Resuming: tell the player where to begin, so it starts there instead of at 0 and jumping (which asked
+        // for segment 0 first, and made the worker go there before the resume point).
+        let begin = !scanOnly && startPosition >= 5 && startPosition < plan.duration - 10
+        let version = begin ? max(fragmented ? 7 : 3, 6) : (fragmented ? 7 : 3)
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:\(version)", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-TARGETDURATION:\(longest)",
                      "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        if begin { lines.append(String(format: "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES", startPosition)) }
         if fragmented { lines.append("#EXT-X-MAP:URI=\"init.mp4\"") }
         for (index, segment) in plan.segments.enumerated() {
             lines.append(String(format: "#EXTINF:%.3f,", segment.end - segment.start))
@@ -666,7 +687,7 @@ final class RemuxSession: @unchecked Sendable {
                 converter = fresh
             }
         }
-        guard let output = openOutput() else {
+        guard let output = openOutput(soundOnly: plan.soundOnly) else {
             RemuxLog.shared.add("couldn’t start segment \(k)")
             return .failed
         }
@@ -732,7 +753,7 @@ final class RemuxSession: @unchecked Sendable {
                         continue
                     }
                 }
-                emit(scratch, output: output, timeBase: videoTimeBase, outIndex: 0)
+                if plan.soundOnly { av_packet_unref(scratch) } else { emit(scratch, output: output, timeBase: videoTimeBase, outIndex: 0) }
             } else if streamIndex == audioIndex, output.hasAudio {
                 if convertsAudio {
                     let converted = converter?.feed(scratch)

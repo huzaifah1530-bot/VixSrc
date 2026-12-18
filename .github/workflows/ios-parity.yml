@@ -1,0 +1,39 @@
+name: iOS Parity
+# The app's picture and sound fingerprinting must agree with the desktop app's: recordings and matches cross
+# devices. The reference values (ios/ParityTests/vectors.json) come from desktop/scripts/parity-vectors.ts
+# (`npm run test:parity` in desktop checks the file is current); this runs the Swift code against them.
+# It's a separate workflow so a failure here never blocks the .ipa build.
+on:
+  push:
+    branches: [main, "codex/**"]
+    paths:
+      - "ios/ParityTests/**"
+      - "ios/VixScr/VixScr/Services/Segments/Fingerprinters.swift"
+      - "ios/VixScr/VixScr/Services/Segments/SegmentPrint.swift"
+      - ".github/workflows/ios-parity.yml"
+  workflow_dispatch: {}
+concurrency:
+  group: ios-parity-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  parity:
+    name: Swift against the desktop's fingerprints
+    runs-on: macos-26-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Select Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app
+      - name: Use the app's own fingerprinting code
+        run: |
+          cp ios/VixScr/VixScr/Services/Segments/Fingerprinters.swift ios/ParityTests/Sources/Fingerprinting/
+          cp ios/VixScr/VixScr/Services/Segments/SegmentPrint.swift ios/ParityTests/Sources/Fingerprinting/
+      - name: Test
+        working-directory: ios/ParityTests
+        # (An explicit shell turns on pipefail, so a failing test fails the step.)
+        shell: bash
+        run: swift test 2>&1 | tee parity.log
+      - name: Sound difference
+        if: always()
+        working-directory: ios/ParityTests
+        run: grep "sound parity" parity.log || true

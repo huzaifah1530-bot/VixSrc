@@ -1073,11 +1073,14 @@ final class VideoPlayerManager {
             scanSessionID = nil
             RemuxService.shared.close(id)
         }
+        scanBank?.stop()
+        scanBank = nil
         segmentDetector?.stop()
         segmentDetector = nil
         searchingSegmentIDs = []
     }
 
+    @ObservationIgnored private var scanBank: SegmentMatchBank?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var scanSessionID: String?
 
@@ -1088,11 +1091,10 @@ final class VideoPlayerManager {
         guard SegmentScanSetting.current != .off else {
             return "not searching: “Find segments in mpv” is off (Settings › Servers)"
         }
-        guard let detector = SegmentDetector(targets: targets, pictureAvailable: true, onMatch: { [weak self] id, start, speed in
-            self?.recordedSegmentFound(id, start: start, speed: speed)
-        }) else { return "can’t search (no usable picture or sound fingerprint)" }
-        segmentDetector = detector
-        searchingSegmentIDs = detector.searching
+        // Whether the picture can be read is only known once the file is open, so the detector is made then.
+        let looking = targets.filter { $0.segment.effectiveDetection != nil }
+        guard !looking.isEmpty else { return "can’t search (no usable picture or sound fingerprint)" }
+        searchingSegmentIDs = Set(looking.map { $0.segment.id })
 
         let hints = targets.map { $0.segment.sourceStart + $0.segment.duration / 2 }
         let length = duration
@@ -1114,21 +1116,38 @@ final class VideoPlayerManager {
                     return
                 }
                 self.scanSessionID = opened.id
+                let pictureReadable = !opened.plan.soundOnly
+                guard let bank = SegmentMatchBank(targets: targets, pictureAvailable: pictureReadable, soundAvailable: true) else {
+                    RemuxLog.shared.add("segments: this file’s picture can’t be read (\(opened.plan.videoCodec)), and the segments recorded by picture alone can’t be found in it")
+                    self.searchingSegmentIDs = []
+                    self.scanSessionID = nil
+                    RemuxService.shared.close(opened.id)
+                    return
+                }
+                // Matches arrive from the scanner's own task; the player hears of them on the main actor.
+                bank.onFound { [weak self] id, start, speed in
+                    Task { @MainActor [weak self] in self?.recordedSegmentFound(id, start: start, speed: speed) }
+                }
+                self.scanBank = bank
+                self.searchingSegmentIDs = bank.searching
+                if !pictureReadable {
+                    RemuxLog.shared.add("segments: searching by sound only (\(opened.plan.videoCodec) picture can’t be read)")
+                }
                 let reader = HLSStreamReader(url: opened.playlist, requestHeaders: [:], audioLanguage: nil,
                                              timelineBase: RemuxSession.timelineBase)
-                await SegmentScanner(detector: detector, reader: reader, duration: length, hints: hints).run()
+                await SegmentScanner(bank: bank, reader: reader, duration: length, hints: hints).run()
                 if self.scanSessionID == opened.id {
                     self.scanSessionID = nil
                     RemuxService.shared.close(opened.id)
                 }
-                self.searchingSegmentIDs = detector.searching
+                self.searchingSegmentIDs = bank.searching
             } catch {
                 guard !Task.isCancelled else { return }
                 RemuxLog.shared.add("segments: can’t search this file (\(error.localizedDescription))")
                 self?.searchingSegmentIDs = []
             }
         }
-        return "searching for \(detector.searching.count) by reading the file (\(detector.wantsSound ? "sound" : "picture") matching)"
+        return "searching for \(looking.count) by reading the file"
     }
 
     func rawPlay() { player?.play(); mpv?.setPaused(false); isPlaying = true }
@@ -1353,7 +1372,11 @@ final class VideoPlayerManager {
         if pendingResumePosition > 0 {
             let resume = min(pendingResumePosition, seconds)
             pendingResumePosition = 0
-            player?.seek(to: CMTime(seconds: resume, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            // A stream made on this phone starts at the resume point by itself (EXT-X-START): no jump needed.
+            let here = player?.currentTime().seconds ?? 0
+            if !(here.isFinite && abs(here - resume) < 1) {
+                player?.seek(to: CMTime(seconds: resume, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
             currentTime = resume
         }
     }

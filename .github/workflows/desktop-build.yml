@@ -40,6 +40,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # The iOS app's fingerprinting is tested against these values (ios-parity.yml). After changing
+      # src/shared/segments.ts: npm run test:parity -- --write, and commit ios/ParityTests/vectors.json.
+      - name: Fingerprint reference values are current
+        run: npm run test:parity
+
       - name: Build installer
         run: npm run dist
         env:

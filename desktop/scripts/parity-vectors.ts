@@ -1,0 +1,121 @@
+// Reference values for the iOS app's fingerprinting (Fingerprinters.swift), made by the desktop code that
+// the iOS code must agree with (src/shared/segments.ts). Recordings and matches cross devices, so a picture
+// hash or sound code that differs between the two apps quietly breaks matching.
+//
+//   npm run test:parity           regenerates ../ios/ParityTests/vectors.json and fails if it changed
+//   npm run test:parity -- --write  writes the file (do this after changing segments.ts, and commit it)
+//
+// The iOS side (ios/ParityTests, run by .github/workflows/ios-parity.yml) feeds the same inputs through the
+// Swift code and compares: picture bars and hashes exactly, sound codes to within a few flipped bits (the FFT
+// differs, so a code bit that sits on a tie can flip).
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
+
+const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
+
+/** Small integer generator, so the inputs never depend on the platform's maths library. */
+function rng(seed: number) {
+  let s = seed >>> 0
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+    return s / 4294967296
+  }
+}
+
+// ── Picture ─────────────────────────────────────────────────────────────
+
+type Layout = 'full' | 'letterbox' | 'pillarbox' | 'letterbox-subtitles'
+
+/** One thumbnail: blocks of random brightness (a "scene" per seed), with black bars and some dark frames. */
+function thumbnail(random: () => number, layout: Layout, dark: boolean): Uint8Array {
+  const out = new Uint8Array(THUMB_BYTES)
+  const blocks = new Uint8Array(16 * 12)
+  for (let i = 0; i < blocks.length; i++) blocks[i] = 20 + Math.floor(random() * 215)
+  for (let y = 0; y < THUMB_H; y++) {
+    for (let x = 0; x < THUMB_W; x++) {
+      const base = blocks[Math.floor(y / 4) * 16 + Math.floor(x / 4)]
+      const noise = Math.floor(random() * 9) - 4
+      out[y * THUMB_W + x] = dark ? 8 + Math.floor(random() * 12) : Math.max(0, Math.min(255, base + noise))
+    }
+  }
+  const bar = (rows: [number, number] | null, columns: [number, number] | null) => {
+    for (let y = 0; y < THUMB_H; y++) {
+      for (let x = 0; x < THUMB_W; x++) {
+        const inRows = rows && (y < rows[0] || y >= THUMB_H - rows[1])
+        const inColumns = columns && (x < columns[0] || x >= THUMB_W - columns[1])
+        if (inRows || inColumns) out[y * THUMB_W + x] = 16
+      }
+    }
+  }
+  if (layout === 'letterbox' || layout === 'letterbox-subtitles') bar([6, 6], null)
+  if (layout === 'pillarbox') bar(null, [8, 8])
+  if (layout === 'letterbox-subtitles') {
+    // Burned-in subtitle pixels in the lower bar.
+    for (let x = 14; x < 50; x += 2) { out[(THUMB_H - 4) * THUMB_W + x] = 220; out[(THUMB_H - 3) * THUMB_W + x] = 200 }
+  }
+  return out
+}
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+
+function pictureCases() {
+  const layouts: { name: string; layout: Layout; seed: number; darkEvery: number }[] = [
+    { name: 'no bars', layout: 'full', seed: 11, darkEvery: 0 },
+    { name: 'letterbox with dark scenes', layout: 'letterbox', seed: 22, darkEvery: 7 },
+    { name: 'pillarbox', layout: 'pillarbox', seed: 33, darkEvery: 0 },
+    { name: 'letterbox with burned-in subtitles', layout: 'letterbox-subtitles', seed: 44, darkEvery: 0 }
+  ]
+  return layouts.map(c => {
+    const random = rng(c.seed)
+    const area = new PictureArea()
+    const frames = Array.from({ length: 20 }, (_, i) => {
+      const thumb = thumbnail(random, c.layout, c.darkEvery > 0 && i % c.darkEvery === 3)
+      const sample = hashThumb(thumb, i * 0.25, area)
+      const bars = area.current()
+      return {
+        thumb: b64(thumb),
+        bars: [bars.top, bars.bottom, bars.left, bars.right],
+        hi: sample.hi, lo: sample.lo, informative: sample.informative,
+        legacyHi: sample.legacyHi, legacyLo: sample.legacyLo, legacyInformative: sample.legacyInformative
+      }
+    })
+    return { name: c.name, frames }
+  })
+}
+
+// ── Sound ───────────────────────────────────────────────────────────────
+
+/** A few seconds of 8 kHz sound: tones that sweep, a beat, and noise. Stored as exact float32 values. */
+function soundCases() {
+  const rate = 8000
+  return [{ name: 'tones, beat and noise', seed: 5, seconds: 4, start: 12.5 }, { name: 'quieter, noisier', seed: 9, seconds: 4, start: 0 }].map((c, index) => {
+    const random = rng(c.seed)
+    const samples = new Float32Array(c.seconds * rate)
+    for (let i = 0; i < samples.length; i++) {
+      const t = i / rate
+      const tone = Math.sin(2 * Math.PI * (440 + 90 * t) * t) * 0.3 + Math.sin(2 * Math.PI * 1250 * t) * 0.15
+      const beat = Math.sin(2 * Math.PI * 3 * t) > 0.6 ? Math.sin(2 * Math.PI * 700 * t) * 0.25 : 0
+      const noise = (random() - 0.5) * (index === 0 ? 0.08 : 0.4)
+      samples[i] = Math.fround(tone * (index === 0 ? 1 : 0.5) + beat + noise)
+    }
+    const codes = new AudioFingerprinter(c.start).append(samples)
+    return {
+      name: c.name, start: c.start, rate,
+      samples: b64(new Uint8Array(samples.buffer)),
+      codes: codes.map(x => ({ time: x.time, code: x.code }))
+    }
+  })
+}
+
+const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases() })
+
+if (process.argv.includes('--write')) {
+  writeFileSync(FILE, text)
+  console.log(`wrote ${FILE} (${(text.length / 1024).toFixed(0)} KB)`)
+} else if (!existsSync(FILE) || readFileSync(FILE, 'utf8') !== text) {
+  console.error('ios/ParityTests/vectors.json is out of date with src/shared/segments.ts. Run: npm run test:parity -- --write, then commit it.')
+  process.exit(1)
+} else {
+  console.log('parity vectors match the committed file')
+}

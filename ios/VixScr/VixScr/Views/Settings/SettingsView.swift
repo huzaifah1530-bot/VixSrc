@@ -352,7 +352,7 @@ struct SettingsView: View {
         } header: {
             Text("Torrentio player")
         } footer: {
-            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. Sound is converted to AAC, and the file’s own subtitles are read as it plays. H.264 and HEVC (including HDR10) files use it; AV1, VP9, 10-bit H.264 and Dolby Vision profile 5 still play in the built-in player. If it can’t start a file it falls back by itself.\n\nFiles the built-in player (mpv) plays can still have your recorded segments found: the file is read a second time, a couple of minutes around where each segment usually is, and that uses data. This works for the same files as Apple’s player (H.264 and HEVC) for now.")
+            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. Sound is converted to AAC, and the file’s own subtitles are read as it plays. H.264 and HEVC (including HDR10) files use it; AV1, VP9, 10-bit H.264 and Dolby Vision profile 5 still play in the built-in player. If it can’t start a file it falls back by itself.\n\nFiles the built-in player (mpv) plays can still have your recorded segments found: the file is read a second time, a couple of minutes around where each segment usually is, and that uses data. Files whose picture can’t be read (AV1, VP9, 10-bit H.264, Dolby Vision profile 5) are matched by sound only, so segments you recorded by picture alone aren’t found in them.")
         }
     }
 

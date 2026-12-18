@@ -766,7 +766,7 @@ final class CatalogViewModel {
     /// The source list as the player shows it: grouped and with bitrates (see `SourceMenu`). Kept until the
     /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
     var sourceMenuEntries: [SourceMenuEntry] {
-        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(sourceMenuRevision)"
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)"
         if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
         var remembered: SourcePreference?
         if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),

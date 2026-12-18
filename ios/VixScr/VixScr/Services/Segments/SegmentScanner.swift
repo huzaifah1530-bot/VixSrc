@@ -3,10 +3,10 @@ import Network
 
 /// Finds the viewer's recorded segments in an episode by reading the stream itself, a chunk at a time,
 /// nearest to where each segment was recorded first (openings and recaps sit in about the same place every
-/// episode). Nothing here depends on the player on screen, so it works for files mpv plays.
+/// episode). Nothing here depends on the player on screen, so it works for files mpv plays. An actor, so the
+/// fingerprinting and matching run off the main thread.
 /// iOS counterpart of `useRecordedSegments.ts` on the desktop.
-@MainActor
-final class SegmentScanner {
+actor SegmentScanner {
     /// Seconds read per chunk, and how far before it a chunk starts so a segment on the edge still matches.
     private static let chunk = 120.0
     private static let lead = 20.0
@@ -14,14 +14,14 @@ final class SegmentScanner {
     private static let step = 30.0
     private static let maxFailures = 3
 
-    private let detector: SegmentDetector
+    private let bank: SegmentMatchBank
     private let reader: HLSStreamReader
     private let duration: Double
     private let hints: [Double]
 
     /// `hints`: where each looked-for segment was recorded (its middle, in seconds).
-    init(detector: SegmentDetector, reader: HLSStreamReader, duration: Double, hints: [Double]) {
-        self.detector = detector
+    init(bank: SegmentMatchBank, reader: HLSStreamReader, duration: Double, hints: [Double]) {
+        self.bank = bank
         self.reader = reader
         self.duration = duration
         self.hints = hints
@@ -39,7 +39,7 @@ final class SegmentScanner {
         var failures = 0
         var readSeconds = 0.0
         for index in order {
-            if Task.isCancelled || detector.searching.isEmpty { break }
+            if Task.isCancelled || bank.searching.isEmpty { break }
             let from = max(0, Double(index) * Self.chunk - Self.lead)
             let to = min(duration, Double(index + 1) * Self.chunk)
             guard to - from >= 2 else { continue }
@@ -59,33 +59,33 @@ final class SegmentScanner {
             try? await Task.sleep(for: .milliseconds(600))
         }
         guard !Task.isCancelled else { return }
-        RemuxLog.shared.add("segments: searched \(Int(readSeconds)) s of this episode, \(detector.searching.count) not found")
-        if !detector.searching.isEmpty { detector.report() }
+        RemuxLog.shared.add("segments: searched \(Int(readSeconds)) s of this episode, \(bank.searching.count) not found")
+        for line in bank.notFoundLines() { RemuxLog.shared.add(line) }
     }
 
     /// One chunk: sound first (its reach tells where the picture read should end), then picture.
     private func scan(from: Double, to: Double) async throws {
         // A new stretch of the episode: nothing carries over from the last one.
-        detector.beginNewStretch()
+        bank.beginNewStretch()
         let fingerprinters = SegmentSpeeds.all.map { _ in AudioFingerprinter() }
         var cursor = from
-        while cursor < to, !Task.isCancelled, !detector.searching.isEmpty {
+        while cursor < to, !Task.isCancelled, !bank.searching.isEmpty {
             var reach = min(to, cursor + Self.step)
-            if detector.wantsSound {
+            if bank.wantsSound {
                 let chunks = try await reader.audio(from: cursor, to: reach)
                 for piece in chunks {
                     for (index, speed) in SegmentSpeeds.all.enumerated() {
                         // Claiming a rate `speed` times the real one resamples the sound to the recording's speed.
                         let codes = fingerprinters[index].append(piece.samples, startTime: piece.start / speed,
                                                                  inputRate: piece.rate * speed)
-                        if !codes.isEmpty { detector.feed(codes, speedIndex: index) }
+                        if !codes.isEmpty { bank.feed(codes, speedIndex: index) }
                     }
                 }
                 if let end = chunks.last?.playlistEnd, end > reach { reach = end }
             }
-            if detector.wantsPicture, !detector.searching.isEmpty {
+            if bank.wantsPicture, !bank.searching.isEmpty {
                 let samples = try await reader.visualSamples(from: cursor, to: reach)
-                for sample in samples where sample.time >= cursor - 0.01 { detector.feed(sample) }
+                for sample in samples where sample.time >= cursor - 0.01 { bank.feed(sample) }
             }
             // Always move on, even past a stretch with nothing in it.
             cursor = max(reach, cursor + 1)
