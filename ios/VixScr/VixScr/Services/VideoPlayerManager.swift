@@ -55,6 +55,7 @@ final class VideoPlayerManager {
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var durationObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var rateObservation: NSKeyValueObservation?
     private var progressId: String?
@@ -512,6 +513,17 @@ final class VideoPlayerManager {
         streamReader = HLSStreamReader(url: soundSource, requestHeaders: requestHeaders, cookies: httpCookies,
                                        audioLanguage: titleAudioLanguage, timelineBase: timelineBase)
         attachLegibleOutput(to: item)
+        // The item can fail while the player itself stays "ready", which showed as 0:00 and nothing playing.
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.player?.currentItem === item else { return }
+                self.isLoading = false
+                self.error = item.error?.localizedDescription ?? "Failed to load video"
+                self.logLocalStreamFailure(item: item, error: item.error)
+                if self.currentURL?.host == "127.0.0.1" { self.onLocalStreamFailed?() }
+            }
+        }
         let player = AVPlayer(playerItem: item)
         self.player = player
         installRemoteCommands()
@@ -559,15 +571,8 @@ final class VideoPlayerManager {
                 case .failed:
                     self.isLoading = false
                     self.error = player.error?.localizedDescription ?? "Failed to load video"
-                    // What the server answered, for a file the Apple player was handed (shows in the Player log).
-                    if self.currentURL?.host == "127.0.0.1" {
-                        var detail = ""
-                        if let event = player.currentItem?.errorLog()?.events.last {
-                            detail = " (HTTP \(event.errorStatusCode)\(event.uri.map { " " + ($0 as NSString).lastPathComponent } ?? ""), \(event.errorComment ?? "no comment"))"
-                        }
-                        let underlying = (player.error as NSError?).map { "\($0.domain) \($0.code)" } ?? "no error"
-                        RemuxLog.shared.add("Apple player failed: \(underlying)\(detail)")
-                    }
+                    self.logLocalStreamFailure(item: player.currentItem, error: player.error)
+                    if self.currentURL?.host == "127.0.0.1" { self.onLocalStreamFailed?() }
                     
                 case .unknown:
                     break
@@ -1637,7 +1642,23 @@ final class VideoPlayerManager {
     /// session a Torrentio file plays from.
     @ObservationIgnored var onCleanup: (() -> Void)?
 
+    /// Called when Apple's player gives up on a stream made on this phone, so the view model can play the
+    /// file in mpv instead.
+    @ObservationIgnored var onLocalStreamFailed: (() -> Void)?
+
+    /// What the server answered, for a file the Apple player was handed (shows in the Player log).
+    private func logLocalStreamFailure(item: AVPlayerItem?, error: Error?) {
+        guard currentURL?.host == "127.0.0.1" else { return }
+        var detail = ""
+        if let event = item?.errorLog()?.events.last {
+            detail = " (HTTP \(event.errorStatusCode)\(event.uri.map { " " + ($0 as NSString).lastPathComponent } ?? ""), \(event.errorComment ?? "no comment"))"
+        }
+        let underlying = (error as NSError?).map { "\($0.domain) \($0.code)" } ?? "no error"
+        RemuxLog.shared.add("Apple player failed: \(underlying)\(detail)")
+    }
+
     func cleanup() {
+        onLocalStreamFailed = nil
         if let hook = onCleanup {
             onCleanup = nil
             hook()
@@ -1659,6 +1680,8 @@ final class VideoPlayerManager {
         
         statusObservation?.invalidate()
         statusObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
         durationObservation?.invalidate()
         durationObservation = nil
         if let endObserver {

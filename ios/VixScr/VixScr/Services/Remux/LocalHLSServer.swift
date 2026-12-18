@@ -65,7 +65,16 @@ final class LocalHLSServer: @unchecked Sendable {
     func start() async throws -> UInt16 {
         // Every new file logs its first requests again.
         resetRequestLog()
-        if let existing = runningPort() { return existing }
+        if let existing = runningPort() {
+            // A listener iOS has quietly taken away (app in the background, a network change) still looks
+            // alive from here, and the player would then wait on a stream that never answers. Ask it.
+            if await answers(on: existing) {
+                RemuxLog.shared.add("local server reused on port \(existing)")
+                return existing
+            }
+            RemuxLog.shared.add("local server on port \(existing) didn’t answer; starting a new one")
+            dropRunning()
+        }
 
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
@@ -93,13 +102,45 @@ final class LocalHLSServer: @unchecked Sendable {
             listener.cancel()
             throw RemuxError.open("the local server got no port")
         }
-        // After startup, a failed listener (iOS can take it away in the background) is dropped so the next start makes a new one.
+        // After startup, a failed or cancelled listener (iOS can take it away in the background) is dropped so
+        // the next start makes a new one.
         listener.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.reset(box) }
+            switch state {
+            case .failed(let error):
+                RemuxLog.shared.add("local server stopped: \(error.localizedDescription)")
+                self?.reset(box)
+            case .cancelled:
+                self?.reset(box)
+            case .waiting(let error):
+                RemuxLog.shared.add("local server waiting: \(error.localizedDescription)")
+            default:
+                break
+            }
         }
         remember(box, port: port)
         RemuxLog.shared.add("local server on port \(port)")
         return port
+    }
+
+    /// Whether the running listener answers a request of its own. (Locking stays out of async code: this only
+    /// awaits the network call.)
+    private func answers(on port: UInt16) async -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/\(secret)/ping") else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 2
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        return true
+    }
+
+    private func dropRunning() {
+        lock.lock()
+        let box = listenerBox
+        listenerBox = nil
+        boundPort = 0
+        lock.unlock()
+        box?.listener.cancel()
     }
 
     private func reset(_ box: ListenerBox) {
@@ -163,6 +204,11 @@ final class LocalHLSServer: @unchecked Sendable {
         }
         let path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
         let parts = path.split(separator: "/").map(String.init)
+        // The server checking on itself before a new file is opened (see `start`).
+        if parts.count == 2, parts[0] == secret, parts[1] == "ping" {
+            respond(box, status: 200, type: "text/plain", body: Data("ok".utf8), method: method, range: nil, closeAfter: true, next: next)
+            return
+        }
         guard parts.count == 3, parts[0] == secret, let session = RemuxService.shared.session(id: parts[1]) else {
             respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
             return

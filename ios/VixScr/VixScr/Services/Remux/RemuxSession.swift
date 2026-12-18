@@ -62,6 +62,24 @@ final class RemuxLog: @unchecked Sendable {
     static let shared = RemuxLog()
     private let lock = NSLock()
     private var lines: [String] = []
+    /// Kept on disk too, so what happened before the app was closed (a stream that wouldn't start, then a
+    /// restart) is still there to read afterwards.
+    private let fileURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("player-log.txt")
+
+    private init() {
+        guard let fileURL, let data = try? Data(contentsOf: fileURL), let saved = String(data: data, encoding: .utf8) else { return }
+        let previous = saved.split(separator: "\n", omittingEmptySubsequences: true).suffix(120).map(String.init)
+        guard !previous.isEmpty else { return }
+        lines = previous + ["———— app started ————"]
+        save()
+    }
+
+    /// Called with `lock` held (or from `init`).
+    private func save() {
+        guard let fileURL else { return }
+        try? Data(lines.joined(separator: "\n").utf8).write(to: fileURL, options: .atomic)
+    }
 
     func add(_ text: String) {
         NSLog("[remux] %@", text)
@@ -69,6 +87,7 @@ final class RemuxLog: @unchecked Sendable {
         lock.lock()
         lines.append("\(stamp)  \(text)")
         if lines.count > 160 { lines.removeFirst(lines.count - 160) }
+        save()
         lock.unlock()
     }
 
@@ -81,6 +100,7 @@ final class RemuxLog: @unchecked Sendable {
     func clear() {
         lock.lock()
         lines.removeAll()
+        save()
         lock.unlock()
     }
 }
@@ -91,6 +111,13 @@ final class RemuxWaiter: @unchecked Sendable {
     private var completion: (@Sendable (Data?) -> Void)?
 
     init(_ completion: @escaping @Sendable (Data?) -> Void) { self.completion = completion }
+
+    /// Still waiting for an answer (not served, timed out or cancelled).
+    var isPending: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return completion != nil
+    }
 
     func fire(_ data: Data?) {
         lock.lock()
@@ -534,6 +561,15 @@ final class RemuxSession: @unchecked Sendable {
     /// Which segment to make next, or nil to wait. Called with `cond` locked.
     private func nextTarget(position: Int) -> Int? {
         let count = plan.segments.count
+        // Everything somebody is waiting for gets made, nearest first. (Only following the latest request left
+        // an earlier one, say the player's first look at segment 0 before it jumps to the resume point,
+        // waiting until it timed out.)
+        let waitingFor = pendingSegmentsLocked()
+        if !waitingFor.isEmpty {
+            if position >= 0, waitingFor.contains(where: { $0 >= position && $0 <= position + Self.reseekDistance }) { return position }
+            let from = max(0, position)
+            return waitingFor.min { (abs($0 - from), -$0) < (abs($1 - from), -$1) }
+        }
         if let w = wanted {
             if position < 0 || w < position || w > position + Self.reseekDistance { return w }
             return position
@@ -579,8 +615,18 @@ final class RemuxSession: @unchecked Sendable {
         cond.lock()
         defer { cond.unlock() }
         if closed { return true }
+        let waitingFor = pendingSegmentsLocked()
+        if !waitingFor.isEmpty {
+            // Carry on while someone waits for this segment or one just after it; otherwise go to where they are.
+            return !waitingFor.contains { $0 >= k && $0 <= k + Self.reseekDistance }
+        }
         if let w = wanted, w < k || w > k + Self.reseekDistance { return true }
         return false
+    }
+
+    /// Segments with at least one caller still waiting. Called with `cond` locked.
+    private func pendingSegmentsLocked() -> [Int] {
+        waiters.compactMap { key, list in list.contains { $0.isPending } ? key : nil }
     }
 
     private func seconds(of packet: UnsafeMutablePointer<AVPacket>, _ timeBase: AVRational) -> Double? {

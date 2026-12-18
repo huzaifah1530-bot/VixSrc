@@ -858,6 +858,13 @@ final class CatalogViewModel {
             // After `load`, whose own cleanup would close the session this item plays from.
             let sessionID = remux.id
             playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
+            // Apple's player gave up on the stream: play the file in mpv now instead of waiting on 0:00.
+            playerManager.onLocalStreamFailed = { [weak self] in
+                guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url else { return }
+                RemuxLog.shared.add("Apple player couldn’t play this file; using mpv for it")
+                self.remuxFallbackURLs.insert(source.url)
+                self.loadNativeSource(at: self.selectedNativeSourceIndex)
+            }
             remuxSessionID = sessionID
             watchRemuxStart(source: source, sessionID: sessionID)
         } else if source.usesMPV {
