@@ -12,6 +12,11 @@ enum Torrentio {
         let url: URL
         /// Release name and file name, for matching subtitles to this file.
         var release = ""
+        /// The file's size in bytes, from Torrentio's listing.
+        var sizeBytes: Int64?
+        /// Whether Apple's player can take this file, judged from its release name (the file itself is only
+        /// known once it's opened): H.264 or HEVC, and not 10-bit H.264.
+        var appleCompatible = false
     }
 
     static let base = "https://torrentio.strem.fun"
@@ -135,8 +140,26 @@ enum Torrentio {
         let parts: [String?] = [resolution.isEmpty ? "Unknown quality" : resolution, sourceTag, codec, audio, size,
                                 foreign ? "Multi-language" : nil]
         let label = parts.compactMap { $0 }.joined(separator: " · ")
-        return Candidate(source: Source(name: label, url: url, release: text),
+        let tenBit = matches("\\b(10[\\s._-]?bit|Hi10P?)\\b", text)
+        let appleCompatible = codec == "HEVC" || (codec == "H.264" && !tenBit)
+        return Candidate(source: Source(name: label, url: url, release: text, sizeBytes: size.flatMap(bytes(of:)),
+                                        appleCompatible: appleCompatible),
                          foreign: foreign, rank: rank, order: order)
+    }
+
+    /// "3.67 GB" → bytes (Torrentio counts in powers of 1024).
+    static func bytes(of size: String) -> Int64? {
+        let text = size.trimmingCharacters(in: .whitespaces).uppercased()
+        let number = text.filter { $0.isNumber || $0 == "." }
+        let powers: [Character: Double] = ["K": 1, "M": 2, "G": 3, "T": 4]
+        guard let value = Double(number), let unit = text.first(where: { $0.isLetter }) else { return nil }
+        let bytes = value * pow(1024, powers[unit] ?? 0)
+        return bytes.isFinite && bytes > 0 ? Int64(bytes) : nil
+    }
+    /// Average bitrate of the file in megabits a second, for a title that runs `minutes`.
+    static func megabitsPerSecond(bytes: Int64?, minutes: Int?) -> Double? {
+        guard let bytes, let minutes, minutes > 0 else { return nil }
+        return Double(bytes) * 8 / (Double(minutes) * 60) / 1_000_000
     }
 
     static func isForeign(text: String, languages: String) -> Bool {

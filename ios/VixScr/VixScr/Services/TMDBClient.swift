@@ -103,6 +103,15 @@ actor TMDBClient {
         return id
     }
 
+    /// A movie's length in minutes, or a show's usual episode length (for an episode TMDB has no length for).
+    func runtimeMinutes(type: MediaItem.MediaType, tmdbId: String, credential: String) async -> Int? {
+        guard let data = try? await request("/\(type.rawValue)/\(tmdbId)", credential: credential),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let runtime = json["runtime"] as? Int, runtime > 0 { return runtime }
+        if let usual = (json["episode_run_time"] as? [Int])?.first(where: { $0 > 0 }) { return usual }
+        return nil
+    }
+
     /// Anime sites use their own IDs. Match a TMDB series only on title and full air date.
     func animeIMDbID(identity: AnimeIdentity, credential: String) async -> String? {
         guard let aired = identity.aired, let title = identity.titles.first else { return nil }

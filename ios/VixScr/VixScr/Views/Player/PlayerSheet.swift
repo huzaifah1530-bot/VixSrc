@@ -138,7 +138,7 @@ struct PlayerSheet: View {
             .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .sheet(isPresented: $showSourcePicker) {
                 SourcePickerSheet(
-                    names: viewModel.nativeSources.map(\.name),
+                    entries: viewModel.sourceMenuEntries,
                     selectedIndex: viewModel.selectedNativeSourceIndex,
                     onSelect: { viewModel.switchNativeSource(to: $0) }
                 )
@@ -254,8 +254,8 @@ struct PlayerSheet: View {
 
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
-        options.sources = viewModel.nativeSources.enumerated().map {
-            PlayerOptions.Choice(id: $0.offset, title: $0.element.name, section: "Source")
+        options.sources = viewModel.sourceMenuEntries.map {
+            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing)
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
         options.sourceLabel = "Source"
@@ -407,34 +407,52 @@ struct NextEpisodeButton: View {
 /// Scrollable list of a title's sources. Its rows only change when the
 /// sources do, so it keeps its scroll position while the video plays.
 struct SourcePickerSheet: View {
-    let names: [String]
+    let entries: [SourceMenuEntry]
     let selectedIndex: Int
     let onSelect: (Int) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    /// The entries in their groups (they arrive ordered by group).
+    private var groups: [SourceMenuGroup] {
+        var result: [SourceMenuGroup] = []
+        for entry in entries {
+            if let last = result.indices.last, result[last].title == entry.section {
+                result[last].rows.append(entry)
+            } else {
+                result.append(SourceMenuGroup(title: entry.section, rows: [entry]))
+            }
+        }
+        return result
+    }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 List {
-                    ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                        Button {
-                            if index != selectedIndex { onSelect(index) }
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(.blue)
-                                    .opacity(index == selectedIndex ? 1 : 0)
-                                    .frame(width: 20)
-                                Text(name)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
+                    ForEach(groups) { group in
+                        Section {
+                            ForEach(group.rows) { entry in
+                                Button {
+                                    if entry.id != selectedIndex { onSelect(entry.id) }
+                                    dismiss()
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(.blue)
+                                            .opacity(entry.id == selectedIndex ? 1 : 0)
+                                            .frame(width: 20)
+                                        SourceRowLabel(title: entry.title, trailing: entry.trailing)
+                                            .foregroundStyle(.primary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .accessibilityAddTraits(entry.id == selectedIndex ? .isSelected : [])
+                                .id(entry.id)
                             }
-                            .contentShape(Rectangle())
+                        } header: {
+                            if groups.count > 1 { Text(group.title) }
                         }
-                        .accessibilityAddTraits(index == selectedIndex ? .isSelected : [])
-                        .id(index)
                     }
                 }
                 .onAppear { proxy.scrollTo(selectedIndex, anchor: .center) }

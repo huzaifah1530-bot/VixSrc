@@ -763,8 +763,26 @@ final class CatalogViewModel {
         return SourcePreferences.closest(in: nativeSources, to: preference) ?? 0
     }
 
+    /// The source list as the player shows it: grouped and with bitrates (see `SourceMenu`). Kept until the
+    /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
+    var sourceMenuEntries: [SourceMenuEntry] {
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(sourceMenuRevision)"
+        if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
+        var remembered: SourcePreference?
+        if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
+           saved.server == SourcePreferences.serverKey(server.base) {
+            remembered = saved
+        }
+        let entries = SourceMenu.entries(for: nativeSources, remembered: remembered)
+        sourceMenuCache = (signature, entries)
+        return entries
+    }
+    @ObservationIgnored private var sourceMenuCache: (signature: String, entries: [SourceMenuEntry])?
+    @ObservationIgnored private var sourceMenuRevision = 0
+
     /// The viewer chose `source`: remember it for this movie / show.
     private func rememberSource(_ source: StreamURLExtractor.ResolvedStream) {
+        sourceMenuRevision += 1
         guard let key = sourcePreferenceKey, let server = activeServer else { return }
         SourcePreferences.save(SourcePreference(server: SourcePreferences.serverKey(server.base), name: source.name,
                                                 release: String(source.release.prefix(1000))), for: key)
@@ -1182,6 +1200,7 @@ final class CatalogViewModel {
         let credential = store.credential
         let client = client
         let serverName = currentServerName
+        let episodeMinutes = selectedEpisode?.runtime
         isResolvingStream = true
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
@@ -1190,9 +1209,13 @@ final class CatalogViewModel {
                 }
                 async let subtitles = Torrentio.openSubtitles(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
                 async let subdl = SubDL.search(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
+                // The title's length, to turn each file's size into a bitrate.
+                async let runtime = CatalogViewModel.runtimeMinutes(client: client, type: type, tmdbId: tmdbId,
+                                                        credential: credential, episodeMinutes: episodeMinutes)
                 let found = try await Torrentio.sources(imdbId: imdb, season: numbers?.season, episode: numbers?.episode, token: token)
                 let subtitleList = await subtitles
                 let subdlList = await subdl
+                let minutes = await runtime
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 guard !found.isEmpty else {
                     throw UserFacingError("Real-Debrid has no cached copy of this yet. Try another server.")
@@ -1203,6 +1226,8 @@ final class CatalogViewModel {
                 self.nativeSources = found.map {
                     var stream = StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
                     stream.release = $0.release
+                    stream.bitrateMbps = Torrentio.megabitsPerSecond(bytes: $0.sizeBytes, minutes: minutes)
+                    stream.appleCompatible = $0.appleCompatible
                     return stream
                 }
                 let start = self.preferredSourceIndex()
@@ -1216,6 +1241,13 @@ final class CatalogViewModel {
                     ? TorrentioTrust.explanation : "\(serverName): \(error.localizedDescription)"
             }
         }
+    }
+
+    /// The title's length in minutes: the episode's own when TMDB has it, else the show's usual one.
+    private static func runtimeMinutes(client: TMDBClient, type: MediaItem.MediaType, tmdbId: String,
+                                       credential: String, episodeMinutes: Int?) async -> Int? {
+        if type == .tv, let episodeMinutes, episodeMinutes > 0 { return episodeMinutes }
+        return await client.runtimeMinutes(type: type, tmdbId: tmdbId, credential: credential)
     }
 
     /// Gets Real-Debrid's playable link for a listed file, then plays it.
@@ -1247,6 +1279,8 @@ final class CatalogViewModel {
                 var stream = StreamURLExtractor.ResolvedStream(id: pendingID, name: pending.name, url: url)
                 stream.usesMPV = true
                 stream.release = pending.release
+                stream.bitrateMbps = self.nativeSources[index].bitrateMbps
+                stream.appleCompatible = self.nativeSources[index].appleCompatible
                 stream.subtitles = Torrentio.subdlSubtitles(self.torrentioSubDL, for: pending.release)
                     + Torrentio.subtitles(self.torrentioSubtitles, for: pending.release)
                 self.nativeSources[index] = stream

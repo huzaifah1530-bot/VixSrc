@@ -22,6 +22,11 @@ struct StreamURLExtractor {
         var usesMPV = false
         /// Release and file name (Torrentio), for matching a remembered source.
         var release = ""
+        /// Torrentio files only: the file's average bitrate (size over the title's runtime), in Mbps.
+        var bitrateMbps: Double? = nil
+        /// Torrentio files only: whether Apple's player can take it (see `Torrentio.Source.appleCompatible`).
+        /// nil for every other server's streams.
+        var appleCompatible: Bool? = nil
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.id == rhs.id && lhs.name == rhs.name && lhs.url == rhs.url &&

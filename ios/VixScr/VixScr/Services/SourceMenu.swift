@@ -1,0 +1,62 @@
+import Foundation
+
+/// One row of the source list.
+struct SourceMenuEntry: Identifiable, Equatable {
+    /// Index in the view model's `nativeSources`.
+    let id: Int
+    let title: String
+    /// The file's bitrate ("8.4 Mbps"), kept apart from the title so it stays in view while a long title scrolls.
+    let trailing: String?
+    let section: String
+}
+
+/// Entries under one heading.
+struct SourceMenuGroup: Identifiable {
+    let title: String
+    var rows: [SourceMenuEntry]
+    var id: String { title }
+}
+
+/// How Torrentio's files are listed: the one the viewer last used (or the closest to it), then the files
+/// segments can be found in, then the ones they can't. Other servers' sources are one plain list.
+enum SourceMenu {
+    static let plain = "Source"
+    static let lastUsed = "Last used"
+    static let closestMatch = "Closest match"
+    static let supported = "Segments supported"
+    static let unsupported = "Segments not supported"
+
+    static func bitrateText(_ mbps: Double?) -> String? {
+        guard let mbps, mbps.isFinite, mbps > 0 else { return nil }
+        return mbps < 10 ? String(format: "%.1f Mbps", mbps) : String(format: "%.0f Mbps", mbps)
+    }
+
+    /// Whether the viewer's recorded segments can be found in this file as things stand: Apple's player with
+    /// a codec it takes. (mpv plays everything else, and segments aren't searched there yet. This is the one
+    /// place to widen as more kinds of file are covered.)
+    static func segmentsSupported(_ source: StreamURLExtractor.ResolvedStream) -> Bool {
+        RemuxService.enabled && source.appleCompatible == true
+    }
+
+    /// `remembered`: the source last chosen for this title on this server, if any.
+    static func entries(for sources: [StreamURLExtractor.ResolvedStream], remembered: SourcePreference?) -> [SourceMenuEntry] {
+        func entry(_ index: Int, _ section: String) -> SourceMenuEntry {
+            SourceMenuEntry(id: index, title: sources[index].name, trailing: bitrateText(sources[index].bitrateMbps), section: section)
+        }
+        // Only Torrentio's files know whether Apple's player takes them.
+        guard sources.contains(where: { $0.appleCompatible != nil }) else {
+            return sources.indices.map { entry($0, plain) }
+        }
+        var result: [SourceMenuEntry] = []
+        var featured: Int?
+        if let remembered, let index = SourcePreferences.closest(in: sources, to: remembered) {
+            let same = SourcePreferences.similarity(name: sources[index].name, release: sources[index].release, to: remembered) >= 1000
+            featured = index
+            result.append(entry(index, same ? lastUsed : closestMatch))
+        }
+        let rest = sources.indices.filter { $0 != featured }
+        result += rest.filter { segmentsSupported(sources[$0]) }.map { entry($0, supported) }
+        result += rest.filter { !segmentsSupported(sources[$0]) }.map { entry($0, unsupported) }
+        return result
+    }
+}

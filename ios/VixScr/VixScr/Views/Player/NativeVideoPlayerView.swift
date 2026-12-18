@@ -1024,6 +1024,8 @@ struct PlayerOptions {
         let title: String
         /// Menu group, e.g. "Subtitled" / "Dubbed", or "Source".
         let section: String
+        /// Shown fixed at the right of the row (a source's bitrate).
+        var trailing: String? = nil
     }
 
     var sources: [Choice] = []

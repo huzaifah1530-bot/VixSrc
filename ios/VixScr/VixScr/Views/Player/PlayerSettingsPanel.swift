@@ -181,7 +181,8 @@ struct PlayerSettingsPanel: View {
             ForEach(sections, id: \.self) { section in
                 if sections.count > 1 { sectionHeader(section) }
                 ForEach(options.sources.filter { $0.section == section }) { choice in
-                    choiceRow(choice.title, selected: choice.id == options.selectedSource) {
+                    choiceRow(choice.title, selected: choice.id == options.selectedSource,
+                              trailing: choice.trailing, scrolls: true) {
                         options.onSelectSource(choice.id)
                         onClose()
                     }
@@ -311,17 +312,23 @@ struct PlayerSettingsPanel: View {
         .buttonStyle(PanelRowStyle())
     }
 
-    private func choiceRow(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    /// `scrolls`: one line that scrolls when it doesn't fit, with `trailing` fixed at the right (the source list).
+    private func choiceRow(_ title: String, selected: Bool, trailing: String? = nil, scrolls: Bool = false,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 14, weight: .bold))
                     .opacity(selected ? 1 : 0)
                     .frame(width: 24)
-                Text(title)
-                    .font(.body)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
+                if scrolls {
+                    SourceRowLabel(title: title, trailing: trailing)
+                } else {
+                    Text(title)
+                        .font(.body)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
