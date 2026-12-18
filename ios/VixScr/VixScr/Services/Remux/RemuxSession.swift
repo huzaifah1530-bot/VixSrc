@@ -886,7 +886,7 @@ final class RemuxSession: @unchecked Sendable {
     /// True when the packet belongs to a later segment and was kept for it.
     @discardableResult
     private func routeAudio(_ packet: UnsafeMutablePointer<AVPacket>, owned: Bool, output: Output,
-                            segmentStart: Double, nextStart: Double?) {
+                            segmentStart: Double, nextStart: Double?) -> Bool {
         func release() {
             av_packet_unref(packet)
             if owned {
