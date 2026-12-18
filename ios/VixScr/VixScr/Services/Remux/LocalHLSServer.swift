@@ -64,9 +64,7 @@ final class LocalHLSServer: @unchecked Sendable {
 
     func start() async throws -> UInt16 {
         // Every new file logs its first requests again.
-        lock.lock()
-        loggedRequests = 0
-        lock.unlock()
+        resetRequestLog()
         if let existing = runningPort() { return existing }
 
         let parameters = NWParameters.tcp
@@ -236,6 +234,13 @@ final class LocalHLSServer: @unchecked Sendable {
     /// The first requests after the server (re)starts go in the Player log, so a stream that never starts can
     /// be told apart from one that was never asked for.
     private var loggedRequests = 0
+    /// (Locking has to stay out of async functions.)
+    private func resetRequestLog() {
+        lock.lock()
+        loggedRequests = 0
+        lock.unlock()
+    }
+
     private func logRequest(_ text: String) {
         lock.lock()
         loggedRequests += 1
