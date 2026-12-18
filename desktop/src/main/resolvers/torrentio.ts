@@ -146,6 +146,14 @@ function isForeign(text: string, languages: string): boolean {
   return FOREIGN_TAGS.test(text)
 }
 
+/** "3.67 GB" → bytes (Torrentio counts in powers of 1024). */
+function sizeToBytes(size: string | undefined): number | undefined {
+  const m = /^([\d.]+)\s*([KMGT])B$/i.exec((size ?? '').trim())
+  if (!m) return undefined
+  const bytes = Number(m[1]) * 1024 ** ('KMGT'.indexOf(m[2].toUpperCase()) + 1)
+  return Number.isFinite(bytes) && bytes > 0 ? Math.round(bytes) : undefined
+}
+
 function describe(s: TorrentioStream, order: number) {
   const lines = (s.title ?? '').split('\n').map(l => l.trim()).filter(Boolean)
   const infoAt = lines.findIndex(l => /💾|👤/u.test(l))
@@ -178,6 +186,7 @@ function describe(s: TorrentioStream, order: number) {
     ext,
     foreign,
     release: text,
+    sizeBytes: sizeToBytes(size),
     label: [resolution || 'Unknown quality', source?.label, codec, audioTag, size, foreign ? 'Multi-language' : undefined].filter(Boolean).join(' · '),
     // Resolution first, then how the release was made (BluRay > WEB-DL >
     // WEBRip > HDTV), then audio Chromium plays as it is and video codec.
@@ -240,7 +249,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
       const id = `torrentio:${++nextId}`
       const format: ResolvedStream['format'] = d.ext === 'mkv' ? 'mkv' : d.ext === 'webm' ? 'webm' : 'mp4'
       links.set(id, { link: st.url!, format, release: d.release })
-      return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format, release: d.release } satisfies ResolvedStream
+      return { id, name: d.label, url: id, requestHeaders: {}, subtitles: [], debrid: true, format, release: d.release, sizeBytes: d.sizeBytes } satisfies ResolvedStream
     })
 }
 

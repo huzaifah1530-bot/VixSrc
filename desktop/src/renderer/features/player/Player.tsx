@@ -30,6 +30,8 @@ import { CaptionOffsetControl } from '../titlesettings/CaptionOffsetControl'
 import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
 import { useRecorderRequest } from '../titlesettings/recorderRequest'
 import { useDockLayout } from './useDockLayout'
+import { torrentioSections } from './sourceMenu'
+import { serverKey } from '@shared/sync'
 
 type Caption =
   | { kind: 'off' }
@@ -701,6 +703,15 @@ export function Player() {
     return { sub, dub, other }
   }, [p.sources])
 
+  // The source last chosen for this title on this server, for the source list's first group.
+  const sourcePrefs = useSettings(s => s.sourcePrefs)
+  const rememberedSource = useMemo(() => {
+    const server = servers[p.serverIndex]
+    if (!p.item || p.kind !== 'tmdb' || !server) return null
+    const pref = sourcePrefs?.[`${p.item.type}:${p.item.tmdbId}`]
+    return pref && pref.server === serverKey(server.base) ? pref : null
+  }, [p.item, p.kind, p.serverIndex, servers, sourcePrefs])
+
   const qualityLabel = source ? (source.quality ? `${source.quality}${source.audio ? ' · ' + source.audio : ''}` : source.name) : 'Quality'
   const captionSizeLabel = CAPTION_SIZES.find(c => c.v === captionScale)?.label ?? 'Medium'
 
@@ -730,10 +741,12 @@ export function Player() {
   const settingsPages: SettingsPage[] = [
     ...(p.sources.length > 1 ? [{
       id: 'quality', icon: 'quality' as const, label: p.kind === 'anime' ? 'Quality' : 'Source', value: qualityLabel,
-      sections: (['sub', 'dub', 'other'] as const).filter(g => grouped[g].length > 0).map(g => ({
-        title: g === 'other' ? undefined : g === 'sub' ? 'Subtitled' : 'Dubbed',
-        choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
-      }))
+      sections: p.sources.some(s => s.debrid)
+        ? torrentioSections(p.sources, rememberedSource, p.sourceIndex, p.rejected, i => { save(); p.selectSource(i) })
+        : (['sub', 'dub', 'other'] as const).filter(g => grouped[g].length > 0).map(g => ({
+          title: g === 'other' ? undefined : g === 'sub' ? 'Subtitled' : 'Dubbed',
+          choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
+        }))
     }] : []),
     {
       id: 'server', icon: 'server', label: 'Server', value: servers[p.serverIndex]?.name,

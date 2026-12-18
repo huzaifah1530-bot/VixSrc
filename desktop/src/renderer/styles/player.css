@@ -249,3 +249,15 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 .spinner.small { width: 13px; height: 13px; border-width: 2px; }
 .recorder select.text-input { min-width: 0; }
 
+/* Source list: the description scrolls when it doesn't fit; the bitrate stays at the right. */
+.source-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+.source-label-box { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.source-label-text { display: inline-block; white-space: nowrap; }
+.source-label-text.is-scrolling { animation: source-scroll var(--dur) ease-in-out infinite; }
+.source-label-rate { flex: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+@keyframes source-scroll {
+  0%, 20% { transform: translateX(0); }
+  50%, 70% { transform: translateX(calc(var(--shift) * -1)); }
+  100% { transform: translateX(0); }
+}
+@media (prefers-reduced-motion: reduce) { .source-label-text.is-scrolling { animation: none; } }

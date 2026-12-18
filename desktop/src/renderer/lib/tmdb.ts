@@ -28,6 +28,17 @@ export function tmdb<T>(path: string, params: Record<string, string | number | u
   return window.vela.tmdb(path, params, credential) as Promise<T>
 }
 
+/** A movie's length, an episode's, or the show's usual episode length, in minutes (null when TMDB has none). */
+export async function runtimeMinutes(item: Pick<MediaItem, 'type' | 'tmdbId'>, tv: { season: number; episode: number } | null): Promise<number | null> {
+  try {
+    if (item.type === 'movie') return (await tmdb<{ runtime?: number | null }>(`/movie/${item.tmdbId}`))?.runtime || null
+    const episode = tv ? await tmdb<{ runtime?: number | null }>(`/tv/${item.tmdbId}/season/${tv.season}/episode/${tv.episode}`).catch(() => null) : null
+    if (episode?.runtime) return episode.runtime
+    const show = await tmdb<{ episode_run_time?: number[] }>(`/tv/${item.tmdbId}`)
+    return show?.episode_run_time?.find(m => m > 0) ?? null
+  } catch { return null }
+}
+
 /** TMDB has no anime type: Animation (16) + Japanese language or origin. */
 export function isAnimeRaw(raw: RawTmdbItem) {
   return !!raw.genre_ids?.includes(16) && (raw.original_language === 'ja' || !!raw.origin_country?.includes('JP'))

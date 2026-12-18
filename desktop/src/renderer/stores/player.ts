@@ -6,7 +6,7 @@ import type { AnimeDetails, AnimeEpisode, MediaItem, ResolvedStream } from '@sha
 import { isTorrentio, useSettings } from './settings'
 import { useLibrary } from './library'
 import { toast } from './ui'
-import { animeSlug, tmdb } from '@/lib/tmdb'
+import { animeSlug, runtimeMinutes, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
 import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 import { titleSettingsOf } from './titleSettings'
@@ -170,10 +170,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const ids = await tmdb<{ imdb_id?: string | null }>(`/${item.type}/${item.tmdbId}/external_ids`)
       if (gen !== generation) return
       if (!ids?.imdb_id) throw new Error('TMDB has no IMDb id for this title, which Torrentio needs.')
-      const sources = item.type === 'tv' && tv
-        ? await window.vela.torrentio.streams(ids.imdb_id, tv.season, tv.episode)
-        : await window.vela.torrentio.streams(ids.imdb_id)
+      // The title's length turns each file's size into a bitrate for the list.
+      const [listed, minutes] = await Promise.all([
+        item.type === 'tv' && tv
+          ? window.vela.torrentio.streams(ids.imdb_id, tv.season, tv.episode)
+          : window.vela.torrentio.streams(ids.imdb_id),
+        runtimeMinutes(item, tv)
+      ])
       if (gen !== generation) return
+      const sources = listed.map(s => (s.sizeBytes && minutes ? { ...s, mbps: (s.sizeBytes * 8) / (minutes * 60) / 1e6 } : s))
       if (!sources.length) throw new Error('Real-Debrid has no cached copy of this yet. Try another server.')
       set({ resolving: false, status: null, sources })
       loadSource(preferredIndex(sources))

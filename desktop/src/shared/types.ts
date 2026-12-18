@@ -95,6 +95,10 @@ export interface ResolvedStream {
   debrid?: boolean
   /** Release and file name (Torrentio), for matching a remembered source. */
   release?: string
+  /** Torrentio: the file's size, from the listing. */
+  sizeBytes?: number
+  /** Torrentio: the file's average bitrate in Mbps (size over the title's runtime), set by the player. */
+  mbps?: number
 }
 
 /** The source a viewer last chose for a movie or show (see shared/sourceMatch.ts). */
