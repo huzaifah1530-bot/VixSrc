@@ -1031,6 +1031,8 @@ final class VideoPlayerManager {
                 detection = segmentDetector == nil
                     ? "can’t search (no usable picture or sound fingerprint)"
                     : "searching for \(searchingSegmentIDs.count) (\(wantsSound ? "sound" : "picture") matching)"
+            } else if mpv != nil, let url = currentURL, url.host != "127.0.0.1" {
+                detection = startScanSearch(targets: targets, url: url)
             } else {
                 detection = "can’t search in the built-in player: \(targets.count) segment(s) are only found in Apple’s player"
             }
@@ -1065,9 +1067,68 @@ final class VideoPlayerManager {
     }
 
     private func stopRecordedDetection() {
+        scanTask?.cancel()
+        scanTask = nil
+        if let id = scanSessionID {
+            scanSessionID = nil
+            RemuxService.shared.close(id)
+        }
         segmentDetector?.stop()
         segmentDetector = nil
         searchingSegmentIDs = []
+    }
+
+    @ObservationIgnored private var scanTask: Task<Void, Never>?
+    @ObservationIgnored private var scanSessionID: String?
+
+    /// mpv plays this file, so its frames and sound aren't ours to read. The segments are looked for by
+    /// reading the file through a second repackaging session instead (see `SegmentScanner`), which works
+    /// whatever player is on screen. Returns what to say in the Player log.
+    private func startScanSearch(targets: [SegmentDetector.Target], url: URL) -> String {
+        guard SegmentScanSetting.current != .off else {
+            return "not searching: “Find segments in mpv” is off (Settings › Servers)"
+        }
+        guard let detector = SegmentDetector(targets: targets, pictureAvailable: true, onMatch: { [weak self] id, start, speed in
+            self?.recordedSegmentFound(id, start: start, speed: speed)
+        }) else { return "can’t search (no usable picture or sound fingerprint)" }
+        segmentDetector = detector
+        searchingSegmentIDs = detector.searching
+
+        let hints = targets.map { $0.segment.sourceStart + $0.segment.duration / 2 }
+        let length = duration
+        var languages = ["en"]
+        if let code = titleAudioLanguage { languages.insert(code, at: 0) }
+        let preferred = languages
+        let first = max(0, (hints.min() ?? 0) - 20)
+        let wifiOnly = SegmentScanSetting.current == .wifiOnly
+        scanTask = Task { @MainActor [weak self] in
+            if wifiOnly, await NetworkCost.isExpensive() {
+                RemuxLog.shared.add("segments: not searching on mobile data (Settings › Servers › Find segments in mpv)")
+                self?.searchingSegmentIDs = []
+                return
+            }
+            do {
+                let opened = try await RemuxService.shared.open(url: url, preferredLanguages: preferred, startPosition: first, role: .scanner)
+                guard let self, !Task.isCancelled else {
+                    RemuxService.shared.close(opened.id)
+                    return
+                }
+                self.scanSessionID = opened.id
+                let reader = HLSStreamReader(url: opened.playlist, requestHeaders: [:], audioLanguage: nil,
+                                             timelineBase: RemuxSession.timelineBase)
+                await SegmentScanner(detector: detector, reader: reader, duration: length, hints: hints).run()
+                if self.scanSessionID == opened.id {
+                    self.scanSessionID = nil
+                    RemuxService.shared.close(opened.id)
+                }
+                self.searchingSegmentIDs = detector.searching
+            } catch {
+                guard !Task.isCancelled else { return }
+                RemuxLog.shared.add("segments: can’t search this file (\(error.localizedDescription))")
+                self?.searchingSegmentIDs = []
+            }
+        }
+        return "searching for \(detector.searching.count) by reading the file (\(detector.wantsSound ? "sound" : "picture") matching)"
     }
 
     func rawPlay() { player?.play(); mpv?.setPaused(false); isPlaying = true }

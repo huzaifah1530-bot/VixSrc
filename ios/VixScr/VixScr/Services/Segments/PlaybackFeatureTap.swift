@@ -106,16 +106,31 @@ final class SegmentDetector {
     private var visual: [UUID: VisualMatcher] = [:]
     /// One matcher per speed in `SegmentSpeeds`.
     private var audio: [UUID: [AudioMatcher]] = [:]
-    private let tap: PlaybackFeatureTap
+    private let tap: PlaybackFeatureTap?
     /// (segment, start in this video, speed: its length here is the recorded length × speed).
     private let onMatch: (UUID, Double, Double) -> Void
     private var names: [UUID: String] = [:]
     private var reportTask: Task<Void, Never>?
     /// Segments still being looked for.
     private(set) var searching: Set<UUID> = []
+    /// Whether any segment is looked for by picture / by sound (so a scanner knows what to read).
+    var wantsPicture: Bool { !visual.isEmpty }
+    var wantsSound: Bool { !audio.isEmpty }
 
-    init?(item: AVPlayerItem, targets: [Target], audioFeed: HLSAudioFeed?,
-          onMatch: @escaping (UUID, Double, Double) -> Void) {
+    /// Matches fed to it by hand (`feed`), not taken from a playing item: used by `SegmentScanner`, which
+    /// reads the stream itself, so it works whatever player is on screen.
+    convenience init?(targets: [Target], pictureAvailable: Bool, onMatch: @escaping (UUID, Double, Double) -> Void) {
+        self.init(item: nil, targets: targets, audioFeed: nil, soundAvailable: true, pictureAvailable: pictureAvailable, onMatch: onMatch)
+    }
+
+    convenience init?(item: AVPlayerItem, targets: [Target], audioFeed: HLSAudioFeed?,
+                      onMatch: @escaping (UUID, Double, Double) -> Void) {
+        self.init(item: item, targets: targets, audioFeed: audioFeed, soundAvailable: audioFeed != nil,
+                  pictureAvailable: true, onMatch: onMatch)
+    }
+
+    private init?(item: AVPlayerItem?, targets: [Target], audioFeed: HLSAudioFeed?, soundAvailable: Bool,
+                  pictureAvailable: Bool, onMatch: @escaping (UUID, Double, Double) -> Void) {
         var visualMatchers: [UUID: VisualMatcher] = [:]
         var audioMatchers: [UUID: [AudioMatcher]] = [:]
         var pending: Set<UUID> = []
@@ -124,11 +139,11 @@ final class SegmentDetector {
             guard let method = target.segment.effectiveDetection else { continue }
             let confidence = target.segment.matchConfidence
             var usable = false
-            if method.usesVisual, let matcher = VisualMatcher(print: target.print, confidence: confidence) {
+            if method.usesVisual, pictureAvailable, let matcher = VisualMatcher(print: target.print, confidence: confidence) {
                 visualMatchers[target.segment.id] = matcher
                 usable = true
             }
-            if method.usesAudio, audioFeed != nil {
+            if method.usesAudio, soundAvailable {
                 let matchers = SegmentSpeeds.all.compactMap { AudioMatcher(print: target.print, confidence: confidence, speed: $0) }
                 if !matchers.isEmpty {
                     audioMatchers[target.segment.id] = matchers
@@ -141,16 +156,20 @@ final class SegmentDetector {
             }
         }
         guard !pending.isEmpty else { return nil }
-        tap = PlaybackFeatureTap(item: item, visual: !visualMatchers.isEmpty,
-                                 audioFeed: audioMatchers.isEmpty ? nil : audioFeed, speeds: SegmentSpeeds.all)
+        if let item {
+            tap = PlaybackFeatureTap(item: item, visual: !visualMatchers.isEmpty,
+                                     audioFeed: audioMatchers.isEmpty ? nil : audioFeed, speeds: SegmentSpeeds.all)
+        } else {
+            tap = nil
+        }
         self.onMatch = onMatch
         visual = visualMatchers
         audio = audioMatchers
         searching = pending
         self.names = names
-        tap.onVisual = { [weak self] sample in self?.handle(sample) }
-        tap.onAudio = { [weak self] index, codes in self?.handle(codes, speedIndex: index) }
-        tap.start()
+        tap?.onVisual = { [weak self] sample in self?.handle(sample) }
+        tap?.onAudio = { [weak self] index, codes in self?.handle(codes, speedIndex: index) }
+        tap?.start()
         // Every minute it's still looking, the Player log says how close it has come, so a miss can be explained.
         reportTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -161,8 +180,16 @@ final class SegmentDetector {
         }
     }
 
+    /// The playhead jumped. (Not for a scanner, which reads the stream on its own: the viewer scrubbing the
+    /// player doesn't change what it reads.)
     func noteSeek() {
-        tap.noteSeek()
+        guard tap != nil else { return }
+        beginNewStretch()
+    }
+
+    /// What was seen so far doesn't continue into what comes next.
+    func beginNewStretch() {
+        tap?.noteSeek()
         for id in visual.keys { visual[id]?.reset() }
         for id in audio.keys {
             guard var list = audio[id] else { continue }
@@ -174,14 +201,14 @@ final class SegmentDetector {
     func stop() {
         reportTask?.cancel()
         reportTask = nil
-        tap.stop()
+        tap?.stop()
         visual.removeAll()
         audio.removeAll()
         searching.removeAll()
     }
 
     /// "Skip Opening: not found yet, picture 19 bits off (a match needs ≤ 10), sound 41 % wrong (needs ≤ 30 %)".
-    private func report() {
+    func report() {
         for id in searching {
             var parts: [String] = []
             if let matcher = visual[id], matcher.closest != Int.max {
@@ -194,6 +221,12 @@ final class SegmentDetector {
             RemuxLog.shared.add("\(names[id] ?? "segment"): not found yet, " + (parts.isEmpty ? "nothing comparable seen yet" : parts.joined(separator: ", ")))
         }
     }
+
+    /// A picture sample read by the scanner (see `SegmentScanner`).
+    func feed(_ sample: VisualSample) { handle(sample) }
+
+    /// Sound codes read by the scanner, made at `SegmentSpeeds.all[speedIndex]`.
+    func feed(_ codes: [AudioCode], speedIndex: Int) { handle(codes, speedIndex: speedIndex) }
 
     private func handle(_ sample: VisualSample) {
         for id in Array(visual.keys) {
@@ -225,7 +258,7 @@ final class SegmentDetector {
         onMatch(id, start, speed)
         if searching.isEmpty {
             reportTask?.cancel()
-            tap.stop()
+            tap?.stop()
         }
     }
 }

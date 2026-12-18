@@ -15,6 +15,8 @@ final class RemuxService: @unchecked Sendable {
     enum Role: Sendable {
         case playback
         case recorder
+        /// Reads a stretch of the file for segment search while another player plays it.
+        case scanner
     }
 
     struct Opened: Sendable {
@@ -39,7 +41,8 @@ final class RemuxService: @unchecked Sendable {
     /// file can't be played this way; callers then use mpv (or another server).
     func open(url: URL, preferredLanguages: [String], startPosition: Double = 0, role: Role = .playback) async throws -> Opened {
         let port = try await LocalHLSServer.shared.start()
-        let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages, startPosition: startPosition)
+        let session = try await RemuxSession.open(url: url, preferredLanguages: preferredLanguages, startPosition: startPosition,
+                                                   scanOnly: role == .scanner)
         for stale in replaceSessions(role, with: session) { stale.close() }
         let base = "http://127.0.0.1:\(port)/\(LocalHLSServer.shared.secret)/\(session.id)"
         guard let playlist = URL(string: "\(base)/index.m3u8") else {
@@ -49,7 +52,7 @@ final class RemuxService: @unchecked Sendable {
         let subtitles = session.plan.subtitles.compactMap { track in
             URL(string: "\(base)/sub\(track.ordinal).vtt").map { Opened.Subtitle(label: track.label, url: $0) }
         }
-        RemuxLog.shared.add("ready\(role == .recorder ? " for the recorder" : ""): \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
+        RemuxLog.shared.add("ready\(role == .recorder ? " for the recorder" : role == .scanner ? " for segment search" : ""): \(session.plan.segments.count) segments, \(subtitles.count) subtitle tracks")
         let sound = session.plan.hasSoundStream ? URL(string: "\(base)/audio.m3u8") : nil
         return Opened(id: session.id, playlist: playlist, plan: session.plan, subtitles: subtitles, soundPlaylist: sound)
     }
@@ -76,7 +79,7 @@ final class RemuxService: @unchecked Sendable {
         lock.unlock()
         if let entry {
             entry.session.close()
-            RemuxLog.shared.add(entry.role == .recorder ? "recorder closed" : "closed")
+            RemuxLog.shared.add(entry.role == .recorder ? "recorder closed" : entry.role == .scanner ? "segment search closed" : "closed")
         }
     }
 }

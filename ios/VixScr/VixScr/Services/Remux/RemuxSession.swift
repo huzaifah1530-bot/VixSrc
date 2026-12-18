@@ -204,6 +204,11 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Set before the worker starts.
     private var startPosition = 0.0
+    /// Made for segment search, not playback: MPEG-TS even for HEVC (so HLSStreamReader can read picture and
+    /// sound), no subtitles, and little made ahead of what is asked for.
+    private var scanOnly = false
+    private var lookaheadSegments: Int { scanOnly ? 2 : Self.lookahead }
+    private var budgetBytes: Int { scanOnly ? 40 * 1024 * 1024 : Self.byteBudget }
 
     private init(url: URL, preferredLanguages: [String]) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -215,9 +220,10 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Opens `url`, works out the segments, and starts the worker. Throws when
     /// the Apple player can't play the file; the caller then falls back to mpv.
-    static func open(url: URL, preferredLanguages: [String], startPosition: Double = 0) async throws -> RemuxSession {
+    static func open(url: URL, preferredLanguages: [String], startPosition: Double = 0, scanOnly: Bool = false) async throws -> RemuxSession {
         let session = RemuxSession(url: url, preferredLanguages: preferredLanguages)
         session.startPosition = startPosition
+        session.scanOnly = scanOnly
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let thread = Thread { session.run(continuation) }
             thread.name = "vela.remux"
@@ -318,7 +324,7 @@ final class RemuxSession: @unchecked Sendable {
                let profile = Self.dolbyVisionProfile(of: parameters), profile == 5 {
                 throw RemuxError.unsupported("Dolby Vision profile 5")
             }
-            plan.fragmentedMP4 = true
+            plan.fragmentedMP4 = !scanOnly
         }
         videoIndex = video.index
         plan.videoCodec = video.codec
@@ -376,7 +382,7 @@ final class RemuxSession: @unchecked Sendable {
         let orderedSubtitles = subtitleCandidates.enumerated()
             .sorted { ($0.element.english ? 0 : 1, $0.offset) < ($1.element.english ? 0 : 1, $1.offset) }
             .map { $0.element }
-            .prefix(12)
+            .prefix(scanOnly ? 0 : 12)
         for (ordinal, candidate) in orderedSubtitles.enumerated() {
             subtitleStreams[candidate.streamIndex] = (ordinal, candidate.codec, candidate.timeBase)
             plan.subtitles.append(RemuxSubtitleTrack(ordinal: ordinal, label: candidate.label))
@@ -574,7 +580,7 @@ final class RemuxSession: @unchecked Sendable {
             if position < 0 || w < position || w > position + Self.reseekDistance { return w }
             return position
         }
-        if position >= 0, position < count, position <= latest + Self.lookahead, readyBytes < Self.byteBudget { return position }
+        if position >= 0, position < count, position <= latest + lookaheadSegments, readyBytes < budgetBytes { return position }
         return nil
     }
 
@@ -1021,7 +1027,7 @@ final class RemuxSession: @unchecked Sendable {
             if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
             soundReady[key] = nil
         }
-        while readyBytes > Self.byteBudget, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {
+        while readyBytes > budgetBytes, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {
             if let data = ready.removeValue(forKey: victim) { readyBytes -= data.count }
             soundReady[victim] = nil
         }
