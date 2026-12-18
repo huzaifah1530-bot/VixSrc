@@ -20,7 +20,8 @@ enum FragmentedMP4 {
             }
             // The init segment is the file type and the movie box. FFmpeg's DASH-style output also puts a
             // segment-type box (styp) before each fragment; that belongs to the fragment, not to the init.
-            if type == "ftyp" || type == "moov" { header.append(contentsOf: bytes[offset..<(offset + size)]) }
+            if type == "ftyp" { header.append(contentsOf: bytes[offset..<(offset + size)]) }
+            if type == "moov" { header.append(contentsOf: withoutEditLists(Array(bytes[offset..<(offset + size)]))) }
             offset += size
         }
         return nil
@@ -60,6 +61,44 @@ enum FragmentedMP4 {
             offset += size
         }
         return Data(bytes)
+    }
+
+    /// The movie box without the edit lists (`edts`) the muxer wrote in each track.
+    ///
+    /// Each segment's muxer starts its own timeline at zero and says where the track really starts with an
+    /// edit list (an empty edit as long as the track's first timestamp, then the first frame's offset). The
+    /// init segment comes from whichever segment was made first, so with a resume point it could say "start
+    /// 17 minutes in". And `patch` already puts the real, shifted time in every fragment, so the edit list
+    /// counted the start twice, once per track by a different amount (the picture's first timestamp is
+    /// earlier than its first frame's by the reorder delay, the sound's is not), which put picture and
+    /// sound out of step. Without edit lists, the times in the fragments are the only timeline.
+    static func withoutEditLists(_ moov: [UInt8]) -> [UInt8] {
+        guard moov.count >= 8 else { return moov }
+        let top = children(moov, from: 8, to: moov.count)
+        // Anything that doesn't parse to its full length is returned untouched rather than cut short.
+        guard top.reduce(0, { $0 + ($1.end - $1.start) }) == moov.count - 8 else { return moov }
+        var body: [UInt8] = []
+        for child in top {
+            guard child.type == "trak" else {
+                body.append(contentsOf: moov[child.start..<child.end])
+                continue
+            }
+            let inside = children(moov, from: child.start + 8, to: child.end)
+            guard inside.reduce(0, { $0 + ($1.end - $1.start) }) == child.end - child.start - 8 else { return moov }
+            var track: [UInt8] = []
+            for inner in inside where inner.type != "edts" {
+                track.append(contentsOf: moov[inner.start..<inner.end])
+            }
+            body.append(contentsOf: boxHeader(size: track.count + 8, type: "trak"))
+            body.append(contentsOf: track)
+        }
+        return boxHeader(size: body.count + 8, type: "moov") + body
+    }
+
+    private static func boxHeader(size: Int, type: String) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        put32(&bytes, 0, UInt32(size))
+        return bytes + Array(type.utf8)
     }
 
     // MARK: Boxes
