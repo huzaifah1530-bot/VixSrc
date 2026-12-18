@@ -102,7 +102,13 @@ final class VideoPlayerManager {
     var canGenerateCaptions: Bool { mpv == nil }
     /// Shown in the captions menu when generated captions can't be offered.
     var generatedCaptionsUnavailableReason: String? {
-        mpv != nil ? "Auto-generated captions aren’t available for Torrentio files on iPhone yet. Use the file’s own subtitles or one below." : nil
+        guard mpv != nil else { return nil }
+        if RemuxService.enabled {
+            // Apple's player is on, yet this file is in mpv: it's a kind of file Apple's player doesn't take, or it
+            // couldn't start it.
+            return "This file is playing in the built-in player, which can’t make auto-generated captions. Apple’s player doesn’t take this kind of file (AV1, VP9, 10-bit H.264, Dolby Vision profile 5) or couldn’t start it. Use the file’s own subtitles or one below."
+        }
+        return "Auto-generated captions need Apple’s player. Turn on “Use Apple’s player” in Settings › Servers › Torrentio player (it takes H.264 and HEVC files), or use the file’s own subtitles or one below."
     }
     /// The menu stays available whenever this device can play a native item:
     /// auto-generated captions are relevant even when the stream ships no
