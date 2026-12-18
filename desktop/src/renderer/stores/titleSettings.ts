@@ -18,7 +18,8 @@ export type TitleCaptionChoice =
   | { kind: 'language'; language: string; label?: string }
   | { kind: 'generated'; language: 'en' | 'ja'; translate: boolean }
 
-export interface SegmentMatch { start: number; videoDuration: number; foundAt: number }
+/** `speed`: set when the episode plays at another speed than the recording (PAL), see shared/segments `SPEEDS`. */
+export interface SegmentMatch { start: number; videoDuration: number; foundAt: number; speed?: number }
 
 /** A part of a show the viewer marked in one episode ("Skip Opening"). */
 export interface RecordedSegment {

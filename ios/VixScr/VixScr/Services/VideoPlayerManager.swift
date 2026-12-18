@@ -838,7 +838,8 @@ final class VideoPlayerManager {
     private(set) var foundSegmentStarts: [UUID: Double] = [:]
     /// Called when a recorded segment is found: (segment, episode key,
     /// start, video length). The view model remembers it for next time.
-    @ObservationIgnored var onRecordedSegmentFound: ((UUID, String, Double, Double) -> Void)?
+    /// The fifth value is the speed against the recording (1, or 0.96 / 1.04 for PAL copies).
+    @ObservationIgnored var onRecordedSegmentFound: ((UUID, String, Double, Double, Double) -> Void)?
     /// The episode key detection runs against (the progress id).
     var currentEpisodeKey: String { introKey }
 
@@ -996,7 +997,7 @@ final class VideoPlayerManager {
         let skippable = Set(config.recordedSegments.map(\.id))
         for segment in config.detectionTargets {
             if let match = segment.match(for: introKey, videoDuration: duration) {
-                if skippable.contains(segment.id) { known.append(recordedSkip(segment, start: match.start)) }
+                if skippable.contains(segment.id) { known.append(recordedSkip(segment, start: match.start, speed: match.speed ?? 1)) }
                 starts[segment.id] = match.start
             } else if let print = SegmentLibrary.load(segment.id) {
                 targets.append(SegmentDetector.Target(segment: segment, print: print))
@@ -1009,8 +1010,8 @@ final class VideoPlayerManager {
             if let item {
                 let wantsSound = targets.contains { $0.segment.effectiveDetection?.usesAudio == true }
                 segmentDetector = SegmentDetector(item: item, targets: targets,
-                                                  audioFeed: wantsSound ? sharedAudioFeed() : nil) { [weak self] id, start in
-                    self?.recordedSegmentFound(id, start: start)
+                                                  audioFeed: wantsSound ? sharedAudioFeed() : nil) { [weak self] id, start, speed in
+                    self?.recordedSegmentFound(id, start: start, speed: speed)
                 }
                 searchingSegmentIDs = segmentDetector?.searching ?? []
                 detection = segmentDetector == nil
@@ -1025,28 +1026,28 @@ final class VideoPlayerManager {
         recomputeSegments()
     }
 
-    private func recordedSkip(_ segment: RecordedSegment, start: Double) -> SkipSegment {
+    private func recordedSkip(_ segment: RecordedSegment, start: Double, speed: Double = 1) -> SkipSegment {
         let begin = max(0, start)
-        return SkipSegment(kind: .custom, start: begin, end: start + segment.duration, source: .recorded,
+        return SkipSegment(kind: .custom, start: begin, end: start + segment.duration * speed, source: .recorded,
                            label: segment.buttonTitle, autoSkip: segment.autoSkip,
                            overridesOnline: segment.overridesOnline)
     }
 
-    private func recordedSegmentFound(_ id: UUID, start: Double) {
+    private func recordedSegmentFound(_ id: UUID, start: Double, speed: Double = 1) {
         searchingSegmentIDs.remove(id)
         guard let config = titleConfig, let segment = config.detectionTargets.first(where: { $0.id == id }) else { return }
         // Must fit this video; a "match" past the end is noise.
         guard start > -segment.duration, duration <= 0 || start < duration - SkipSegments.minSegmentSeconds else { return }
         if config.recordedSegments.contains(where: { $0.id == id }) {
             recordedFound.removeAll { $0.label == segment.buttonTitle && abs($0.start - max(0, start)) < 1 }
-            recordedFound.append(recordedSkip(segment, start: start))
+            recordedFound.append(recordedSkip(segment, start: start, speed: speed))
         }
         foundSegmentStarts[id] = start
         recomputeSegments()
         // Found partway in: let the tracker treat it as just reached, so an
         // automatic skip still happens.
         autoSkipTracker.restart()
-        onRecordedSegmentFound?(id, introKey, start, duration)
+        onRecordedSegmentFound?(id, introKey, start, duration, speed)
     }
 
     private func stopRecordedDetection() {

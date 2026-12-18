@@ -507,10 +507,10 @@ final class AppStore {
     }
 
     /// Remembers where a recorded segment was found in an episode.
-    func rememberSegmentMatch(titleKey: String, segmentID: UUID, episodeKey: String, start: Double, videoDuration: Double) {
+    func rememberSegmentMatch(titleKey: String, segmentID: UUID, episodeKey: String, start: Double, videoDuration: Double, speed: Double = 1) {
         guard var settings = titleSettings[titleKey], settings.skipping.segment(segmentID) != nil else { return }
         settings.skipping.update(segmentID) { segment in
-            segment.matches[episodeKey] = SegmentMatch(start: start, videoDuration: videoDuration, foundAt: Date())
+            segment.matches[episodeKey] = SegmentMatch(start: start, videoDuration: videoDuration, foundAt: Date(), speed: speed == 1 ? nil : speed)
             if segment.matches.count > RecordedSegment.maxRememberedMatches {
                 let oldest = segment.matches.sorted { $0.value.foundAt < $1.value.foundAt }
                     .prefix(segment.matches.count - RecordedSegment.maxRememberedMatches)

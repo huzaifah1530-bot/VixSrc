@@ -10,7 +10,8 @@ import QuartzCore
 @MainActor
 final class PlaybackFeatureTap {
     var onVisual: ((VisualSample) -> Void)?
-    var onAudio: (([AudioCode]) -> Void)?
+    /// Codes at one of `speeds` (its index), timed in the recording's seconds at that speed.
+    var onAudio: ((Int, [AudioCode]) -> Void)?
 
     /// Sound is read from the stream itself, on every iOS version.
     static var canReadAudio: Bool { true }
@@ -21,12 +22,19 @@ final class PlaybackFeatureTap {
     private var videoOutput: AVPlayerItemVideoOutput?
     private var videoTask: Task<Void, Never>?
     private var audioListener: UUID?
-    private let fingerprinter = AudioFingerprinter()
+    /// Where the picture sits between any black bars in this item.
+    private let area = PictureArea()
+    /// The speeds the sound is fingerprinted at: 1, or all of `SegmentSpeeds` for detection.
+    let speeds: [Double]
+    /// One per speed: the same sound, resampled back to the recording's speed (which also undoes PAL's pitch).
+    private let fingerprinters: [AudioFingerprinter]
 
-    init(item: AVPlayerItem, visual: Bool, audioFeed: HLSAudioFeed?) {
+    init(item: AVPlayerItem, visual: Bool, audioFeed: HLSAudioFeed?, speeds: [Double] = [1]) {
         self.item = item
         self.wantsVisual = visual
         self.audioFeed = audioFeed
+        self.speeds = speeds
+        fingerprinters = speeds.map { _ in AudioFingerprinter() }
     }
 
     func start() {
@@ -48,8 +56,13 @@ final class PlaybackFeatureTap {
         if let audioFeed, audioListener == nil {
             audioListener = audioFeed.listen { [weak self] chunk in
                 guard let self else { return }
-                let codes = self.fingerprinter.append(chunk.samples, startTime: chunk.start, inputRate: chunk.rate)
-                if !codes.isEmpty { self.onAudio?(codes) }
+                for (index, speed) in self.speeds.enumerated() {
+                    // Claiming a rate `speed` times the real one resamples the sound to the recording's speed;
+                    // its codes are then timed in the recording's seconds (real time ÷ speed).
+                    let codes = self.fingerprinters[index].append(chunk.samples, startTime: chunk.start / speed,
+                                                                  inputRate: chunk.rate * speed)
+                    if !codes.isEmpty { self.onAudio?(index, codes) }
+                }
             }
         }
     }
@@ -66,7 +79,7 @@ final class PlaybackFeatureTap {
     /// The playhead jumped. The feed restarts itself; a new run of sound
     /// begins a new fingerprint run.
     func noteSeek() {
-        fingerprinter.reset()
+        for fingerprinter in fingerprinters { fingerprinter.reset() }
     }
 
     private func pollVideo() {
@@ -76,7 +89,7 @@ final class PlaybackFeatureTap {
         var displayTime = CMTime.invalid
         guard let buffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: &displayTime) else { return }
         let time = displayTime.isValid ? displayTime.seconds : itemTime.seconds
-        if let sample = FrameHasher.sample(buffer, time: time) { onVisual?(sample) }
+        if let sample = FrameHasher.sample(buffer, time: time, area: area) { onVisual?(sample) }
     }
 }
 
@@ -91,17 +104,22 @@ final class SegmentDetector {
     }
 
     private var visual: [UUID: VisualMatcher] = [:]
-    private var audio: [UUID: AudioMatcher] = [:]
+    /// One matcher per speed in `SegmentSpeeds`.
+    private var audio: [UUID: [AudioMatcher]] = [:]
     private let tap: PlaybackFeatureTap
-    private let onMatch: (UUID, Double) -> Void
+    /// (segment, start in this video, speed: its length here is the recorded length × speed).
+    private let onMatch: (UUID, Double, Double) -> Void
+    private var names: [UUID: String] = [:]
+    private var reportTask: Task<Void, Never>?
     /// Segments still being looked for.
     private(set) var searching: Set<UUID> = []
 
     init?(item: AVPlayerItem, targets: [Target], audioFeed: HLSAudioFeed?,
-          onMatch: @escaping (UUID, Double) -> Void) {
+          onMatch: @escaping (UUID, Double, Double) -> Void) {
         var visualMatchers: [UUID: VisualMatcher] = [:]
-        var audioMatchers: [UUID: AudioMatcher] = [:]
+        var audioMatchers: [UUID: [AudioMatcher]] = [:]
         var pending: Set<UUID> = []
+        var names: [UUID: String] = [:]
         for target in targets {
             guard let method = target.segment.effectiveDetection else { continue }
             let confidence = target.segment.matchConfidence
@@ -110,35 +128,71 @@ final class SegmentDetector {
                 visualMatchers[target.segment.id] = matcher
                 usable = true
             }
-            if method.usesAudio, audioFeed != nil, let matcher = AudioMatcher(print: target.print, confidence: confidence) {
-                audioMatchers[target.segment.id] = matcher
-                usable = true
+            if method.usesAudio, audioFeed != nil {
+                let matchers = SegmentSpeeds.all.compactMap { AudioMatcher(print: target.print, confidence: confidence, speed: $0) }
+                if !matchers.isEmpty {
+                    audioMatchers[target.segment.id] = matchers
+                    usable = true
+                }
             }
-            if usable { pending.insert(target.segment.id) }
+            if usable {
+                pending.insert(target.segment.id)
+                names[target.segment.id] = target.segment.buttonTitle
+            }
         }
         guard !pending.isEmpty else { return nil }
         tap = PlaybackFeatureTap(item: item, visual: !visualMatchers.isEmpty,
-                                 audioFeed: audioMatchers.isEmpty ? nil : audioFeed)
+                                 audioFeed: audioMatchers.isEmpty ? nil : audioFeed, speeds: SegmentSpeeds.all)
         self.onMatch = onMatch
         visual = visualMatchers
         audio = audioMatchers
         searching = pending
+        self.names = names
         tap.onVisual = { [weak self] sample in self?.handle(sample) }
-        tap.onAudio = { [weak self] codes in self?.handle(codes) }
+        tap.onAudio = { [weak self] index, codes in self?.handle(codes, speedIndex: index) }
         tap.start()
+        // Every minute it's still looking, the Player log says how close it has come, so a miss can be explained.
+        reportTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard let self, !Task.isCancelled, !self.searching.isEmpty else { return }
+                self.report()
+            }
+        }
     }
 
     func noteSeek() {
         tap.noteSeek()
         for id in visual.keys { visual[id]?.reset() }
-        for id in audio.keys { audio[id]?.reset() }
+        for id in audio.keys {
+            guard var list = audio[id] else { continue }
+            for index in list.indices { list[index].reset() }
+            audio[id] = list
+        }
     }
 
     func stop() {
+        reportTask?.cancel()
+        reportTask = nil
         tap.stop()
         visual.removeAll()
         audio.removeAll()
         searching.removeAll()
+    }
+
+    /// "Skip Opening: not found yet, picture 19 bits off (a match needs ≤ 10), sound 41 % wrong (needs ≤ 30 %)".
+    private func report() {
+        for id in searching {
+            var parts: [String] = []
+            if let matcher = visual[id], matcher.closest != Int.max {
+                parts.append("picture \(matcher.closest) bits off (a match needs ≤ \(matcher.maxDistance))")
+            }
+            if let list = audio[id], let first = list.first {
+                let best = list.map(\.closest).min() ?? 1
+                if best < 1 { parts.append("sound \(Int((best * 100).rounded())) % wrong (needs ≤ \(Int((first.threshold * 100).rounded())) %)") }
+            }
+            RemuxLog.shared.add("\(names[id] ?? "segment"): not found yet, " + (parts.isEmpty ? "nothing comparable seen yet" : parts.joined(separator: ", ")))
+        }
     }
 
     private func handle(_ sample: VisualSample) {
@@ -146,24 +200,32 @@ final class SegmentDetector {
             guard var matcher = visual[id] else { continue }
             let found = matcher.add(sample)
             visual[id] = matcher
-            if let found { resolve(id, start: found) }
+            if let found { resolve(id, start: found, speed: matcher.speed) }
         }
     }
 
-    private func handle(_ codes: [AudioCode]) {
+    private func handle(_ codes: [AudioCode], speedIndex: Int) {
+        guard SegmentSpeeds.all.indices.contains(speedIndex) else { return }
+        let speed = SegmentSpeeds.all[speedIndex]
         for id in Array(audio.keys) {
-            guard var matcher = audio[id] else { continue }
-            let found = matcher.add(codes)
-            audio[id] = matcher
-            if let found { resolve(id, start: found) }
+            guard var list = audio[id], let index = list.firstIndex(where: { $0.speed == speed }) else { continue }
+            let found = list[index].add(codes)
+            audio[id] = list
+            if let found { resolve(id, start: found, speed: speed) }
         }
     }
 
-    private func resolve(_ id: UUID, start: Double) {
+    private func resolve(_ id: UUID, start: Double, speed: Double) {
         guard searching.remove(id) != nil else { return }
+        if speed != 1 {
+            RemuxLog.shared.add("\(names[id] ?? "segment"): found at \(Int(start)) s, playing \(speed > 1 ? "slower" : "faster") than the recording (PAL)")
+        }
         visual[id] = nil
         audio[id] = nil
-        onMatch(id, start)
-        if searching.isEmpty { tap.stop() }
+        onMatch(id, start, speed)
+        if searching.isEmpty {
+            reportTask?.cancel()
+            tap.stop()
+        }
     }
 }

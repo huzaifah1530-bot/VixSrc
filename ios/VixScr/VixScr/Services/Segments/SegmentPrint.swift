@@ -1,12 +1,16 @@
 import Foundation
 
-/// One analysed video frame: a 64-bit difference hash of its brightness.
-/// `informative` is false for flat frames (black, white, fades), which look
-/// alike in every episode and must never count as a match.
+/// One analysed video frame: a 64-bit difference hash of its brightness,
+/// taken over the picture inside any black bars. `legacyHash` is the older
+/// hash of the whole frame, which recordings made before bars were detected
+/// are compared with. `informative` is false for flat frames (black, white,
+/// fades), which look alike in every episode and must never count as a match.
 struct VisualSample: Sendable, Hashable {
     var time: Double
     var hash: UInt64
     var informative: Bool
+    var legacyHash: UInt64 = 0
+    var legacyInformative = false
 }
 
 /// One 32-bit audio sub-fingerprint (band-energy changes over ~0.26 s of
@@ -18,6 +22,9 @@ struct AudioCode: Sendable, Hashable {
 
 /// The fingerprints of a recorded segment, relative to its start.
 struct SegmentPrint: Sendable, Equatable {
+    /// 1: picture hashed over the whole frame (recorded before black bars were detected), matched against
+    /// `VisualSample.legacyHash`. 2: picture hashed inside the bars. Same as the desktop app.
+    var version: UInt8 = SegmentPrint.currentVersion
     var duration: Double
     /// Informative frames only, in time order.
     var visualTimes: [Float]
@@ -42,12 +49,13 @@ struct SegmentPrint: Sendable, Equatable {
     // intro to a few kilobytes and avoids property-list limits on UInt64.
 
     private static let magic: [UInt8] = Array("VSEG".utf8)
-    private static let version: UInt8 = 1
+    /// Versions 1 and 2 share the layout; the version says how the picture was hashed.
+    static let currentVersion: UInt8 = 2
 
     func encoded() -> Data {
         var data = Data()
         data.append(contentsOf: Self.magic)
-        data.append(Self.version)
+        data.append(version == 1 ? 1 : Self.currentVersion)
         data.appendLE(duration.bitPattern)
         data.appendLE(UInt32(visualHashes.count))
         for (time, hash) in zip(visualTimes, visualHashes) {
@@ -61,8 +69,9 @@ struct SegmentPrint: Sendable, Equatable {
         return data
     }
 
-    init(duration: Double, visualTimes: [Float], visualHashes: [UInt64],
+    init(version: UInt8 = SegmentPrint.currentVersion, duration: Double, visualTimes: [Float], visualHashes: [UInt64],
          audioStart: Double, audioHop: Double, audioCodes: [UInt32]) {
+        self.version = version
         self.duration = duration
         self.visualTimes = visualTimes
         self.visualHashes = visualHashes
@@ -73,7 +82,7 @@ struct SegmentPrint: Sendable, Equatable {
 
     init?(data: Data) {
         var reader = ByteReader(data: data)
-        guard reader.bytes(4) == Self.magic, reader.byte() == Self.version,
+        guard reader.bytes(4) == Self.magic, let version = reader.byte(), version == 1 || version == 2,
               let duration = reader.u64().map(Double.init(bitPattern:)),
               let visualCount = reader.u32(), visualCount < 1_000_000 else { return nil }
         var times: [Float] = []
@@ -95,7 +104,7 @@ struct SegmentPrint: Sendable, Equatable {
             codes.append(code)
         }
         guard duration.isFinite, duration > 0 else { return nil }
-        self.init(duration: duration, visualTimes: times, visualHashes: hashes,
+        self.init(version: version, duration: duration, visualTimes: times, visualHashes: hashes,
                   audioStart: audioStart, audioHop: audioHop, audioCodes: codes)
     }
 }

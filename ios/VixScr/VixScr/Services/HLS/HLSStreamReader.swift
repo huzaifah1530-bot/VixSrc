@@ -486,6 +486,8 @@ private final class VideoFrameDecoder {
 /// Collects hashed frames from VideoToolbox's callback, which may run on
 /// its own thread.
 private final class FrameCollector: @unchecked Sendable {
+    /// Where the picture sits between any black bars, learnt from this read's frames.
+    private let area = PictureArea()
     private let lock = NSLock()
     private var buckets = Set<Int>()
     private var stored: [VisualSample] = []
@@ -500,7 +502,7 @@ private final class FrameCollector: @unchecked Sendable {
         lock.lock()
         let fresh = buckets.insert(bucket).inserted
         lock.unlock()
-        guard fresh, let sample = FrameHasher.sample(image, time: time) else { return }
+        guard fresh, let sample = FrameHasher.sample(image, time: time, area: area) else { return }
         lock.lock()
         stored.append(sample)
         lock.unlock()

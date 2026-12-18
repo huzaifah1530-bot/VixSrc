@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SkipSegment } from '@shared/types'
 import { MIN_SEGMENT_SECONDS as MIN_SECONDS } from '@/stores/titleSettings'
-import { usesAudio, usesVisual, type SegmentPrint } from '@shared/segments'
+import { describeClosest, usesAudio, usesVisual, type ScanClosest, type SegmentPrint } from '@shared/segments'
 import { usePlayer, sourcePending } from '@/stores/player'
 import {
   activeSegments, buttonTitle, effectiveDetection, matchFor, titleKey, titleSettingsOf, useTitleSettings,
@@ -94,20 +94,21 @@ export function useRecordedSegments(native: boolean, duration: number): Recorded
     const job = newSegmentJob()
     const readId = `seg:${job}`
 
-    const skippable = (seg: RecordedSegment, start: number): SkipSegment => ({
-      kind: 'custom', start: Math.max(0, start), end: start + seg.duration, source: 'recorded',
+    // `speed`: a PAL copy plays the segment 4 % faster, so it's 4 % shorter here.
+    const skippable = (seg: RecordedSegment, start: number, speed: number): SkipSegment => ({
+      kind: 'custom', start: Math.max(0, start), end: start + seg.duration * speed, source: 'recorded',
       label: buttonTitle(seg), autoSkip: seg.autoSkip, overridesOnline: seg.overridesOnline
     })
-    const apply = (seg: RecordedSegment, start: number, remember: boolean) => {
+    const apply = (seg: RecordedSegment, start: number, speed: number, remember: boolean) => {
       // Must fit this video; a "match" past the end is noise.
       if (!(start > -seg.duration && start < total - MIN_SECONDS)) return
       setState(s => ({
         ...s,
-        segments: plan.skippable.has(seg.id) ? [...s.segments.filter(x => x.label !== buttonTitle(seg) || Math.abs(x.start - Math.max(0, start)) >= 1), skippable(seg, start)] : s.segments,
+        segments: plan.skippable.has(seg.id) ? [...s.segments.filter(x => x.label !== buttonTitle(seg) || Math.abs(x.start - Math.max(0, start)) >= 1), skippable(seg, start, speed)] : s.segments,
         starts: { ...s.starts, [seg.id]: start },
         searching: s.searching.filter(id => id !== seg.id)
       }))
-      if (remember) useTitleSettings.getState().rememberMatch(key, seg.id, episodeKey, { start, videoDuration: total, foundAt: Date.now() })
+      if (remember) useTitleSettings.getState().rememberMatch(key, seg.id, episodeKey, { start, videoDuration: total, foundAt: Date.now(), ...(speed !== 1 ? { speed } : {}) })
     }
 
     ;(async () => {
@@ -115,7 +116,7 @@ export function useRecordedSegments(native: boolean, duration: number): Recorded
       const remembered: RecordedSegment[] = []
       for (const seg of plan.targets) {
         const match = matchFor(seg, episodeKey, total)
-        if (match) { apply(seg, match.start, false); remembered.push(seg); continue }
+        if (match) { apply(seg, match.start, match.speed ?? 1, false); remembered.push(seg); continue }
         if (!effectiveDetection(seg)) continue
         const print = await SegmentLibrary.load(seg.id)
         if (print) targets.push({ seg, print })
@@ -141,6 +142,7 @@ export function useRecordedSegments(native: boolean, duration: number): Recorded
 
       let failures = 0
       let remaining = new Set(targets.map(t => t.seg.id))
+      let closest: ScanClosest[] = []
       for (const index of order) {
         if (cancelled || !remaining.size) break
         const from = Math.max(0, index * CHUNK - LEAD)
@@ -158,9 +160,13 @@ export function useRecordedSegments(native: boolean, duration: number): Recorded
           failures = 0
           if (answer.type === 'chunk-done') {
             remaining = new Set(answer.remaining)
+            closest = answer.closest
             for (const f of answer.found) {
               const seg = targets.find(t => t.seg.id === f.id)?.seg
-              if (seg) apply(seg, f.start, true)
+              if (seg) {
+                if (f.speed !== 1) console.info(`[segments] "${seg.name}" found at ${f.start.toFixed(1)} s, playing ${f.speed > 1 ? 'slower' : 'faster'} than the recording (PAL)`)
+                apply(seg, f.start, f.speed, true)
+              }
             }
           }
         } catch (err) {
@@ -172,7 +178,14 @@ export function useRecordedSegments(native: boolean, duration: number): Recorded
         }
         await new Promise(r => setTimeout(r, PAUSE_MS))
       }
-      if (!cancelled) setState(s => ({ ...s, searching: [] }))
+      if (!cancelled) {
+        // Searched the whole episode and didn't find some: say how close it got, so a miss can be explained.
+        for (const c of closest.filter(x => remaining.has(x.id))) {
+          const seg = targets.find(t => t.seg.id === c.id)?.seg
+          if (seg) console.info(`[segments] "${seg.name}" not found in this episode: ${describeClosest(c)}`)
+        }
+        setState(s => ({ ...s, searching: [] }))
+      }
     })()
 
     return () => {

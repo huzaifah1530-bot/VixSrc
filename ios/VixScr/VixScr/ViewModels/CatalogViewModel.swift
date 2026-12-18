@@ -915,9 +915,9 @@ final class CatalogViewModel {
         guard let item = selected else { return }
         let store = store
         let titleKey = item.id
-        playerManager.onRecordedSegmentFound = { id, episodeKey, start, videoDuration in
+        playerManager.onRecordedSegmentFound = { id, episodeKey, start, videoDuration, speed in
             store.rememberSegmentMatch(titleKey: titleKey, segmentID: id, episodeKey: episodeKey,
-                                       start: start, videoDuration: videoDuration)
+                                       start: start, videoDuration: videoDuration, speed: speed)
         }
         playerManager.titleIsAnime = item.isAnime
         playerManager.applyTitleConfig(store.titleSettings[titleKey]?.playback(season: selectedSeason?.seasonNumber))

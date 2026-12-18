@@ -2,21 +2,115 @@ import Accelerate
 import CoreVideo
 import Foundation
 
+/// Black bars in thumbnail pixels.
+struct PictureBars: Equatable, Sendable {
+    var top = 0
+    var bottom = 0
+    var left = 0
+    var right = 0
+    static let none = PictureBars()
+}
+
+/// Where the picture is in one stream's frames, learnt over the last dozen
+/// seconds. Bars never change within a stream, but a single frame can't
+/// tell them apart from a dark scene (which looks like wider bars) or from
+/// subtitles burned into a bar (which look like a narrower one). So each
+/// side takes a low percentile of recent frames, and opposite sides are
+/// made equal using the wider of the two: bars are always symmetric, and a
+/// side that subtitles narrowed is the one that's wrong.
+/// Same as `PictureArea` in the desktop app (shared/segments.ts).
+final class PictureArea: @unchecked Sendable {
+    static let width = 64
+    static let height = 48
+    /// Brightness at or below this is black (limited-range video puts black at 16, full range at 0).
+    private static let black: UInt8 = 32
+    /// A row or column is part of a bar when this share of it is black (burned-in subtitles break up the rest).
+    private static let barShare = 0.92
+    /// Bars are never wider than this share of a side; past it, it's a dark scene.
+    private static let maxBar = 0.36
+    /// Bars thinner than this are encoder edges, not bars.
+    private static let minBar = 2
+    private static let historyLength = 48
+
+    private let lock = NSLock()
+    private var history: [PictureBars] = []
+
+    /// Learns from one thumbnail and returns the bars as they stand now.
+    func observe(_ thumb: [UInt8]) -> PictureBars {
+        let found = Self.bars(in: thumb)
+        lock.lock()
+        defer { lock.unlock() }
+        if let found {
+            history.append(found)
+            if history.count > Self.historyLength { history.removeFirst(history.count - Self.historyLength) }
+        }
+        return currentLocked()
+    }
+
+    private func currentLocked() -> PictureBars {
+        guard !history.isEmpty else { return .none }
+        func side(_ pick: (PictureBars) -> Int) -> Int {
+            let values = history.map(pick).sorted()
+            let value = values[(values.count - 1) / 4]
+            return value < Self.minBar ? 0 : value
+        }
+        let vertical = max(side(\.top), side(\.bottom))
+        let horizontal = max(side(\.left), side(\.right))
+        return PictureBars(top: vertical, bottom: vertical, left: horizontal, right: horizontal)
+    }
+
+    /// Bars in one frame, counted from each edge inwards. Nil for a frame too dark to tell.
+    static func bars(in thumb: [UInt8]) -> PictureBars? {
+        let w = width, h = height
+        func darkRow(_ y: Int) -> Bool {
+            var dark = 0
+            for x in 0..<w where thumb[y * w + x] <= black { dark += 1 }
+            return Double(dark) >= Double(w) * barShare
+        }
+        func darkColumn(_ x: Int, _ top: Int, _ bottom: Int) -> Bool {
+            var dark = 0
+            for y in top..<(h - bottom) where thumb[y * w + x] <= black { dark += 1 }
+            return Double(dark) >= Double(h - top - bottom) * barShare
+        }
+        let maxRows = Int(Double(h) * maxBar), maxColumns = Int(Double(w) * maxBar)
+        var bars = PictureBars()
+        while bars.top < maxRows, darkRow(bars.top) { bars.top += 1 }
+        while bars.bottom < maxRows, darkRow(h - 1 - bars.bottom) { bars.bottom += 1 }
+        // A frame that's dark right to the limit is a dark scene: it says nothing about the bars.
+        if bars.top >= maxRows, bars.bottom >= maxRows { return nil }
+        while bars.left < maxColumns, darkColumn(bars.left, bars.top, bars.bottom) { bars.left += 1 }
+        while bars.right < maxColumns, darkColumn(w - 1 - bars.right, bars.top, bars.bottom) { bars.right += 1 }
+        if bars.left >= maxColumns, bars.right >= maxColumns { return nil }
+        return bars
+    }
+}
+
 /// Turns a decoded video frame into a `VisualSample`.
 ///
-/// The frame's brightness is averaged over a 9 × 8 grid (inside a small
-/// margin, so channel logos and letterbox edges matter less) and each cell
-/// is compared with its right-hand neighbour: 64 bits that survive
-/// re-encoding, resolution changes and small colour shifts, so the same
-/// opening in two episodes hashes nearly the same.
+/// The frame is reduced to a 64 × 48 brightness thumbnail, black bars are
+/// found in it (`PictureArea`, one per stream), and the picture inside them
+/// (less a small margin for channel logos) is averaged over a 9 × 8 grid.
+/// Each cell is compared with its right-hand neighbour: 64 bits that
+/// survive re-encoding, resolution changes, small colour shifts and black
+/// bars, so the same opening hashes nearly the same in every copy.
+/// Same steps as the desktop app (shared/segments.ts).
 enum FrameHasher {
     private static let columns = 9
     private static let rows = 8
-    /// Sample points per cell side.
-    private static let samplesPerCell = 8
+    /// Sample points per thumbnail pixel side.
+    private static let samplesPerPixel = 4
 
-    static func sample(_ buffer: CVPixelBuffer, time: Double) -> VisualSample? {
-        guard time.isFinite else { return nil }
+    static func sample(_ buffer: CVPixelBuffer, time: Double, area: PictureArea) -> VisualSample? {
+        guard time.isFinite, let thumb = thumbnail(buffer) else { return nil }
+        let bars = area.observe(thumb)
+        let cropped = hash(cells(thumb, bars: bars))
+        let whole = hash(cells(thumb, bars: .none))
+        return VisualSample(time: time, hash: cropped.hash, informative: cropped.informative,
+                            legacyHash: whole.hash, legacyInformative: whole.informative)
+    }
+
+    /// The whole frame's brightness, 64 × 48, each pixel the average of a grid of sample points.
+    private static func thumbnail(_ buffer: CVPixelBuffer) -> [UInt8]? {
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
 
@@ -43,21 +137,17 @@ enum FrameHasher {
         }
         guard width >= 32, height >= 32 else { return nil }
 
-        let x0 = Double(width) * 0.06, x1 = Double(width) * 0.94
-        let y0 = Double(height) * 0.08, y1 = Double(height) * 0.92
-        let cellW = (x1 - x0) / Double(columns)
-        let cellH = (y1 - y0) / Double(rows)
+        let tw = PictureArea.width, th = PictureArea.height, n = samplesPerPixel
         let bytes = base.assumingMemoryBound(to: UInt8.self)
-
-        var cells = [Double](repeating: 0, count: columns * rows)
-        for row in 0..<rows {
-            for column in 0..<columns {
+        var thumb = [UInt8](repeating: 0, count: tw * th)
+        for ty in 0..<th {
+            for tx in 0..<tw {
                 var sum = 0
-                for sy in 0..<samplesPerCell {
-                    let y = Int(y0 + (Double(row) + (Double(sy) + 0.5) / Double(samplesPerCell)) * cellH)
-                    let line = bytes + min(height - 1, y) * rowBytes
-                    for sx in 0..<samplesPerCell {
-                        let x = min(width - 1, Int(x0 + (Double(column) + (Double(sx) + 0.5) / Double(samplesPerCell)) * cellW))
+                for sy in 0..<n {
+                    let y = min(height - 1, Int((Double(ty) + (Double(sy) + 0.5) / Double(n)) * Double(height) / Double(th)))
+                    let line = bytes + y * rowBytes
+                    for sx in 0..<n {
+                        let x = min(width - 1, Int((Double(tx) + (Double(sx) + 0.5) / Double(n)) * Double(width) / Double(tw)))
                         if isBGRA {
                             let p = line + x * 4
                             sum += (Int(p[2]) * 77 + Int(p[1]) * 150 + Int(p[0]) * 29) >> 8
@@ -66,10 +156,49 @@ enum FrameHasher {
                         }
                     }
                 }
-                cells[row * columns + column] = Double(sum) / Double(samplesPerCell * samplesPerCell)
+                thumb[ty * tw + tx] = UInt8(min(255, sum / (n * n)))
             }
         }
+        return thumb
+    }
 
+    /// The 9 × 8 grid of average brightness over the picture inside `bars`, leaving a margin of 6 % at the
+    /// sides and 8 % top and bottom. Each cell is the exact area average of the thumbnail pixels it covers.
+    static func cells(_ thumb: [UInt8], bars: PictureBars) -> [Double] {
+        let w = PictureArea.width, h = PictureArea.height
+        let aw = Double(w - bars.left - bars.right), ah = Double(h - bars.top - bars.bottom)
+        let x0 = Double(bars.left) + aw * 0.06, x1 = Double(bars.left) + aw * 0.94
+        let y0 = Double(bars.top) + ah * 0.08, y1 = Double(bars.top) + ah * 0.92
+        let cw = (x1 - x0) / Double(columns), ch = (y1 - y0) / Double(rows)
+        var result = [Double](repeating: 0, count: columns * rows)
+        for row in 0..<rows {
+            let top = y0 + Double(row) * ch, bottom = top + ch
+            for column in 0..<columns {
+                let left = x0 + Double(column) * cw, right = left + cw
+                var sum = 0.0, weight = 0.0
+                var y = Int(top.rounded(.down))
+                while y < Int(bottom.rounded(.up)), y < h {
+                    let wy = min(bottom, Double(y + 1)) - max(top, Double(y))
+                    if wy > 0 {
+                        var x = Int(left.rounded(.down))
+                        while x < Int(right.rounded(.up)), x < w {
+                            let wx = min(right, Double(x + 1)) - max(left, Double(x))
+                            if wx > 0 {
+                                sum += Double(thumb[y * w + x]) * wx * wy
+                                weight += wx * wy
+                            }
+                            x += 1
+                        }
+                    }
+                    y += 1
+                }
+                result[row * columns + column] = weight > 0 ? sum / weight : 0
+            }
+        }
+        return result
+    }
+
+    static func hash(_ cells: [Double]) -> (hash: UInt64, informative: Bool) {
         var hash: UInt64 = 0
         var strongEdges = 0
         for row in 0..<rows {
@@ -83,8 +212,7 @@ enum FrameHasher {
         let mean = cells.reduce(0, +) / Double(cells.count)
         let variance = cells.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(cells.count)
         // Flat or nearly flat frames: their bits are noise.
-        let informative = variance.squareRoot() >= 7 && strongEdges >= 18
-        return VisualSample(time: time, hash: hash, informative: informative)
+        return (hash, variance.squareRoot() >= 7 && strongEdges >= 18)
     }
 }
 

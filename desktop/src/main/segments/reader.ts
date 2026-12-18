@@ -3,13 +3,15 @@
 // itself (the player isn't involved, so nothing about playback changes) and
 // returns:
 //   - sound: 8 kHz mono signed 16-bit PCM;
-//   - picture: 4 frames a second, each cropped to the middle of the frame and
-//     reduced to a 9 × 8 grid of brightness (72 bytes).
+//   - picture: 4 frames a second, each the whole frame reduced to a 64 × 48
+//     brightness thumbnail (3072 bytes). Black bars are found in it later
+//     (shared/segments.ts), so streams with and without bars match.
 // The renderer's worker turns those into fingerprints.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { DESKTOP_UA } from '../http'
 import { ffmpegBin, ffmpegDir } from '../media/ffmpeg'
 import { directFileFor } from '../resolvers/torrentio'
+import { THUMB_H, THUMB_W } from '@shared/segments'
 
 export interface ReadRequest {
   id: string
@@ -26,7 +28,7 @@ export interface ReadResult {
   /** Signed 16-bit little-endian mono at `rate`. */
   pcm: Uint8Array | null
   rate: number
-  /** 72 bytes per frame, `fps` frames a second from `from`. */
+  /** `THUMB_BYTES` per frame, `fps` frames a second from `from`. */
   frames: Uint8Array | null
   fps: number
 }
@@ -106,7 +108,7 @@ export async function readFeatures(request: ReadRequest): Promise<ReadResult> {
   }
   if (req.visual) {
     jobs.push(run(req.id, dir, [...input, '-an', '-map', '0:v:0',
-      '-vf', `fps=${FPS},crop=iw*0.88:ih*0.84:iw*0.06:ih*0.08,scale=9:8:flags=area,format=gray`,
+      '-vf', `fps=${FPS},scale=${THUMB_W}:${THUMB_H}:flags=area,format=gray`,
       '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1']).then(b => { frames = b }))
   }
   // Either half may fail on its own (a stream without audio still has a picture).

@@ -530,6 +530,9 @@ struct SegmentMatch: Codable, Hashable, Sendable {
     /// Length of the video it was found in, to tell different cuts apart.
     var videoDuration: Double
     var foundAt: Date
+    /// Set when the episode plays at another speed than the recording (a PAL copy runs 4 % fast): the segment's
+    /// length here is its recorded length × speed. Nil means the same speed.
+    var speed: Double? = nil
 }
 
 /// What the player applies for the title that's playing.
