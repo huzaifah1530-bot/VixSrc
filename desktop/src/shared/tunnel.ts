@@ -1,8 +1,6 @@
 // Vela Tunnel: a laptop at home that Real-Debrid traffic goes through (see PLAN-vela-tunnel.md). A password on
-// the tunnel can be capped to some megabits a second of streaming. The rules below are the same on iOS.
+// the tunnel can have a max file bitrate: files above it aren't offered (it doesn't slow anything down). The rules below are the same on iOS.
 
-/** A file counts as unavailable above this share of the cap: bitrates are averages and scenes go above them. */
-export const CAP_HEADROOM = 0.85
 
 /** The tunnel listens on this port only, so it's what an address without a port means. */
 export const TUNNEL_PORT = 8000
@@ -11,11 +9,11 @@ const mbpsText = (mbps: number) => (Number.isInteger(mbps) ? String(mbps) : mbps
 
 /** Whether a file's average bitrate is too high for the password's cap. A file of unknown bitrate is allowed. */
 export const exceedsCap = (mbps: number | undefined, cap: number | null | undefined): boolean =>
-  typeof cap === 'number' && cap > 0 && typeof mbps === 'number' && mbps > cap * CAP_HEADROOM
+  typeof cap === 'number' && cap > 0 && typeof mbps === 'number' && mbps > cap
 
 /** What the viewer is told about a capped password. */
 export const capMessage = (cap: number): string =>
-  `Your password is restricted to ${mbpsText(cap)} Mbps of streaming. Files that need more than about ${mbpsText(Math.floor(cap * CAP_HEADROOM * 10) / 10)} Mbps are unavailable.`
+  `This password can play files up to ${mbpsText(cap)} Mbps. Files above that are unavailable.`
 
 /** A bare IP address or home-network name: there's no certificate to check for those, so they stay on plain http. */
 const isHomeHost = (host: string) =>

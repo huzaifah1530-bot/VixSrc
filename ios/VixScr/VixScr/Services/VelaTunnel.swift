@@ -8,21 +8,17 @@ import Foundation
 enum VelaTunnel {
     /// The tunnel listens on this port only, so it's what an address without a port means.
     static let port = 8000
-    /// A file counts as unavailable above this share of the cap: bitrates are averages and scenes go above them.
-    static let headroom = 0.85
-
     // MARK: Cap
 
     /// Whether a file's average bitrate is too high for the password's cap. A file of unknown bitrate is allowed.
     static func exceedsCap(mbps: Double?, cap: Double?) -> Bool {
         guard let cap, cap > 0, let mbps, mbps.isFinite else { return false }
-        return mbps > cap * headroom
+        return mbps > cap
     }
 
-    /// What the viewer is told about a capped password.
+    /// What the viewer is told about a password with a max file bitrate (it doesn’t slow anything down).
     static func capMessage(_ cap: Double) -> String {
-        let limit = (cap * headroom * 10).rounded(.down) / 10
-        return "Your password is restricted to \(number(cap)) Mbps of streaming. Files that need more than about \(number(limit)) Mbps are unavailable."
+        "This password can play files up to \(number(cap)) Mbps. Files above that are unavailable."
     }
 
     private static func number(_ value: Double) -> String {

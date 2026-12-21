@@ -246,43 +246,57 @@ async fn media_supports_seeking_and_resuming() {
 }
 
 #[tokio::test]
-async fn a_capped_password_is_held_to_its_cap() {
+async fn a_max_file_bitrate_does_not_slow_the_password_down() {
     let rig = rig().await;
-    // 8 Mbps = 1 MB/s, so the 3 MB file takes about 3 s.
-    let slow = rig.add("Slow", Some(8.0), false).await;
-    let fast = rig.add("Fast", None, false).await;
-
-    let path = rig.media_path(&fast).await;
+    // An 8 Mbps password: the apps only offer it files up to 8 Mbps, but what it plays goes at full speed.
+    let pw = rig.add("Slow files", Some(8.0), false).await;
+    let path = rig.media_path(&pw).await;
     let start = Instant::now();
     let body = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap().bytes().await.unwrap();
     assert_eq!(body.len(), FILE_LEN);
-    assert!(start.elapsed() < Duration::from_millis(1500), "uncapped took {:?}", start.elapsed());
-
-    let path = rig.media_path(&slow).await;
-    let start = Instant::now();
-    let body = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap().bytes().await.unwrap();
-    let took = start.elapsed();
-    assert_eq!(body.len(), FILE_LEN);
-    assert!(took >= Duration::from_millis(2600), "capped finished too fast: {took:?}");
-    assert!(took < Duration::from_secs(6), "capped was too slow: {took:?}");
+    assert!(start.elapsed() < Duration::from_millis(1500), "took {:?}", start.elapsed());
 }
 
 #[tokio::test]
-async fn changing_a_cap_applies_to_the_next_bytes() {
+async fn the_tunnel_limit_holds_every_stream_together() {
     let rig = rig().await;
-    let pw = rig.add("Sam", Some(8.0), false).await;
-    let (_, entries) = rig.admin("GET", "/admin/state", None).await;
-    let id = entries["passwords"][0]["id"].as_str().unwrap().to_string();
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    assert_eq!(state["tunnelLimitMbps"], 500.0, "500 Mbps to start");
+    // 8 Mbps = 1 MB/s for the whole tunnel. Two passwords fetch 3 MB each: the first 3 MB go at once (the burst),
+    // the other 3 MB take about 3 s, shared between them.
+    let (status, _) = rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": 8 }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (a, b) = (rig.add("A", None, false).await, rig.add("B", None, false).await);
+    let (pa, pb) = (rig.media_path(&a).await, rig.media_path(&b).await);
+    let start = Instant::now();
+    let (ra, rb) = tokio::join!(
+        async { rig.http.get(format!("{}{pa}", rig.url)).send().await.unwrap().bytes().await.unwrap().len() },
+        async { rig.http.get(format!("{}{pb}", rig.url)).send().await.unwrap().bytes().await.unwrap().len() },
+    );
+    let took = start.elapsed();
+    assert_eq!((ra, rb), (FILE_LEN, FILE_LEN));
+    assert!(took >= Duration::from_millis(2400), "the limit didn't hold: {took:?}");
+    assert!(took < Duration::from_secs(7), "too slow: {took:?}");
+}
+
+#[tokio::test]
+async fn changing_the_tunnel_limit_applies_to_streams_already_playing() {
+    let rig = rig().await;
+    rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": 0.8 }))).await; // 100 KB/s: 3 MB would take half a minute
+    let pw = rig.add("Sam", None, false).await;
     let path = rig.media_path(&pw).await;
     let res = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap();
-    // Lift the cap while the stream is running.
-    let (status, _) = rig.admin("PATCH", &format!("/admin/passwords/{id}"), Some(json!({ "capMbps": null }))).await;
+    let (status, _) = rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": null }))).await;
     assert_eq!(status, StatusCode::OK);
     let start = Instant::now();
     assert_eq!(res.bytes().await.unwrap().len(), FILE_LEN);
     assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    assert!(state["tunnelLimitMbps"].is_null());
+    // Not a number of megabits: refused.
+    let (status, _) = rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": -5 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
-
 #[tokio::test]
 async fn downloads_need_their_own_permission() {
     let rig = rig().await;

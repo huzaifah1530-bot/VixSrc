@@ -11,7 +11,8 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel serve                 run the tunnel (port 8000); the same as no command
   vela-tunnel pw list               show the passwords
   vela-tunnel pw add <nickname> [--cap <Mbps>] [--downloads] [--password <text>]
-  vela-tunnel pw cap <nickname> <Mbps|none>
+  vela-tunnel pw cap <nickname> <Mbps|none>   highest file bitrate this password is offered (doesn’t slow it)
+  vela-tunnel limit <Mbps|none>     the whole tunnel’s bandwidth, every password together (500 to start)
   vela-tunnel pw enable|disable <nickname>
   vela-tunnel pw downloads <nickname> <on|off>
   vela-tunnel pw devices <nickname> <number|none>   how many different devices may use it
@@ -53,6 +54,12 @@ async fn main() -> Result<()> {
         ["pw", rest @ ..] => passwords(rest).await,
         ["key", "set"] => key_set().await,
         ["admin", "password"] => admin_password().await,
+        ["limit", value] => {
+            let limit = if *value == "none" { Value::Null } else { json!(value.parse::<f64>().context("Give a number of Mbps, or none.")?) };
+            call("PUT", "/admin/limit", Some(json!({ "mbps": limit }))).await?;
+            println!("The tunnel’s limit is now {}.", if *value == "none" { "off".to_string() } else { format!("{value} Mbps") });
+            Ok(())
+        }
         ["https", "set", name] => https_set(name, false).await,
         ["https", "set", name, "--test"] => https_set(name, true).await,
         ["https", "status"] => https_status().await,

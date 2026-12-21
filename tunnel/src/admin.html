@@ -141,7 +141,7 @@ function chart({ from, bucket, series, fmt, cap, height = 200, stacked = false }
   });
   if (cap) {
     svg.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: y(cap), y2: y(cap), stroke: '#c8312b', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
-    svg.append(Object.assign(h('svg:text', { x: W - pad.r - 4, y: y(cap) - 5, 'text-anchor': 'end', fill: '#c8312b', 'font-size': 11 }), { textContent: 'cap ' + fmt(cap, true) }));
+    svg.append(Object.assign(h('svg:text', { x: W - pad.r - 4, y: y(cap) - 5, 'text-anchor': 'end', fill: '#c8312b', 'font-size': 11 }), { textContent: 'limit ' + fmt(cap, true) }));
   }
   const guide = h('svg:line', { y1: pad.t, y2: H - pad.b, stroke: '#9a9a9a', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' });
   svg.append(guide);
@@ -230,7 +230,7 @@ async function overview() {
       kpi('IP addresses', fmtNum(s.totals.ips), 'seen in this period')),
     h('div', { class: 'sec' }, 'Traffic', h('span', { class: 'n' }, '4 panels')),
     h('div', { class: 'grid two' },
-      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: s.series.from, bucket: b, fmt: (v, axis) => fmtMbps(v), series: [{ label: 'Average', values: s.series.bytes.map(v => mbps(v, b)), color: '#2f7be5' }] })),
+      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: s.series.from, bucket: b, fmt: (v, axis) => fmtMbps(v), cap: state.tunnelLimitMbps || 0, series: [{ label: 'Average', values: s.series.bytes.map(v => mbps(v, b)), color: '#2f7be5' }] })),
       h('div', { class: 'card' }, h('h2', {}, 'Requests'), legend([['#2f7be5', 'Answered'], ['#c8312b', 'Refused']]),
         chart({ from: s.series.from, bucket: b, fmt: (v) => fmtNum(Math.round(v)), series: [{ label: 'Answered', values: s.series.requests, color: '#2f7be5' }, { label: 'Refused', values: s.series.denied, color: '#c8312b' }] }))),
     h('div', { class: 'grid two', style: 'margin-top:14px' },
@@ -276,13 +276,13 @@ async function passwords() {
   const dl = h('input', { type: 'checkbox' }), dev = h('input', { type: 'number', min: 1, max: 100, placeholder: 'any', style: 'width:70px' });
   return h('div', {},
     h('div', { class: 'card' }, h('h2', {}, 'Add a password'), h('div', { class: 'row' }, nick,
-      h('label', { class: 'row' }, capOn, 'Limit to', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download'), h('label', { class: 'row' }, 'Max devices', dev),
+      h('label', { class: 'row' }, capOn, 'Max file bitrate', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download'), h('label', { class: 'row' }, 'Max devices', dev),
       h('button', { class: 'primary', onclick: () => act(async () => {
         const r = await api('POST', '/admin/passwords', { nickname: nick.value, capMbps: capOn.checked ? Number(cap.value) : null, allowDownloads: dl.checked, maxDevices: dev.value ? Number(dev.value) : null });
         await refreshState(); secretBox('New password', nick.value.trim(), r.password);
       }) }, 'Add'))),
     h('div', { class: 'sec' }, 'Passwords'),
-    h('div', { class: 'card', style: 'overflow:auto' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nickname'), h('th', {}, 'Limit'), h('th', {}, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'), h('th', {}, 'Last used'))),
+    h('div', { class: 'card', style: 'overflow:auto' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nickname'), h('th', {}, 'Max file bitrate'), h('th', {}, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'), h('th', {}, 'Last used'))),
       h('tbody', {}, state.passwords.map(p => {
         const u = by[p.id] || {};
         return h('tr', { class: 'click', onclick: () => { location.hash = 'pw/' + p.id; } },
@@ -298,12 +298,12 @@ async function onePassword(id) {
   const d = await api('GET', `/admin/stats/${encodeURIComponent(id)}?range=${range}`);
   const recent = await api('GET', `/admin/recent?limit=80&pw=${encodeURIComponent(id)}`);
   const p = d.password, b = d.series.bucketMs;
-  const cap = p.capMbps || 0;
+  const cap = 0; // a password's max file bitrate decides which files it is offered; it doesn't slow it down
   const flags = d.flags.map(f => h('div', { class: 'banner ' + f.level }, f.text));
   const capUse = cap ? Math.min(100, (speeds[id] || 0) / cap * 100) : 0;
   const edit = (patch, ok) => act(() => api('PATCH', '/admin/passwords/' + id, patch), ok);
   const nick = h('input', { value: p.nickname, style: 'width:200px', onchange: e => edit({ nickname: e.target.value }, 'Renamed') });
-  const capIn = h('input', { type: 'number', min: 0.5, step: 0.5, value: p.capMbps ?? '', placeholder: 'none', style: 'width:90px', onchange: e => edit({ capMbps: e.target.value === '' ? null : Number(e.target.value) }, 'Limit changed') });
+  const capIn = h('input', { type: 'number', min: 0.5, step: 0.5, value: p.capMbps ?? '', placeholder: 'none', style: 'width:90px', onchange: e => edit({ capMbps: e.target.value === '' ? null : Number(e.target.value) }, 'Max file bitrate changed') });
   const devIn = h('input', { type: 'number', min: 1, max: 100, value: p.maxDevices ?? '', placeholder: 'any', style: 'width:80px', onchange: e => edit({ maxDevices: e.target.value === '' ? null : Number(e.target.value) }, 'Device limit changed') });
   return h('div', {},
     h('div', { class: 'row', style: 'margin-bottom:12px' }, h('a', { href: '#passwords' }, '← Passwords'), h('span', { class: 'spacer' }),
@@ -312,7 +312,7 @@ async function onePassword(id) {
     flags,
     h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'row' },
       h('div', { class: 'field' }, h('label', {}, 'Nickname'), nick),
-      h('div', { class: 'field' }, h('label', {}, 'Limit (Mbps)'), capIn),
+      h('div', { class: 'field' }, h('label', {}, 'Max file bitrate (Mbps)'), capIn),
       h('div', { class: 'field' }, h('label', {}, 'Max devices'), devIn),
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.enabled, onchange: e => edit({ enabled: e.target.checked }) }), 'On'),
       h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.allowDownloads, onchange: e => edit({ allowDownloads: e.target.checked }) }), 'Can download'),
@@ -383,10 +383,20 @@ async function settings() {
       h('div', { class: 'row' }, pass, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/password', { password: pass.value }), 'Admin password set') }, s.adminPasswordSet ? 'Change' : 'Set')),
       h('label', { class: 'row', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: s.adminRemote, onchange: e => act(() => api('PUT', '/admin/remote', { enabled: e.target.checked }), e.target.checked ? 'The admin page now answers from anywhere, over HTTPS' : 'The admin page is for the home network only') }), 'Allow from anywhere (needs HTTPS and an admin password)'),
       h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Off: only this PC and the home network can open this page.')),
+    tunnelCard(s),
     updateCard(s),
     h('div', { class: 'card' }, h('h2', {}, 'About'),
       h('div', { class: 'kv' }, h('div', {}, 'Version'), h('div', {}, s.version), h('div', {}, 'Port'), h('div', {}, String(s.port)), h('div', {}, 'This page is at'), h('div', { class: 'mono' }, location.origin + '/admin'),
         h('div', {}, 'Recorded'), h('div', {}, 'Every call for 30 days, bandwidth for a year, kept on this PC.'))));
+}
+
+// ---------- the whole tunnel's bandwidth
+function tunnelCard(s) {
+  const lim = h('input', { type: 'number', min: 1, step: 10, value: s.tunnelLimitMbps ?? '', placeholder: 'no limit', style: 'width:110px' });
+  return h('div', { class: 'card' }, h('h2', {}, 'Tunnel bandwidth'),
+    h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Everything the tunnel sends, for every password together, stays within this. A password\u2019s max file bitrate only decides which files it is offered; it doesn\u2019t slow anything down. Leave it empty for no limit.'),
+    h('div', { class: 'row' }, h('label', { class: 'row' }, 'Limit', lim, 'Mbps'),
+      h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/limit', { mbps: lim.value === '' ? null : Number(lim.value) }), lim.value === '' ? 'The tunnel has no limit now' : 'Tunnel limit set to ' + lim.value + ' Mbps') }, 'Save')));
 }
 
 // ---------- software update: a signed .velaupdate file made on the PC the tunnel is built on

@@ -75,7 +75,8 @@ pub struct AppState {
     pub update: UpdateSettings,
     pub store: Store,
     pub up: Upstream,
-    limiters: Mutex<HashMap<String, Arc<Limiter>>>,
+    /// The whole tunnel’s bandwidth limit, shared by every stream of every password.
+    limiter: Arc<Limiter>,
     stats: Mutex<HashMap<String, Arc<Stat>>>,
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
 }
@@ -119,28 +120,25 @@ impl AppState {
     pub fn new_with(store: Store, up: Upstream, update: UpdateSettings) -> anyhow::Result<Arc<AppState>> {
         let https = Https::load(store.dir());
         let analytics = Analytics::open(&store.dir().join("analytics.db"))?;
-        Ok(Arc::new(AppState { https, analytics, update, store, up, limiters: Mutex::default(), stats: Mutex::default(), failures: Mutex::default() }))
+        let limiter = Arc::new(Limiter::new(store.tunnel_limit_mbps()));
+        Ok(Arc::new(AppState { https, analytics, update, store, up, limiter, stats: Mutex::default(), failures: Mutex::default() }))
     }
 
-    /// The bucket shared by every stream of this password.
-    pub fn limiter(&self, entry: &PasswordEntry) -> Arc<Limiter> {
-        let mut map = self.limiters.lock().unwrap();
-        let limiter = map.entry(entry.id.clone()).or_insert_with(|| Arc::new(Limiter::new(entry.cap_mbps)));
-        limiter.set_cap_mbps(entry.cap_mbps);
-        limiter.clone()
+    /// The bucket every stream draws from.
+    pub fn limiter(&self) -> Arc<Limiter> {
+        self.limiter.clone()
     }
 
     pub fn stat(&self, id: &str) -> Arc<Stat> {
         self.stats.lock().unwrap().entry(id.to_string()).or_insert_with(|| Arc::new(Stat { bytes: AtomicU64::new(0), active: AtomicU32::new(0) })).clone()
     }
 
-    /// Applies a changed cap to streams that are already running.
-    pub fn apply_cap(&self, entry: &PasswordEntry) {
-        if let Some(l) = self.limiters.lock().unwrap().get(&entry.id) {
-            l.set_cap_mbps(entry.cap_mbps);
-        }
+    /// Changes the tunnel’s limit, for streams already running too.
+    pub fn set_tunnel_limit(&self, limit: Option<f64>) -> anyhow::Result<()> {
+        self.store.set_tunnel_limit_mbps(limit)?;
+        self.limiter.set_mbps(limit);
+        Ok(())
     }
-
     pub(crate) fn banned(&self, ip: IpAddr) -> bool {
         let mut map = self.failures.lock().unwrap();
         match map.get(&ip) {
@@ -534,7 +532,7 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
         return Ok(builder.body(Body::empty()).expect("response"));
     }
 
-    let limiter = s.limiter(&entry);
+    let limiter = s.limiter();
     let stat = s.stat(&entry.id);
     stat.active.fetch_add(1, Ordering::Relaxed);
     let guard = OpenStream {

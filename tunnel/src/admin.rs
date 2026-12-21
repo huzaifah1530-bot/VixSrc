@@ -47,6 +47,7 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/admin/https", put(set_https).delete(clear_https))
         .route("/admin/password", put(set_admin_password))
         .route("/admin/remote", put(set_remote))
+        .route("/admin/limit", put(set_limit))
         .route("/admin/update", post(install_update).layer(DefaultBodyLimit::max(update::MAX_BYTES)))
         .route("/admin/update/rollback", post(roll_back))
         .layer(middleware::from_fn_with_state(state.clone(), guard));
@@ -191,6 +192,7 @@ async fn state_json(State(s): State<Arc<AppState>>) -> Json<Value> {
         "port": crate::server::PORT, "version": env!("CARGO_PKG_VERSION"), "now": crate::analytics::now_ms(),
         "realDebridKeySaved": s.store.rd_key().is_some(), "https": s.https.status_json(),
         "adminPasswordSet": s.store.admin_password_set(), "adminRemote": s.store.admin_remote(), "passwords": passwords,
+        "tunnelLimitMbps": s.store.tunnel_limit_mbps(),
         "update": { "rollbackAvailable": s.update.rollback_available(), "canRestart": s.update.restart },
     }))
 }
@@ -263,7 +265,6 @@ async fn update_password(State(s): State<Arc<AppState>>, Path(id): Path<String>,
         }
         Ok(())
     }).map_err(bad)?;
-    s.apply_cap(&entry);
     Ok(Json(describe(&s, &entry)))
 }
 
@@ -396,6 +397,18 @@ fn restart_soon(s: &AppState) {
             Err(e) => eprintln!("Couldn’t start the updated program: {e:#}"),
         }
     });
+}
+
+#[derive(Deserialize)]
+struct LimitBody {
+    /// Megabits a second for the whole tunnel; null is no limit.
+    mbps: Option<f64>,
+}
+
+/// The whole tunnel's bandwidth limit (every password together). It applies to streams already playing too.
+async fn set_limit(State(s): State<Arc<AppState>>, Json(body): Json<LimitBody>) -> Result<Json<Value>, ApiError> {
+    s.set_tunnel_limit(body.mbps).map_err(bad)?;
+    Ok(Json(json!({ "tunnelLimitMbps": body.mbps })))
 }
 #[cfg(test)]
 mod tests {

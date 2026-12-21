@@ -26,7 +26,8 @@ pub struct PasswordEntry {
     pub nickname: String,
     salt: String,
     hash: String,
-    /// Megabits per second this password may stream. `None` is unlimited.
+    /// The highest average bitrate of the files this password is offered, in megabits a second (the apps hide the
+    /// rest). It doesn’t slow anything down. `None` is no limit.
     pub cap_mbps: Option<f64>,
     /// Whether this password may add, list and delete torrents on the Real-Debrid account.
     pub allow_downloads: bool,
@@ -62,6 +63,15 @@ struct ConfigFile {
     /// Whether the admin page answers from outside the home network (only ever over HTTPS).
     #[serde(default)]
     admin_remote: bool,
+    /// Megabits a second the whole tunnel may send, every password together. `None` is no limit.
+    #[serde(default = "default_tunnel_limit")]
+    tunnel_limit_mbps: Option<f64>,
+}
+
+pub const DEFAULT_TUNNEL_LIMIT_MBPS: f64 = 500.0;
+
+fn default_tunnel_limit() -> Option<f64> {
+    Some(DEFAULT_TUNNEL_LIMIT_MBPS)
 }
 
 pub struct Store {
@@ -142,6 +152,7 @@ impl Store {
         let fresh = file.media_secret.is_empty();
         if fresh {
             file.media_secret = STANDARD.encode(random::<32>());
+            file.tunnel_limit_mbps = default_tunnel_limit();
         }
         let rd_key = match std::fs::read(dir.join("realdebrid.bin")) {
             Ok(bytes) => Some(String::from_utf8(secure::unprotect(&bytes)?).context("the saved Real-Debrid key is damaged")?),
@@ -289,6 +300,17 @@ impl Store {
         let file = self.file.read().unwrap();
         let (Ok(salt), Ok(expected)) = (STANDARD.decode(&file.admin_salt), STANDARD.decode(&file.admin_hash)) else { return false };
         !expected.is_empty() && bool::from(hash_password(&salt, password).ct_eq(&expected))
+    }
+
+    pub fn tunnel_limit_mbps(&self) -> Option<f64> {
+        self.file.read().unwrap().tunnel_limit_mbps
+    }
+
+    pub fn set_tunnel_limit_mbps(&self, limit: Option<f64>) -> Result<()> {
+        valid_cap(limit)?;
+        let mut file = self.file.write().unwrap();
+        file.tunnel_limit_mbps = limit;
+        self.save(&file)
     }
 
     pub fn admin_remote(&self) -> bool {
