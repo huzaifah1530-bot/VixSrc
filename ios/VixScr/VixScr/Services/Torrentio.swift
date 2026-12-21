@@ -127,6 +127,7 @@ enum Torrentio {
             throw UserFacingError("Invalid Torrentio request.")
         }
         var request = URLRequest(url: url, timeoutInterval: 25)
+        if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data
@@ -328,6 +329,7 @@ enum Torrentio {
     /// Real-Debrid on this request, so it can take a few seconds.
     private static func redirectTarget(of url: URL) async throws -> URL {
         var request = URLRequest(url: url, timeoutInterval: 45)
+        if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
         let body: Data
         let response: URLResponse

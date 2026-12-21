@@ -115,6 +115,8 @@ enum RealDebrid {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // A tunnel is told which device this is (never Real-Debrid itself).
+        if isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
         if let form {
             var allowed = CharacterSet.alphanumerics
             allowed.insert(charactersIn: "-._~")

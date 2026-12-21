@@ -13,11 +13,13 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel pw cap <nickname> <Mbps|none>
   vela-tunnel pw enable|disable <nickname>
   vela-tunnel pw downloads <nickname> <on|off>
+  vela-tunnel pw devices <nickname> <number|none>   how many different devices may use it
   vela-tunnel pw rename <nickname> <new nickname>
   vela-tunnel pw reset <nickname>   make a new password for it
   vela-tunnel pw remove <nickname>
   vela-tunnel key set               save the Real-Debrid API key (it is asked for, not typed here)
   vela-tunnel key clear
+  vela-tunnel admin password        set the password for the admin page (/admin on port 8000)
   vela-tunnel https set <name.duckdns.org> [--test]   get a free certificate (asks for your DuckDNS token)
   vela-tunnel https status
   vela-tunnel https remove
@@ -35,6 +37,7 @@ async fn main() -> Result<()> {
         }
         ["pw", rest @ ..] => passwords(rest).await,
         ["key", "set"] => key_set().await,
+        ["admin", "password"] => admin_password().await,
         ["https", "set", name] => https_set(name, false).await,
         ["https", "set", name, "--test"] => https_set(name, true).await,
         ["https", "status"] => https_status().await,
@@ -48,6 +51,8 @@ async fn main() -> Result<()> {
             println!("The Real-Debrid key was removed.");
             Ok(())
         }
+        // A token typed after the command would stay in the shell history and isn't what the command wants.
+        ["key", "set", ..] | ["https", "set", _, _, ..] => bail!("Don't type the token after the command. Run just `vela-tunnel key set` (or `vela-tunnel https set <name.duckdns.org>`), press Enter, and paste the token when it asks."),
         _ => bail!("{HELP}"),
     }
 }
@@ -55,7 +60,7 @@ async fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let dir = Store::default_dir();
     let store = Store::open(dir.clone())?;
-    let state: Arc<AppState> = AppState::new(store, vela_tunnel::upstream::from_environment());
+    let state: Arc<AppState> = AppState::new(store, vela_tunnel::upstream::from_environment())?;
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await
         .with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?"))?;
     println!("Vela Tunnel is listening on port {PORT}. Settings are in {}.", dir.display());
@@ -156,6 +161,13 @@ async fn passwords(args: &[&str]) -> Result<()> {
             println!("Downloads for {nickname}: {value}.");
             Ok(())
         }
+        ["devices", nickname, value] => {
+            let limit = if *value == "none" { Value::Null } else { json!(value.parse::<u32>().context("Give a number of devices, or none.")?) };
+            let id = id_of(nickname).await?;
+            call("PATCH", &format!("/admin/passwords/{id}"), Some(json!({ "maxDevices": limit }))).await?;
+            println!("Devices for {nickname}: {}.", if *value == "none" { "no limit".to_string() } else { value.to_string() });
+            Ok(())
+        }
         ["rename", nickname, new] => {
             let id = id_of(nickname).await?;
             call("PATCH", &format!("/admin/passwords/{id}"), Some(json!({ "nickname": new }))).await?;
@@ -228,5 +240,14 @@ async fn https_status() -> Result<()> {
         Some("failed") => println!("HTTPS failed: {}", https["error"].as_str().unwrap_or("unknown")),
         _ => println!("HTTPS is off. Turn it on with: vela-tunnel https set <name.duckdns.org>"),
     }
+    Ok(())
+}
+
+async fn admin_password() -> Result<()> {
+    println!("Choose a password for the admin page (10 or more characters), then press Enter:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    call("PUT", "/admin/password", Some(json!({ "password": line.trim() }))).await?;
+    println!("Saved. Open http://<this PC's address>:8000/admin from another device on the home network and sign in with it.");
     Ok(())
 }

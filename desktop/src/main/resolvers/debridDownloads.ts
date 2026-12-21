@@ -3,6 +3,7 @@
 // renderer only sees hashes, names and progress. Mirrors the iOS app (Services/Downloads/Downloads.swift).
 import type { DebridTorrent, DownloadStartItem } from '@shared/types'
 import { DESKTOP_UA } from '../http'
+import { deviceHeader } from '../device'
 import { debridConnection, type Connection } from './torrentio'
 
 const VIDEO = /\.(mkv|mp4|m4v|avi|webm|mov|ts|wmv)$/i
@@ -25,7 +26,7 @@ async function rd(path: string, init: { method?: string; form?: Record<string, s
   const res = await fetch(conn.rdApi + path, {
     method: init.method ?? 'GET',
     headers: {
-      Authorization: `Bearer ${conn.secret}`, 'User-Agent': DESKTOP_UA,
+      Authorization: `Bearer ${conn.secret}`, 'User-Agent': DESKTOP_UA, ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}),
       ...(init.form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {})
     },
     body: init.form ? new URLSearchParams(init.form).toString() : undefined,

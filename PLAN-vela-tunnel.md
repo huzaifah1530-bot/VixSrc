@@ -20,7 +20,9 @@ A program for a laptop at home. Vela (desktop and iOS) connects to it with an ad
 | The client API | `server.rs` |
 | Local-only management API (loopback, `X-Vela-Admin` header, Host check) | `admin.rs` |
 | Command line: `serve` (no window), `pw ...`, `key ...` | `main.rs` |
-| The window: runs the tunnel, passwords with nicknames, caps, download and on/off switches, the Real-Debrid key, and who is streaming now and how fast | `bin/vela-tunnel-app.rs` |
+| The admin web page (`/admin` on port 8000): overview graphs, every password and device, sharing warnings, passwords and caps, device limit, Real-Debrid key, HTTPS setup | `admin.rs`, `admin.html` |
+| Everything the tunnel sees, kept in SQLite on the laptop: every call (30 days), bandwidth every 10 seconds (a year), and each password's devices and IP addresses | `analytics.rs` |
+| What a Vela app says about its device, read safely from one header | `device.rs` |
 | 14 unit tests and 12 end-to-end tests against a fake Torrentio and Real-Debrid | `tests/e2e.rs` |
 
 ## Client API
@@ -64,11 +66,29 @@ Built (`tls.rs`, `server.rs`). Needs nothing but your DuckDNS name and token, an
   - `vela-tunnel https status`, `vela-tunnel https remove`
 - Tested: 17 unit tests and 15 end-to-end tests, including HTTPS and plain HTTP on one port, links that keep the scheme the client used, and no HTTPS when there is no certificate. Run against Let's Encrypt's practice server with a made-up token, it created an account, asked for a certificate and stopped at DuckDNS refusing the token, with a clear message. **Not yet tested: a real certificate**, which needs your DuckDNS token entered on the laptop.
 - Not done: updating the DuckDNS address (A record). Your router may already do it. The tunnel could, but on a VPN it would publish the wrong IP, so it's left off.
+## The admin page and what it shows
+
+Open `http://<laptop's address>:8000/admin` (or `https://vela-ss.duckdns.org:8000/admin` once HTTPS is on).
+
+- **Who can open it.** The laptop itself (and the command line) with no sign-in. Other devices on the home network sign in with an admin password (`vela-tunnel admin password` on the laptop sets it). Nothing else is answered, unless "allow from anywhere" is switched on, which needs HTTPS and an admin password. The address in the browser must be an IP address, a one-word name or the HTTPS name, which stops a web page from reaching it through a name it controls.
+- **Overview:** requests, data sent, streams open now, devices, IP addresses; bandwidth, requests (answered and refused) and streams-at-once graphs; a table of passwords; the latest calls. Range: 1 hour to 30 days.
+- **Each password:** nickname, limit and device limit, on/off, can download; bandwidth against its cap; requests and refused calls; every device (model, name, system, Vela version, memory, storage, screen, language, time zone, first and last seen, requests, data) with a "Free place" button; every IP address with first and last seen; the titles it asked for; counts by kind and result; the latest requests.
+- **Sharing warnings** on a password: 3 or more devices in 30 days (4+ is red), 5 or more IP addresses in 7 days (8+ is red), two devices streaming within the same 10 minutes, and calls from an app that didn't say which device it was.
+- **Device limit** (optional per password): a device takes a place the first time it is seen. A fourth device on a password limited to three is refused with "already in use on 3 devices". "Free place" gives a place back.
+- Charts are drawn in the page with no outside libraries. Anything from the tunnel's data is put in as text, never markup, and the page is served with a strict content policy.
+
+## What the apps send about a device
+
+Only to a tunnel, never to Torrentio or Real-Debrid, as one header (`X-Vela-Device`) on every call. Settings says so in plain words.
+
+- **iPhone:** a random install ID (in the Keychain, so it survives deleting the app), the device's name, its model code (`iPhone18,1`, which the page shows as "iPhone 17 Pro"), iOS version, Vela version, memory, storage size, screen, language, time zone, the app's vendor ID, whether low power mode is on.
+- **Computer:** a random install ID, the computer's name, make and model, Windows version, Vela version, processor, memory, storage size, screen, language, time zone.
+- **Not sent:** MAC addresses (iOS doesn't give them to apps), serial numbers, user names, files, contacts, photos.
+- This catches casual sharing. Someone who reinstalls on a computer, or fakes the details, can get around it.
 ## Not built yet
 
-1. **Web page for managing the tunnel** instead of the egui window (the window is to be removed). It is served on port 8000 under `/admin`, with its own admin password, and answers only to this PC and the home network until HTTPS is on and "allow from anywhere" is switched on. It uses the admin calls that already exist.
-2. Start with Windows (a scheduled task or the Startup folder), and a tray icon. Closing the window stops the tunnel; `vela-tunnel serve` runs it without one.
-3. iOS compile and a device test (push to a `codex/**` branch; CI only uploads an artifact).
+1. Start with Windows (a scheduled task or the Startup folder), and a tray icon. Closing the window stops the tunnel; `vela-tunnel serve` runs it without one.
+2. iOS compile and a device test (push to a `codex/**` branch; CI only uploads an artifact).
 
 ## Open questions
 

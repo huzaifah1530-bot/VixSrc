@@ -80,6 +80,7 @@ enum VelaTunnel {
         guard let url = URL(string: address + "/v1/hello") else { throw UserFacingError("That doesn’t look like an address.") }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("Bearer \(password)", forHTTPHeaderField: "Authorization")
+        request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device")
         let data: Data
         let response: URLResponse
         do {

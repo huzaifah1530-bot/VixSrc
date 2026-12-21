@@ -2,7 +2,9 @@
 //! home network. Clients connect with a password; each password can have a bandwidth cap.
 
 pub mod admin;
+pub mod analytics;
 pub mod config;
+pub mod device;
 pub mod limiter;
 pub mod secure;
 pub mod server;

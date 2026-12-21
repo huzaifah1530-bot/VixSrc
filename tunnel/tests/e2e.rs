@@ -121,7 +121,7 @@ async fn rig_with(tls: bool) -> Rig {
     let dir = std::env::temp_dir().join(format!("vela-tunnel-e2e-{}", vela_tunnel::config::generate_password()));
     let store = Store::open(dir.clone()).unwrap();
     store.set_rd_key(KEY).unwrap();
-    let state = AppState::new(store, Upstream::with_bases(&fake, &format!("{fake}/rest/1.0")));
+    let state = AppState::new(store, Upstream::with_bases(&fake, &format!("{fake}/rest/1.0"))).unwrap();
     if tls {
         let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
         state.https.install_pem(made.cert.pem().as_bytes(), made.signing_key.serialize_pem().as_bytes()).unwrap();
@@ -392,4 +392,142 @@ async fn without_a_certificate_https_is_not_offered() {
     assert!(rig.http.get(format!("{https}/v1/hello")).send().await.is_err());
     // The failed attempt doesn't disturb the plain port.
     assert_eq!(rig.http.get(format!("{}/", rig.url)).send().await.unwrap().status(), 200);
+}
+
+/// What a Vela app sends with every call so the tunnel can tell devices apart.
+fn device_header(id: &str, model: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({
+        "id": id, "name": "Sam's iPhone", "model": model, "platform": "ios", "os": "iOS 26.1", "app": "1.12.0",
+        "ram": 12_000_000_000u64, "screen": "1206x2622@3", "extra": { "lowPower": false }
+    })).unwrap())
+}
+
+/// The recorder writes in batches twice a second.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+}
+
+#[tokio::test]
+async fn every_call_is_written_down_with_who_made_it() {
+    let rig = rig().await;
+    let pw = rig.add("Sam", None, false).await;
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    let id = state["passwords"][0]["id"].as_str().unwrap().to_string();
+    let device = device_header("8F3A9C2E-1B7D-4E55-A0C1-5D2E9B7A41F0", "iPhone18,1");
+
+    assert_eq!(rig.get("/v1/hello", &pw).header("x-vela-device", &device).send().await.unwrap().status(), 200);
+    let list: Value = rig.http.get(rig.list_url(&pw, "debridoptions=nodownloadlinks", "tt0111161")).header("x-vela-device", &device).send().await.unwrap().json().await.unwrap();
+    let link = list["streams"][0]["url"].as_str().unwrap().to_string();
+    let res = rig.http.get(&link).header("x-vela-device", &device).send().await.unwrap();
+    assert_eq!(res.status(), 302);
+    let path = res.headers()[header::LOCATION].to_str().unwrap().replacen(&rig.url, "", 1);
+    // The player fetches the video with no headers of its own: the link remembers which device it was made for.
+    assert_eq!(rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap().bytes().await.unwrap().len(), FILE_LEN);
+    // A call with a wrong password is written down too.
+    assert_eq!(rig.get("/v1/hello", "wrong-password").send().await.unwrap().status(), 401);
+    settle().await;
+
+    let (status, overview) = rig.admin("GET", "/admin/stats?range=24h", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["totals"]["requests"], 4, "{overview}");
+    assert_eq!(overview["totals"]["denied"], 1);
+    assert_eq!(overview["totals"]["devices"], 1);
+
+    let (_, detail) = rig.admin("GET", &format!("/admin/stats/{id}?range=24h"), None).await;
+    let dev = &detail["devices"][0];
+    assert_eq!(dev["id"], "8F3A9C2E-1B7D-4E55-A0C1-5D2E9B7A41F0");
+    assert_eq!(dev["info"]["model"], "iPhone18,1");
+    assert_eq!(dev["info"]["os"], "iOS 26.1");
+    assert_eq!(dev["info"]["extra"]["lowPower"], false);
+    let counted = dev["bytes"].as_i64().unwrap();
+    assert!((FILE_LEN as i64..FILE_LEN as i64 + 10_000).contains(&counted), "the video's bytes (and the small file list) are counted against the device: {counted}");
+    assert_eq!(detail["ips"][0]["ip"], "127.0.0.1");
+    assert!(detail["titles"].to_string().contains("movie/tt0111161"), "{detail}");
+    let kinds = detail["kinds"].to_string();
+    assert!(kinds.contains("media") && kinds.contains("resolve") && kinds.contains("list") && kinds.contains("hello"), "{kinds}");
+    let (_, recent) = rig.admin("GET", &format!("/admin/recent?pw={id}&limit=20"), None).await;
+    assert!(recent.as_array().unwrap().iter().all(|r| r["device"] == "8F3A9C2E-1B7D-4E55-A0C1-5D2E9B7A41F0"), "{recent}");
+}
+
+#[tokio::test]
+async fn a_device_limit_keeps_a_password_to_its_devices() {
+    let rig = rig().await;
+    let (status, made) = rig.admin("POST", "/admin/passwords", Some(json!({ "nickname": "Sam", "maxDevices": 1 }))).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let pw = made["password"].as_str().unwrap().to_string();
+    let id = made["entry"]["id"].as_str().unwrap().to_string();
+    let (a, b) = (device_header("aaaaaaaa-0000-0000-0000-000000000001", "iPhone17,1"), device_header("bbbbbbbb-0000-0000-0000-000000000002", "iPhone16,1"));
+    let hello = |h: Option<&str>| {
+        let mut req = rig.get("/v1/hello", &pw);
+        if let Some(h) = h {
+            req = req.header("x-vela-device", h.to_string());
+        }
+        req.send()
+    };
+    assert_eq!(hello(Some(&a)).await.unwrap().status(), 200);
+    settle().await;
+    assert_eq!(hello(Some(&a)).await.unwrap().status(), 200, "the first device keeps its place");
+    let other = hello(Some(&b)).await.unwrap();
+    assert_eq!(other.status(), 403);
+    assert_eq!(other.json::<Value>().await.unwrap()["error"]["code"], "device_limit");
+    let unknown = hello(None).await.unwrap();
+    assert_eq!(unknown.status(), 403);
+    assert_eq!(unknown.json::<Value>().await.unwrap()["error"]["code"], "device_required");
+
+    // Freeing the first device's place lets the other one in.
+    let (status, _) = rig.admin("DELETE", &format!("/admin/devices/{id}/aaaaaaaa-0000-0000-0000-000000000001"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    settle().await;
+    assert_eq!(hello(Some(&b)).await.unwrap().status(), 200);
+    settle().await;
+    assert_eq!(hello(Some(&a)).await.unwrap().status(), 403, "and now the first one is the one left out");
+}
+
+#[tokio::test]
+async fn the_admin_page_is_served_safely_and_signs_in() {
+    let rig = rig().await;
+    let page = rig.http.get(format!("{}/admin", rig.url)).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("default-src 'none'"));
+    assert_eq!(page.headers()[header::X_FRAME_OPTIONS], "DENY");
+    assert!(page.text().await.unwrap().contains("Vela Tunnel"));
+    // Another name for this PC (a web page's own domain pointed here) gets nothing.
+    let rebound = rig.http.get(format!("{}/admin", rig.url)).header(header::HOST, "evil.example:8000").send().await.unwrap();
+    assert_eq!(rebound.status(), 403);
+
+    // The admin password: too short is refused, then it signs in and sets a cookie that script can't read.
+    let (status, _) = rig.admin("PUT", "/admin/password", Some(json!({ "password": "short" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = rig.admin("PUT", "/admin/password", Some(json!({ "password": "a long admin password" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let login = |password: &str| rig.http.post(format!("{}/admin/login", rig.url)).json(&json!({ "password": password })).send();
+    assert_eq!(login("not the password").await.unwrap().status(), 401);
+    let ok = login("a long admin password").await.unwrap();
+    assert_eq!(ok.status(), 200);
+    let cookie = ok.headers()[header::SET_COOKIE].to_str().unwrap().to_string();
+    assert!(cookie.starts_with("vela_admin=") && cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"), "{cookie}");
+    assert!(!cookie.contains("a long admin password"));
+    // "Allow from anywhere" needs HTTPS.
+    let (status, body) = rig.admin("PUT", "/admin/remote", Some(json!({ "enabled": true }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"]["message"].as_str().unwrap().contains("HTTPS"), "{body}");
+}
+
+#[tokio::test]
+async fn deleting_a_password_deletes_what_was_recorded_about_it() {
+    let rig = rig().await;
+    let pw = rig.add("Gone", None, false).await;
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    let id = state["passwords"][0]["id"].as_str().unwrap().to_string();
+    let device = device_header("cccccccc-0000-0000-0000-000000000003", "iPhone15,4");
+    assert_eq!(rig.get("/v1/hello", &pw).header("x-vela-device", &device).send().await.unwrap().status(), 200);
+    settle().await;
+    let (_, before) = rig.admin("GET", &format!("/admin/stats/{id}?range=24h"), None).await;
+    assert_eq!(before["devices"].as_array().unwrap().len(), 1);
+    rig.admin("DELETE", &format!("/admin/passwords/{id}"), None).await;
+    settle().await;
+    let (_, after) = rig.admin("GET", "/admin/stats?range=24h", None).await;
+    assert_eq!(after["totals"]["requests"], 0);
+    assert_eq!(after["totals"]["devices"], 0);
 }

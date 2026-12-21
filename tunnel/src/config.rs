@@ -32,6 +32,10 @@ pub struct PasswordEntry {
     pub allow_downloads: bool,
     pub enabled: bool,
     pub created: u64,
+    /// How many different devices may use this password. `None` is no limit. A device takes a place the first
+    /// time it is seen and keeps it until the place is freed in the admin page.
+    #[serde(default)]
+    pub max_devices: Option<u32>,
 }
 
 impl PasswordEntry {
@@ -39,7 +43,7 @@ impl PasswordEntry {
     pub fn public(&self) -> Value {
         json!({
             "id": self.id, "nickname": self.nickname, "capMbps": self.cap_mbps,
-            "allowDownloads": self.allow_downloads, "enabled": self.enabled, "created": self.created,
+            "allowDownloads": self.allow_downloads, "enabled": self.enabled, "created": self.created, "maxDevices": self.max_devices,
         })
     }
 }
@@ -48,8 +52,16 @@ impl PasswordEntry {
 #[serde(rename_all = "camelCase")]
 struct ConfigFile {
     passwords: Vec<PasswordEntry>,
-    /// Signs media links (base64).
+    /// Signs media links and admin sessions (base64).
     media_secret: String,
+    /// The admin page's password: salted hash, like the others (base64). Empty until one is set.
+    #[serde(default)]
+    admin_salt: String,
+    #[serde(default)]
+    admin_hash: String,
+    /// Whether the admin page answers from outside the home network (only ever over HTTPS).
+    #[serde(default)]
+    admin_remote: bool,
 }
 
 pub struct Store {
@@ -203,6 +215,7 @@ impl Store {
             allow_downloads,
             enabled: true,
             created: now(),
+            max_devices: None,
         };
         file.passwords.push(entry.clone());
         self.save(&file)?;
@@ -217,6 +230,9 @@ impl Store {
         change(&mut entry)?;
         entry.nickname = valid_nickname(&entry.nickname)?;
         valid_cap(entry.cap_mbps)?;
+        if entry.max_devices.is_some_and(|n| n == 0 || n > 100) {
+            bail!("The device limit is between 1 and 100, or none.");
+        }
         if file.passwords.iter().enumerate().any(|(i, p)| i != index && p.nickname.eq_ignore_ascii_case(&entry.nickname)) {
             bail!("There is already a password called {}.", entry.nickname);
         }
@@ -244,6 +260,44 @@ impl Store {
         if file.passwords.len() == before {
             bail!("No such password.");
         }
+        self.save(&file)
+    }
+
+    pub const MIN_ADMIN_PASSWORD_LEN: usize = 10;
+
+    pub fn admin_password_set(&self) -> bool {
+        !self.file.read().unwrap().admin_hash.is_empty()
+    }
+
+    pub fn set_admin_password(&self, password: &str) -> Result<()> {
+        if password.chars().count() < Self::MIN_ADMIN_PASSWORD_LEN {
+            bail!("The admin password needs at least {} characters.", Self::MIN_ADMIN_PASSWORD_LEN);
+        }
+        let mut file = self.file.write().unwrap();
+        let salt: [u8; 16] = random();
+        file.admin_salt = STANDARD.encode(salt);
+        file.admin_hash = STANDARD.encode(hash_password(&salt, password));
+        self.save(&file)
+    }
+
+    /// Changes whenever the admin password does, so changing it ends every login that was open.
+    pub fn admin_fingerprint(&self) -> String {
+        self.file.read().unwrap().admin_hash.chars().take(16).collect()
+    }
+
+    pub fn check_admin_password(&self, password: &str) -> bool {
+        let file = self.file.read().unwrap();
+        let (Ok(salt), Ok(expected)) = (STANDARD.decode(&file.admin_salt), STANDARD.decode(&file.admin_hash)) else { return false };
+        !expected.is_empty() && bool::from(hash_password(&salt, password).ct_eq(&expected))
+    }
+
+    pub fn admin_remote(&self) -> bool {
+        self.file.read().unwrap().admin_remote
+    }
+
+    pub fn set_admin_remote(&self, on: bool) -> Result<()> {
+        let mut file = self.file.write().unwrap();
+        file.admin_remote = on;
         self.save(&file)
     }
 

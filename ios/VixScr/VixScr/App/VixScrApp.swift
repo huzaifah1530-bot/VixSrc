@@ -73,6 +73,10 @@ struct VelaApp: App {
                 ultraPerformanceMode: store.ultraPerformanceMode
             )
             .task {
+                // What a Vela Tunnel is told about this device (see DeviceInfo): read once the app is on screen.
+                await MainActor.run { DeviceInfo.prepare() }
+            }
+            .task {
                 guard isLaunching else { return }
                 // Wait for the first render pass to settle before fading out.
                 try? await Task.sleep(nanoseconds: 400_000_000)

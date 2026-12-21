@@ -394,7 +394,7 @@ struct SettingsView: View {
             Text("Real-Debrid")
         } footer: {
             if debridViaTunnel || (!debridConnected && debridMode == .tunnel) {
-                Text("A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password stay in this iPhone\u{2019}s Keychain; they aren\u{2019}t synced or backed up. It uses https and port 8000. Type http:// in front of the address to go without https (an IP address does).")
+                Text("A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password stay in this iPhone\u{2019}s Keychain; they aren\u{2019}t synced or backed up. It uses https and port 8000. Type http:// in front of the address to go without https (an IP address does). The tunnel’s owner can see this iPhone’s name, model, system, memory, screen and IP address, and what you watch or download through it. The MAC address and personal files are not sent.")
             } else {
                 Text("Used by the Torrentio server, which plays Real-Debrid\u{2019}s files directly. Your token stays in this iPhone\u{2019}s Keychain; it isn\u{2019}t synced or backed up.")
             }

@@ -12,6 +12,7 @@ import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmp
 import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
+import { deviceHeader } from '../device'
 
 const BASE = 'https://torrentio.strem.fun'
 // Remuxes are huge and carry TrueHD/DTS; Dolby Vision-only, 3D and cam
@@ -223,7 +224,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
 
   const subs = findThirdParty(episodePath ? { imdbId, season: s, episode: e } : { imdbId })
   const res = await fetch(`${conn.origin}/${OPTIONS}|realdebrid=${conn.secret}/stream/${path}.json`, {
-    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
+    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json', ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) },
     signal: AbortSignal.timeout(25_000)
   }).catch(() => { throw unreachable(conn) })
   if (!res.ok) throw await listError(res, conn)
@@ -269,7 +270,7 @@ export async function torrentioDownloadCandidates(imdbId: unknown, season: unkno
   if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
   const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
   const res = await fetch(`${conn.origin}/${DOWNLOAD_OPTIONS}|realdebrid=${conn.secret}/stream/${path}.json`, {
-    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
+    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json', ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) },
     signal: AbortSignal.timeout(25_000)
   }).catch(() => { throw unreachable(conn) })
   if (!res.ok) throw await listError(res, conn)
@@ -309,7 +310,7 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   const conn = connection()
   if (!entry || !conn) throw new Error('This stream has expired. Reload to try again.')
   // Torrentio adds the torrent to Real-Debrid on this request, then redirects to the download.
-  const res = await fetch(entry.link, { redirect: 'manual', headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(45_000) }).catch(() => { throw unreachable(conn) })
+  const res = await fetch(entry.link, { redirect: 'manual', headers: { 'User-Agent': DESKTOP_UA, ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) }, signal: AbortSignal.timeout(45_000) }).catch(() => { throw unreachable(conn) })
   // The tunnel says why it refused (wrong or turned-off password, no key saved); Torrentio only has a status.
   if (conn.tunnel && res.status >= 400) throw new Error(await tunnelErrorMessage(res))
   res.body?.cancel().catch(() => {})

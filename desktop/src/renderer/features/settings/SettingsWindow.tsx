@@ -505,7 +505,7 @@ function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => voi
   const onTunnel = status?.connected && status.via === 'tunnel'
   const onKey = status?.connected && status.via !== 'tunnel'
   const footer = mode === 'tunnel'
-    ? 'A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password are stored encrypted on this PC. They aren’t synced or included in backups.'
+    ? 'A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password are stored encrypted on this PC. They aren’t synced or included in backups. The tunnel’s owner can see this PC’s name, model, system, memory, screen and IP address, and what you watch or download through it. MAC addresses and personal files are not sent.'
     : 'Used by the Torrentio server. Your token is stored encrypted on this PC. It isn’t synced or included in backups.'
   return (
     <Group title="Real-Debrid" footer={footer}>

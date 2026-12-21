@@ -19,6 +19,9 @@ pub struct Claims {
     pub u: String,
     /// Expiry, seconds since 1970.
     pub exp: u64,
+    /// The device the link was made for, when the app said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d: Option<String>,
 }
 
 fn mac(secret: &[u8]) -> HmacSha256 {
@@ -48,7 +51,7 @@ mod tests {
     use super::*;
 
     fn claims() -> Claims {
-        Claims { p: "abc".into(), u: "https://20-4.download.real-debrid.com/d/X/file.mkv".into(), exp: 2_000 }
+        Claims { p: "abc".into(), u: "https://20-4.download.real-debrid.com/d/X/file.mkv".into(), exp: 2_000, d: Some("dev-1".into()) }
     }
 
     #[test]
@@ -63,7 +66,7 @@ mod tests {
         assert_eq!(verify(b"secret", &token, 2_000), None);
         assert_eq!(verify(b"other", &token, 1_000), None);
         let (body, sig) = token.split_once('.').unwrap();
-        let forged = Claims { p: "abc".into(), u: "https://evil.example/x".into(), exp: 2_000 };
+        let forged = Claims { p: "abc".into(), u: "https://evil.example/x".into(), exp: 2_000, d: None };
         let forged_body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).unwrap());
         assert_eq!(verify(b"secret", &format!("{forged_body}.{sig}"), 1_000), None);
         assert_eq!(verify(b"secret", &format!("{body}.AAAA"), 1_000), None);

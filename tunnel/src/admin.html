@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Vela Tunnel</title>
+<style>
+  :root { --bg:#0e0f12; --panel:#16181d; --panel2:#1c1f26; --line:#272b34; --text:#e8eaee; --muted:#8b92a0; --accent:#6aa9ff; --good:#4cc38a; --warn:#f0b44c; --bad:#ef6a5e; --violet:#a78bfa; --teal:#38d1c4; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  header { display:flex; align-items:center; gap:16px; padding:12px 22px; border-bottom:1px solid var(--line); position:sticky; top:0; background:rgba(14,15,18,.92); backdrop-filter:blur(8px); z-index:5; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; font-weight:650; letter-spacing:.2px; }
+  nav { display:flex; gap:4px; } nav a { color:var(--muted); padding:6px 12px; border-radius:8px; } nav a.on { background:var(--panel2); color:var(--text); } nav a:hover { text-decoration:none; color:var(--text); }
+  .spacer { flex:1; }
+  select, input, button { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  input[type=checkbox] { width:auto; accent-color:var(--accent); }
+  input:focus, select:focus { outline:1px solid var(--accent); }
+  button { cursor:pointer; } button:hover { border-color:#3a4050; } button.primary { background:var(--accent); color:#06121f; border-color:var(--accent); font-weight:600; } button.danger { color:var(--bad); } button:disabled { opacity:.45; cursor:default; }
+  main { padding:20px 22px 60px; max-width:1500px; margin:0 auto; }
+  .grid { display:grid; gap:14px; } .kpis { grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); margin-bottom:14px; }
+  .two { grid-template-columns:repeat(auto-fit,minmax(480px,1fr)); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; min-width:0; }
+  .card h2 { margin:0 0 10px; font-size:13px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.6px; display:flex; align-items:center; gap:8px; }
+  .kpi .v { font-size:26px; font-weight:650; margin-top:2px; } .kpi .s { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; } th { text-align:left; color:var(--muted); font-weight:500; font-size:12px; padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; } tr:last-child td { border-bottom:0; } tr.click { cursor:pointer; } tr.click:hover td { background:var(--panel2); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; } .mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; } .muted { color:var(--muted); } .small { font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; border:1px solid var(--line); color:var(--muted); } .pill.good { color:var(--good); border-color:#25503e; } .pill.warn { color:var(--warn); border-color:#5a4720; } .pill.bad { color:var(--bad); border-color:#5c2b27; }
+  .banner { border-radius:10px; padding:10px 14px; margin-bottom:10px; border:1px solid var(--line); } .banner.alert { background:#2a1816; border-color:#5c2b27; color:#ffb4ac; } .banner.warn { background:#2a2214; border-color:#5a4720; color:#f6d38d; } .banner.good { background:#12261d; border-color:#25503e; color:#9be3c0; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; } .row.end { justify-content:flex-end; }
+  .chart { position:relative; } .chart svg { width:100%; height:auto; display:block; } .tip { position:absolute; pointer-events:none; background:#0b0c0f; border:1px solid var(--line); border-radius:8px; padding:6px 9px; font-size:12px; white-space:nowrap; z-index:3; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--muted); margin:2px 0 6px; } .legend i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:5px; }
+  details > summary { cursor:pointer; color:var(--muted); } .kv { display:grid; grid-template-columns:150px 1fr; gap:3px 12px; margin-top:6px; } .kv div:nth-child(odd) { color:var(--muted); }
+  .center { max-width:380px; margin:12vh auto; } .center .card { padding:22px; } .center input { width:100%; margin:10px 0; }
+  .field { display:flex; flex-direction:column; gap:4px; } .field label { color:var(--muted); font-size:12px; }
+  .bar { height:6px; border-radius:99px; background:var(--panel2); overflow:hidden; min-width:90px; } .bar > div { height:100%; background:var(--accent); }
+  .sec { margin:22px 0 10px; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.6px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; } .modal .card { max-width:520px; width:92%; } .secret { font:20px ui-monospace,Consolas,monospace; color:var(--good); padding:10px 12px; background:#0b0c0f; border-radius:8px; word-break:break-all; margin:10px 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+'use strict';
+// ---------- small helpers (everything from the tunnel is put in as text, never as markup)
+const NS = 'http://www.w3.org/2000/svg';
+function h(tag, attrs, ...kids) {
+  const el = tag.startsWith('svg:') ? document.createElementNS(NS, tag.slice(4)) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === 'class') el.setAttribute('class', v);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat(Infinity)) { if (k == null || k === false) continue; el.append(k.nodeType ? k : document.createTextNode(String(k))); }
+  return el;
+}
+const $app = document.getElementById('app');
+const COLORS = ['#6aa9ff', '#4cc38a', '#f0b44c', '#a78bfa', '#38d1c4', '#ef6a5e', '#e879b9', '#9ca3af'];
+const fmtNum = n => (n ?? 0).toLocaleString();
+function fmtBytes(b) { b = Number(b) || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return (i === 0 ? b : b.toFixed(b < 10 ? 2 : b < 100 ? 1 : 0)) + ' ' + u[i]; }
+const fmtMbps = m => (m < 10 ? m.toFixed(2) : m < 100 ? m.toFixed(1) : Math.round(m)) + ' Mbps';
+const fmtDate = ms => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
+function ago(ms) { if (!ms) return 'never'; const s = Math.max(0, (Date.now() - ms) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; return Math.floor(s / 86400) + ' d ago'; }
+const nearest = (gbValue, sizes) => sizes.reduce((best, s) => Math.abs(Math.log(s / gbValue)) < Math.abs(Math.log(best / gbValue)) ? s : best, sizes[0]);
+const sizeText = g => g >= 1000 ? (g / 1000) + ' TB' : g + ' GB';
+const ramLabel = b => b ? sizeText(nearest(b / 1e9, [1, 2, 3, 4, 6, 8, 12, 16, 18, 24, 32, 48, 64, 96, 128, 192, 256])) : '\u2013';
+const diskLabel = b => b ? sizeText(nearest(b / 1e9, [16, 32, 64, 128, 256, 512, 1000, 2000, 4000, 8000])) : '\u2013';
+
+// Hardware codes to names. The apps send the code (iPhone18,1); a phone that isn't here shows its code.
+const MODELS = {
+  'iPhone18,1': 'iPhone 17 Pro', 'iPhone18,2': 'iPhone 17 Pro Max', 'iPhone18,3': 'iPhone 17', 'iPhone18,4': 'iPhone Air', 'iPhone18,5': 'iPhone 17e',
+  'iPhone17,1': 'iPhone 16 Pro', 'iPhone17,2': 'iPhone 16 Pro Max', 'iPhone17,3': 'iPhone 16', 'iPhone17,4': 'iPhone 16 Plus', 'iPhone17,5': 'iPhone 16e',
+  'iPhone16,1': 'iPhone 15 Pro', 'iPhone16,2': 'iPhone 15 Pro Max', 'iPhone15,4': 'iPhone 15', 'iPhone15,5': 'iPhone 15 Plus',
+  'iPhone15,2': 'iPhone 14 Pro', 'iPhone15,3': 'iPhone 14 Pro Max', 'iPhone14,7': 'iPhone 14', 'iPhone14,8': 'iPhone 14 Plus',
+  'iPhone14,2': 'iPhone 13 Pro', 'iPhone14,3': 'iPhone 13 Pro Max', 'iPhone14,4': 'iPhone 13 mini', 'iPhone14,5': 'iPhone 13', 'iPhone14,6': 'iPhone SE (3rd gen)',
+  'iPhone13,1': 'iPhone 12 mini', 'iPhone13,2': 'iPhone 12', 'iPhone13,3': 'iPhone 12 Pro', 'iPhone13,4': 'iPhone 12 Pro Max',
+  'iPhone12,1': 'iPhone 11', 'iPhone12,3': 'iPhone 11 Pro', 'iPhone12,5': 'iPhone 11 Pro Max', 'iPhone12,8': 'iPhone SE (2nd gen)',
+  'iPhone11,2': 'iPhone XS', 'iPhone11,4': 'iPhone XS Max', 'iPhone11,6': 'iPhone XS Max', 'iPhone11,8': 'iPhone XR',
+  'iPhone10,1': 'iPhone 8', 'iPhone10,4': 'iPhone 8', 'iPhone10,2': 'iPhone 8 Plus', 'iPhone10,5': 'iPhone 8 Plus', 'iPhone10,3': 'iPhone X', 'iPhone10,6': 'iPhone X',
+};
+const modelName = m => (m && MODELS[m]) || m || null;
+function deviceTitle(d) { const i = d.info || {}; return modelName(i.model) || (i.platform ? i.platform[0].toUpperCase() + i.platform.slice(1) : 'Unknown device'); }
+
+// ---------- talking to the tunnel
+let loggedOut = null;
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: { 'x-vela-admin': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+  let data = null; try { data = await res.json(); } catch { /* none */ }
+  if (res.status === 401 && data?.error?.code === 'login_required') { loggedOut = data.error.message; throw new Error('login'); }
+  if (!res.ok) throw new Error(data?.error?.message || 'The tunnel returned HTTP ' + res.status);
+  loggedOut = null;
+  return data;
+}
+
+// ---------- charts: drawn here, no libraries, nothing leaves the page
+function chart({ from, bucket, series, fmt, cap, height = 200, stacked = false }) {
+  const W = 900, H = height, pad = { l: 84, r: 14, t: 12, b: 24 };
+  const n = Math.max(...series.map(s => s.values.length), 1);
+  const max0 = Math.max(...series.flatMap(s => s.values), cap || 0, 0);
+  const niceMax = v => { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+  const max = niceMax(max0 * 1.08);
+  const x = i => pad.l + (W - pad.l - pad.r) * (n <= 1 ? 0 : i / (n - 1));
+  const y = v => pad.t + (H - pad.t - pad.b) * (1 - v / max);
+  const svg = h('svg:svg', { viewBox: `0 0 ${W} ${H}` });
+  for (let k = 0; k <= 4; k++) {
+    const v = max * k / 4, yy = y(v);
+    svg.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: yy, y2: yy, stroke: '#272b34', 'stroke-width': 1 }));
+    svg.append(Object.assign(h('svg:text', { x: pad.l - 8, y: yy + 4, 'text-anchor': 'end', fill: '#8b92a0', 'font-size': 11 }), { textContent: fmt(v, true) }));
+  }
+  const span = n * bucket, short = span <= 2 * 86400000;
+  for (let k = 0; k <= 5; k++) {
+    const i = Math.round((n - 1) * k / 5), t = new Date(from + i * bucket);
+    const label = short ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    svg.append(Object.assign(h('svg:text', { x: x(i), y: H - 6, 'text-anchor': k === 0 ? 'start' : k === 5 ? 'end' : 'middle', fill: '#8b92a0', 'font-size': 11 }), { textContent: label }));
+  }
+  series.forEach((s, si) => {
+    const color = s.color || COLORS[si % COLORS.length];
+    const pts = s.values.map((v, i) => [x(i), y(v)]);
+    if (!pts.length) return;
+    const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    svg.append(h('svg:path', { d: line + ` L${pts.at(-1)[0].toFixed(1)} ${y(0)} L${pts[0][0].toFixed(1)} ${y(0)} Z`, fill: color, 'fill-opacity': 0.14 }));
+    svg.append(h('svg:path', { d: line, fill: 'none', stroke: color, 'stroke-width': 1.8, 'stroke-linejoin': 'round' }));
+  });
+  if (cap) {
+    svg.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: y(cap), y2: y(cap), stroke: '#ef6a5e', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
+    svg.append(Object.assign(h('svg:text', { x: W - pad.r - 4, y: y(cap) - 5, 'text-anchor': 'end', fill: '#ef6a5e', 'font-size': 11 }), { textContent: 'cap ' + fmt(cap, true) }));
+  }
+  const guide = h('svg:line', { y1: pad.t, y2: H - pad.b, stroke: '#8b92a0', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' });
+  svg.append(guide);
+  const tip = h('div', { class: 'tip', style: 'display:none' });
+  const box = h('div', { class: 'chart' }, svg, tip);
+  svg.addEventListener('mousemove', ev => {
+    const r = svg.getBoundingClientRect(); const px = (ev.clientX - r.left) / r.width * W;
+    const i = Math.max(0, Math.min(n - 1, Math.round((px - pad.l) / (W - pad.l - pad.r) * (n - 1))));
+    guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i)); guide.setAttribute('visibility', 'visible');
+    tip.replaceChildren(h('div', { class: 'muted' }, new Date(from + i * bucket).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })),
+      ...series.map((s, si) => h('div', {}, h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color || COLORS[si % COLORS.length]}` }), s.label + ': ' + fmt(s.values[i] ?? 0))));
+    tip.style.display = 'block';
+    const left = (x(i) / W) * r.width; tip.style.left = Math.min(left + 12, r.width - 170) + 'px'; tip.style.top = '6px';
+  });
+  svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; guide.setAttribute('visibility', 'hidden'); });
+  return box;
+}
+const legend = items => h('div', { class: 'legend' }, items.map(([c, t]) => h('span', {}, h('i', { style: 'background:' + c }), t)));
+const mbps = (bytes, bucket) => bytes * 8 / 1e6 / (bucket / 1000);
+
+// ---------- app state
+let range = localStorage.getItem('vt-range') || '24h';
+let state = null;          // /admin/state
+let lastBytes = {};        // for live speeds
+let speeds = {};
+let tab = 'overview';
+let busy = false;
+
+function nameOf(id) { return state?.passwords.find(p => p.id === id)?.nickname || (id === '-' ? '(unknown password)' : '(deleted)'); }
+function route() { const hash = location.hash.slice(1); if (hash.startsWith('pw/')) return { page: 'pw', id: hash.slice(3) }; return { page: hash || 'overview' }; }
+
+async function refreshState() {
+  const next = await api('GET', '/admin/state');
+  const now = Date.now();
+  for (const p of next.passwords) {
+    const before = lastBytes[p.id];
+    if (before && now > before.at) speeds[p.id] = Math.max(0, (p.bytesSent - before.bytes) * 8 / 1e6 / ((now - before.at) / 1000));
+    lastBytes[p.id] = { bytes: p.bytesSent, at: now };
+  }
+  state = next;
+}
+
+// ---------- pieces
+const kpi = (label, value, sub) => h('div', { class: 'card kpi' }, h('h2', {}, label), h('div', { class: 'v' }, value), h('div', { class: 's' }, sub || '\u00a0'));
+function rangePicker() {
+  return h('select', { onchange: e => { range = e.target.value; localStorage.setItem('vt-range', range); render(); } },
+    [['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']].map(([v, t]) => h('option', { value: v, selected: v === range }, t)));
+}
+function flash(text, kind = 'good') { const el = h('div', { class: 'banner ' + kind, style: 'position:fixed;right:18px;bottom:18px;z-index:30;max-width:420px' }, text); document.body.append(el); setTimeout(() => el.remove(), 4500); }
+function secretBox(title, nickname, password) {
+  const modal = h('div', { class: 'modal' }, h('div', { class: 'card' },
+    h('h2', {}, title), h('div', {}, 'Password for ', h('b', {}, nickname), '. It is shown only now: copy it before closing this.'),
+    h('div', { class: 'secret' }, password),
+    h('div', { class: 'row end' }, h('button', { onclick: async () => { try { await navigator.clipboard.writeText(password); flash('Copied'); } catch { flash('Select it and copy by hand', 'warn'); } } }, 'Copy'), h('button', { class: 'primary', onclick: () => { modal.remove(); render(); } }, 'Done'))));
+  document.body.append(modal);
+}
+async function act(fn, done) { try { await fn(); if (done) flash(done); await refreshState(); render(); } catch (e) { if (e.message !== 'login') flash(e.message, 'alert'); else render(); } }
+
+function statusPill(p) { return p.enabled ? h('span', { class: 'pill good' }, 'on') : h('span', { class: 'pill bad' }, 'off'); }
+
+// ---------- overview
+async function overview() {
+  const s = await api('GET', '/admin/stats?range=' + range);
+  const recent = await api('GET', '/admin/recent?limit=60');
+  const b = s.series.bucketMs;
+  const live = state.passwords.reduce((a, p) => a + p.activeStreams, 0);
+  const liveSpeed = state.passwords.reduce((a, p) => a + (speeds[p.id] || 0), 0);
+  const by = Object.fromEntries(s.passwords.map(p => [p.id, p]));
+  return h('div', {},
+    h('div', { class: 'grid kpis' },
+      kpi('Requests', fmtNum(s.totals.requests), fmtNum(s.totals.denied) + ' refused'),
+      kpi('Data sent', fmtBytes(s.totals.bytes), 'in this period'),
+      kpi('Streaming now', String(live), live ? fmtMbps(liveSpeed) : 'nobody'),
+      kpi('Devices', fmtNum(s.totals.devices), 'seen in this period'),
+      kpi('IP addresses', fmtNum(s.totals.ips), 'seen in this period')),
+    h('div', { class: 'grid two' },
+      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: s.series.from, bucket: b, fmt: (v, axis) => fmtMbps(v), series: [{ label: 'Average', values: s.series.bytes.map(v => mbps(v, b)), color: '#6aa9ff' }] })),
+      h('div', { class: 'card' }, h('h2', {}, 'Requests'), legend([['#4cc38a', 'Answered'], ['#ef6a5e', 'Refused']]),
+        chart({ from: s.series.from, bucket: b, fmt: (v) => fmtNum(Math.round(v)), series: [{ label: 'Answered', values: s.series.requests, color: '#4cc38a' }, { label: 'Refused', values: s.series.denied, color: '#ef6a5e' }] }))),
+    h('div', { class: 'grid two', style: 'margin-top:14px' },
+      h('div', { class: 'card' }, h('h2', {}, 'Streams open at once'), chart({ from: s.series.from, bucket: b, fmt: v => String(Math.round(v)), series: [{ label: 'Streams', values: s.series.streams, color: '#a78bfa' }], height: 160 })),
+      h('div', { class: 'card' }, h('h2', {}, 'Passwords'), passwordTable(by))),
+    h('div', { class: 'sec' }, 'Latest activity'), recentTable(recent, true));
+}
+
+function passwordTable(by) {
+  const rows = state.passwords.map(p => {
+    const u = by[p.id] || {};
+    const sp = speeds[p.id] || 0;
+    return h('tr', { class: 'click', onclick: () => { location.hash = 'pw/' + p.id; } },
+      h('td', {}, h('b', {}, p.nickname), ' ', statusPill(p)),
+      h('td', { class: 'num' }, p.activeStreams ? h('span', { class: 'pill good' }, p.activeStreams + ' · ' + fmtMbps(sp)) : h('span', { class: 'muted' }, 'idle')),
+      h('td', { class: 'num' }, fmtNum(u.requests || 0)), h('td', { class: 'num' }, fmtBytes(u.bytes || 0)),
+      h('td', { class: 'num' }, fmtNum(u.devices || 0)), h('td', { class: 'num' }, fmtNum(u.ips || 0)));
+  });
+  return h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Password'), h('th', { class: 'num' }, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'))),
+    h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { class: 'muted', colspan: 6 }, 'No passwords yet. Add one on the Passwords tab.'))));
+}
+
+function recentTable(list, showPw) {
+  const kind = { hello: 'sign-in', list: 'file list', resolve: 'play link', media: 'video', rd: 'Real-Debrid', denied: 'refused' };
+  return h('div', { class: 'card', style: 'overflow:auto' }, h('table', {},
+    h('thead', {}, h('tr', {}, h('th', {}, 'Time'), showPw && h('th', {}, 'Password'), h('th', {}, 'Device'), h('th', {}, 'IP address'), h('th', {}, 'What'), h('th', {}, 'Detail'), h('th', { class: 'num' }, 'Result'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Took'))),
+    h('tbody', {}, list.length ? list.map(r => h('tr', {},
+      h('td', { class: 'small muted', title: new Date(r.ts).toLocaleString() }, new Date(r.ts).toLocaleTimeString()),
+      showPw && h('td', {}, nameOf(r.pw)),
+      h('td', { class: 'mono small' }, r.device ? r.device.slice(0, 8) : h('span', { class: 'muted' }, 'not sent')),
+      h('td', { class: 'mono small' }, r.ip), h('td', {}, kind[r.kind] || r.kind),
+      h('td', { class: 'small muted', style: 'max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, r.detail || ''),
+      h('td', { class: 'num' }, h('span', { class: 'pill ' + (r.status < 300 ? 'good' : r.status < 400 ? '' : 'bad') }, r.status)),
+      h('td', { class: 'num' }, r.bytes ? fmtBytes(r.bytes) : ''), h('td', { class: 'num small muted' }, r.ms + ' ms'))) : h('tr', {}, h('td', { class: 'muted', colspan: 9 }, 'Nothing yet.')))));
+}
+
+// ---------- passwords list and one password
+async function passwords() {
+  const s = await api('GET', '/admin/stats?range=' + range);
+  const by = Object.fromEntries(s.passwords.map(p => [p.id, p]));
+  const nick = h('input', { placeholder: 'Nickname (who it’s for)', style: 'width:200px' });
+  const capOn = h('input', { type: 'checkbox', checked: true }), cap = h('input', { type: 'number', value: 10, min: 0.5, step: 0.5, style: 'width:80px' });
+  const dl = h('input', { type: 'checkbox' }), dev = h('input', { type: 'number', min: 1, max: 100, placeholder: 'any', style: 'width:70px' });
+  return h('div', {},
+    h('div', { class: 'card' }, h('h2', {}, 'Add a password'), h('div', { class: 'row' }, nick,
+      h('label', { class: 'row' }, capOn, 'Limit to', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download'), h('label', { class: 'row' }, 'Max devices', dev),
+      h('button', { class: 'primary', onclick: () => act(async () => {
+        const r = await api('POST', '/admin/passwords', { nickname: nick.value, capMbps: capOn.checked ? Number(cap.value) : null, allowDownloads: dl.checked, maxDevices: dev.value ? Number(dev.value) : null });
+        await refreshState(); secretBox('New password', nick.value.trim(), r.password);
+      }) }, 'Add'))),
+    h('div', { class: 'sec' }, 'Passwords'),
+    h('div', { class: 'card', style: 'overflow:auto' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nickname'), h('th', {}, 'Limit'), h('th', {}, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'), h('th', {}, 'Last used'))),
+      h('tbody', {}, state.passwords.map(p => {
+        const u = by[p.id] || {};
+        return h('tr', { class: 'click', onclick: () => { location.hash = 'pw/' + p.id; } },
+          h('td', {}, h('b', {}, p.nickname), ' ', statusPill(p), p.allowDownloads && h('span', { class: 'pill', style: 'margin-left:6px' }, 'downloads')),
+          h('td', {}, p.capMbps ? fmtMbps(p.capMbps) : h('span', { class: 'muted' }, 'unlimited'), p.maxDevices ? h('span', { class: 'pill', style: 'margin-left:6px' }, p.maxDevices + ' device' + (p.maxDevices > 1 ? 's' : '')) : ''),
+          h('td', {}, p.activeStreams ? h('span', { class: 'pill good' }, p.activeStreams + ' · ' + fmtMbps(speeds[p.id] || 0)) : h('span', { class: 'muted' }, 'idle')),
+          h('td', { class: 'num' }, fmtNum(u.requests || 0)), h('td', { class: 'num' }, fmtBytes(u.bytes || 0)), h('td', { class: 'num' }, fmtNum(u.devices || 0)), h('td', { class: 'num' }, fmtNum(u.ips || 0)),
+          h('td', { class: 'muted small' }, u.last ? ago(u.last) : 'never'));
+      }), state.passwords.length ? null : h('tr', {}, h('td', { class: 'muted', colspan: 8 }, 'No passwords yet.'))))));
+}
+
+async function onePassword(id) {
+  const d = await api('GET', `/admin/stats/${encodeURIComponent(id)}?range=${range}`);
+  const recent = await api('GET', `/admin/recent?limit=80&pw=${encodeURIComponent(id)}`);
+  const p = d.password, b = d.series.bucketMs;
+  const cap = p.capMbps || 0;
+  const flags = d.flags.map(f => h('div', { class: 'banner ' + f.level }, f.text));
+  const capUse = cap ? Math.min(100, (speeds[id] || 0) / cap * 100) : 0;
+  const edit = (patch, ok) => act(() => api('PATCH', '/admin/passwords/' + id, patch), ok);
+  const nick = h('input', { value: p.nickname, style: 'width:200px', onchange: e => edit({ nickname: e.target.value }, 'Renamed') });
+  const capIn = h('input', { type: 'number', min: 0.5, step: 0.5, value: p.capMbps ?? '', placeholder: 'none', style: 'width:90px', onchange: e => edit({ capMbps: e.target.value === '' ? null : Number(e.target.value) }, 'Limit changed') });
+  const devIn = h('input', { type: 'number', min: 1, max: 100, value: p.maxDevices ?? '', placeholder: 'any', style: 'width:80px', onchange: e => edit({ maxDevices: e.target.value === '' ? null : Number(e.target.value) }, 'Device limit changed') });
+  return h('div', {},
+    h('div', { class: 'row', style: 'margin-bottom:12px' }, h('a', { href: '#passwords' }, '← Passwords'), h('span', { class: 'spacer' }),
+      h('button', { onclick: () => act(async () => { const r = await api('POST', `/admin/passwords/${id}/reset`); secretBox('New password', p.nickname, r.password); }) }, 'New password'),
+      h('button', { class: 'danger', onclick: () => { if (confirm('Delete ' + p.nickname + '? Its history is deleted too.')) act(async () => { await api('DELETE', '/admin/passwords/' + id); location.hash = 'passwords'; }, 'Deleted'); } }, 'Delete')),
+    flags,
+    h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', {}, 'Nickname'), nick),
+      h('div', { class: 'field' }, h('label', {}, 'Limit (Mbps)'), capIn),
+      h('div', { class: 'field' }, h('label', {}, 'Max devices'), devIn),
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.enabled, onchange: e => edit({ enabled: e.target.checked }) }), 'On'),
+      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.allowDownloads, onchange: e => edit({ allowDownloads: e.target.checked }) }), 'Can download'),
+      h('span', { class: 'spacer' }),
+      p.activeStreams ? h('div', {}, h('span', { class: 'pill good' }, p.activeStreams + ' streaming · ' + fmtMbps(speeds[id] || 0)), cap ? h('div', { class: 'bar', style: 'margin-top:6px' }, h('div', { style: `width:${capUse}%;background:${capUse > 90 ? 'var(--bad)' : 'var(--accent)'}` })) : null) : h('span', { class: 'muted' }, 'idle'))),
+    h('div', { class: 'grid kpis' },
+      kpi('Requests', fmtNum(d.totals.requests)), kpi('Data sent', fmtBytes(d.totals.bytes)), kpi('Peak streams', String(d.totals.peakStreams)),
+      kpi('Devices', String(d.devices.length), 'ever seen'), kpi('IP addresses', String(d.ips.length), 'ever seen'), kpi('Last request', ago(d.totals.lastSeen), d.totals.lastSeen ? fmtDate(d.totals.lastSeen) : '')),
+    h('div', { class: 'grid two' },
+      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: d.series.from, bucket: b, fmt: v => fmtMbps(v), cap, series: [{ label: 'Average', values: d.series.bytes.map(v => mbps(v, b)), color: '#6aa9ff' }] })),
+      h('div', { class: 'card' }, h('h2', {}, 'Requests'), chart({ from: d.series.from, bucket: b, fmt: v => fmtNum(Math.round(v)), series: [{ label: 'Answered', values: d.series.requests, color: '#4cc38a' }, { label: 'Refused', values: d.series.denied, color: '#ef6a5e' }] }))),
+    h('div', { class: 'sec' }, 'Devices'), deviceList(id, d.devices),
+    h('div', { class: 'grid two', style: 'margin-top:14px' },
+      h('div', { class: 'card' }, h('h2', {}, 'IP addresses'), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'First seen'), h('th', {}, 'Last seen'), h('th', { class: 'num' }, 'Requests'))),
+        h('tbody', {}, d.ips.length ? d.ips.map(r => h('tr', {}, h('td', { class: 'mono' }, r.ip), h('td', { class: 'small muted' }, fmtDate(r.first)), h('td', { class: 'small muted' }, ago(r.last)), h('td', { class: 'num' }, fmtNum(r.requests)))) : h('tr', {}, h('td', { class: 'muted', colspan: 4 }, 'None yet.'))))),
+      h('div', { class: 'card' }, h('h2', {}, 'What it asked for'), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Title'), h('th', { class: 'num' }, 'Times'), h('th', {}, 'Last'))),
+        h('tbody', {}, d.titles.length ? d.titles.map(t => { const m = /tt\d+/.exec(t.title); return h('tr', {}, h('td', { class: 'mono' }, m ? h('a', { href: 'https://www.imdb.com/title/' + m[0], target: '_blank', rel: 'noreferrer noopener' }, t.title) : t.title), h('td', { class: 'num' }, t.requests), h('td', { class: 'small muted' }, ago(t.last))); }) : h('tr', {}, h('td', { class: 'muted', colspan: 3 }, 'Nothing in this period.')))))),
+    h('div', { class: 'grid two', style: 'margin-top:14px' },
+      h('div', { class: 'card' }, h('h2', {}, 'By kind'), h('table', {}, h('tbody', {}, d.kinds.map(k => h('tr', {}, h('td', {}, k.kind), h('td', { class: 'num' }, fmtNum(k.requests)), h('td', { class: 'num muted' }, k.bytes ? fmtBytes(k.bytes) : '')))))),
+      h('div', { class: 'card' }, h('h2', {}, 'By result'), h('table', {}, h('tbody', {}, d.statuses.map(k => h('tr', {}, h('td', {}, h('span', { class: 'pill ' + (k.status < 300 ? 'good' : k.status < 400 ? '' : 'bad') }, k.status)), h('td', { class: 'num' }, fmtNum(k.requests)))))))),
+    h('div', { class: 'sec' }, 'Latest requests'), recentTable(recent, false));
+}
+
+function deviceList(pwId, devices) {
+  if (!devices.length) return h('div', { class: 'card muted' }, 'No device has identified itself yet. Apps that are up to date send their device details with every call.');
+  return h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(360px,1fr))' }, devices.map(dv => {
+    const i = dv.info || {}, ex = i.extra || {};
+    const fresh = Date.now() - dv.last < 10 * 60 * 1000;
+    const line = (k, v) => v ? [h('div', {}, k), h('div', {}, v)] : null;
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('b', { style: 'font-size:15px' }, deviceTitle(dv)), fresh ? h('span', { class: 'pill good' }, 'active') : null, h('span', { class: 'spacer' }),
+        h('button', { class: 'small', title: 'Frees this device’s place on the password', onclick: () => { if (confirm('Free this device’s place?')) act(() => api('DELETE', `/admin/devices/${encodeURIComponent(pwId)}/${encodeURIComponent(dv.id)}`), 'Place freed'); } }, 'Free place')),
+      h('div', { class: 'muted' }, i.name || 'No name'),
+      h('div', { class: 'kv' },
+        line('System', i.os), line('Vela', i.app), line('Hardware code', i.model),
+        line('Memory', i.ram ? ramLabel(i.ram) : null), line('Storage', i.disk ? diskLabel(i.disk) : null), line('Screen', i.screen),
+        line('Processor', [i.cpu, i.cores ? i.cores + ' cores' : null].filter(Boolean).join(', ') || null),
+        line('Language', i.lang), line('Time zone', i.tz),
+        line('First seen', fmtDate(dv.first)), line('Last seen', ago(dv.last)), line('Requests', fmtNum(dv.requests)), line('Data', fmtBytes(dv.bytes)), line('Device ID', dv.id)),
+      Object.keys(ex).length ? h('details', {}, h('summary', {}, 'More details'), h('div', { class: 'kv' }, Object.entries(ex).map(([k, v]) => [h('div', {}, k), h('div', { class: 'mono small' }, String(v))]))) : null);
+  }));
+}
+
+// ---------- settings
+async function settings() {
+  const s = state;
+  const key = h('input', { type: 'password', placeholder: 'Real-Debrid API token', style: 'width:320px' });
+  const dom = h('input', { placeholder: 'yourname.duckdns.org', value: s.https.domain || '', style: 'width:240px' }), tok = h('input', { type: 'password', placeholder: 'DuckDNS token', style: 'width:280px' });
+  const test = h('input', { type: 'checkbox' });
+  const pass = h('input', { type: 'password', placeholder: 'New admin password (10+ characters)', style: 'width:300px' });
+  const st = s.https;
+  const stateText = { off: 'Off', issuing: 'Getting a certificate…', ready: 'On', failed: 'Failed' }[st.state];
+  const days = st.expires ? Math.floor((st.expires * 1000 - Date.now()) / 86400000) : null;
+  return h('div', { class: 'grid two' },
+    h('div', { class: 'card' }, h('h2', {}, 'Real-Debrid'),
+      s.realDebridKeySaved ? h('div', { class: 'banner good' }, 'A key is saved. It stays on this PC, encrypted, and is never sent to Vela.') : h('div', { class: 'banner warn' }, 'No key yet: nobody can stream until one is saved.'),
+      h('div', { class: 'row' }, key, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/realdebrid', { key: key.value }), 'Real-Debrid key saved') }, s.realDebridKeySaved ? 'Replace' : 'Save'),
+        s.realDebridKeySaved ? h('button', { class: 'danger', onclick: () => { if (confirm('Remove the key? Nobody can stream until a new one is saved.')) act(() => api('DELETE', '/admin/realdebrid'), 'Key removed'); } }, 'Remove') : null)),
+    h('div', { class: 'card' }, h('h2', {}, 'HTTPS ', h('span', { class: 'pill ' + (st.state === 'ready' ? 'good' : st.state === 'failed' ? 'bad' : '') }, stateText)),
+      st.state === 'ready' ? h('div', { class: 'banner good' }, `https://${st.domain}:${s.port} works. The certificate renews itself` + (days !== null ? ` (${days} days left).` : '.') + (st.testCertificate ? ' This is a practice certificate that nothing trusts: set it up again without the practice box ticked.' : '')) : null,
+      st.error ? h('div', { class: 'banner alert' }, st.error) : null,
+      h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'A free certificate from Let’s Encrypt for your DuckDNS name. It needs only your DuckDNS token, no extra ports. The token is stored encrypted on this PC.'),
+      h('div', { class: 'row' }, dom, tok, h('label', { class: 'row' }, test, 'Practice certificate'),
+        h('button', { class: 'primary', disabled: st.state === 'issuing', onclick: () => act(() => api('PUT', '/admin/https', { domain: dom.value, token: tok.value, staging: test.checked }), 'Asking Let’s Encrypt (about a minute)') }, 'Get certificate'),
+        st.state !== 'off' ? h('button', { class: 'danger', onclick: () => { if (confirm('Turn HTTPS off and forget the certificate and token?')) act(() => api('DELETE', '/admin/https'), 'HTTPS is off'); } }, 'Remove') : null)),
+    h('div', { class: 'card' }, h('h2', {}, 'This admin page'),
+      h('div', { class: 'banner ' + (s.adminPasswordSet ? 'good' : 'warn') }, s.adminPasswordSet ? 'An admin password is set. Other devices on the home network sign in with it.' : 'No admin password yet: other devices can’t use this page until you set one.'),
+      h('div', { class: 'row' }, pass, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/password', { password: pass.value }), 'Admin password set') }, s.adminPasswordSet ? 'Change' : 'Set')),
+      h('label', { class: 'row', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: s.adminRemote, onchange: e => act(() => api('PUT', '/admin/remote', { enabled: e.target.checked }), e.target.checked ? 'The admin page now answers from anywhere, over HTTPS' : 'The admin page is for the home network only') }), 'Allow from anywhere (needs HTTPS and an admin password)'),
+      h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Off: only this PC and the home network can open this page.')),
+    h('div', { class: 'card' }, h('h2', {}, 'About'),
+      h('div', { class: 'kv' }, h('div', {}, 'Version'), h('div', {}, s.version), h('div', {}, 'Port'), h('div', {}, String(s.port)), h('div', {}, 'This page is at'), h('div', { class: 'mono' }, location.origin + '/admin'),
+        h('div', {}, 'Recorded'), h('div', {}, 'Every call for 30 days, bandwidth for a year, kept on this PC.'))));
+}
+
+// ---------- login
+function loginView() {
+  const pw = h('input', { type: 'password', placeholder: 'Admin password', autofocus: true });
+  const err = h('div', { class: 'banner alert', style: 'display:none' });
+  const go = async () => {
+    try { await fetch('/admin/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vela-admin': '1' }, body: JSON.stringify({ password: pw.value }), credentials: 'same-origin' }).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'Couldn’t sign in'); });
+      loggedOut = null; await boot(); } catch (e) { err.textContent = e.message; err.style.display = 'block'; }
+  };
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  $app.replaceChildren(h('div', { class: 'center' }, h('div', { class: 'card' }, h('h1', { style: 'margin:0 0 4px;font-size:18px' }, 'Vela Tunnel'),
+    h('div', { class: 'muted' }, loggedOut || 'Sign in to the admin page.'), pw, err, h('button', { class: 'primary', style: 'width:100%', onclick: go }, 'Sign in'))));
+}
+
+// ---------- shell
+async function render() {
+  if (busy) return; busy = true;
+  try {
+    const r = route(); tab = r.page;
+    const body = r.page === 'pw' ? await onePassword(r.id) : r.page === 'passwords' ? await passwords() : r.page === 'settings' ? await settings() : await overview();
+    const nav = h('nav', {}, [['overview', 'Overview'], ['passwords', 'Passwords'], ['settings', 'Settings']].map(([k, t]) => h('a', { href: '#' + k, class: (tab === k || (tab === 'pw' && k === 'passwords')) ? 'on' : '' }, t)));
+    const https = state.https.state === 'ready' ? h('span', { class: 'pill good' }, 'HTTPS') : h('span', { class: 'pill' }, 'HTTP');
+    $app.replaceChildren(h('header', {}, h('h1', {}, 'Vela Tunnel'), nav, h('span', { class: 'spacer' }), https, tab === 'settings' ? null : rangePicker()), h('main', {}, body));
+  } catch (e) { if (e.message === 'login') loginView(); else $app.replaceChildren(h('main', {}, h('div', { class: 'banner alert' }, e.message))); }
+  finally { busy = false; }
+}
+async function boot() { try { await refreshState(); await render(); } catch (e) { if (e.message === 'login') loginView(); else $app.replaceChildren(h('main', {}, h('div', { class: 'banner alert' }, e.message))); } }
+window.addEventListener('hashchange', render);
+boot();
+// Live numbers: speeds every 2 s, charts and tables every 10 s. A page being typed into is left alone.
+setInterval(async () => { try { await refreshState(); } catch { /* signed out: the next refresh shows it */ } }, 2000);
+setInterval(() => { const a = document.activeElement; if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName) && a.closest('main')) return; if (document.querySelector('.modal')) return; if (!loggedOut) render(); }, 10000);
+</script>
+</body>
+</html>

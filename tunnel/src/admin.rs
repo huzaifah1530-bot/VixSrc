@@ -1,51 +1,172 @@
-//! Managing the tunnel: passwords, caps and the Real-Debrid key.
+//! Managing the tunnel: passwords, caps, the Real-Debrid key, HTTPS, and everything the tunnel has seen.
+//! The page is at `/admin` on the same port as everything else.
 //!
-//! These calls share port 8000 with everything else, so they are only answered to a program on this PC
-//! (a loopback connection), and only when the request looks like it came from our own tools rather than
-//! from a web page in a browser on this PC:
-//!   - the `X-Vela-Admin: 1` header is there (a web page can't add it without a preflight we'd refuse);
-//!   - the `Host` is localhost or 127.0.0.1 (this stops DNS-rebinding tricks).
+//! Who may use it:
+//!   - A program on this PC (a loopback connection) may use the calls if it sends `X-Vela-Admin: 1`. That is
+//!     how the command line works, and how the page works when opened on this PC. A web page elsewhere on this
+//!     PC can't add that header without a permission check the tunnel never grants.
+//!   - Another device on the home network needs the admin password: the page asks for it, then keeps a session
+//!     in a cookie (HttpOnly, same-site, and Secure over HTTPS).
+//!   - Anyone else is refused, unless "allow from anywhere" is on, which only works over HTTPS.
+//!   - The `Host` must be an IP address, `localhost`, a one-word name or the tunnel's own HTTPS name, which
+//!     stops a web page from reaching the admin page through a name it controls (DNS rebinding).
 
-use crate::config::PasswordEntry;
-use crate::server::{ApiError, AppState};
-use axum::extract::{ConnectInfo, Path, Request, State};
-use axum::http::StatusCode;
+use crate::analytics::Span;
+use crate::config::{PasswordEntry, now};
+use crate::server::{ApiError, AppState, Scheme, request_host};
+use crate::tls::is_private;
+use crate::token::{self, Claims};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::routing::{get, patch, post, put};
-use axum::{Json, Router};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, patch, post, put};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-pub fn routes() -> Router<Arc<AppState>> {
-    Router::new()
-        .route("/admin/state", get(state))
+const SESSION_SECS: u64 = 12 * 3600;
+const COOKIE: &str = "vela_admin";
+
+pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
+    let api = Router::new()
+        .route("/admin/state", get(state_json))
+        .route("/admin/stats", get(stats))
+        .route("/admin/stats/{id}", get(stats_for))
+        .route("/admin/recent", get(recent))
         .route("/admin/passwords", post(add_password))
         .route("/admin/passwords/{id}", patch(update_password).delete(remove_password))
         .route("/admin/passwords/{id}/reset", post(reset_password))
+        .route("/admin/devices/{id}/{device}", delete(forget_device))
         .route("/admin/realdebrid", put(set_key).delete(clear_key))
         .route("/admin/https", put(set_https).delete(clear_https))
-        .layer(middleware::from_fn(guard))
+        .route("/admin/password", put(set_admin_password))
+        .route("/admin/remote", put(set_remote))
+        .layer(middleware::from_fn_with_state(state.clone(), guard));
+    let open = Router::new()
+        .route("/admin", get(page))
+        .route("/admin/", get(page))
+        .route("/admin/login", post(login))
+        .layer(middleware::from_fn_with_state(state, gate_only));
+    open.merge(api)
 }
 
-async fn guard(ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Result<Response, ApiError> {
-    let refuse = || ApiError::new(StatusCode::FORBIDDEN, "admin_local_only", "Passwords are managed on the PC that runs the tunnel.");
-    if !addr.ip().to_canonical().is_loopback() {
-        return Err(refuse());
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// A program on this PC.
+    Local,
+    /// Another device on the home network.
+    Home,
+    /// Anywhere else (only when switched on, and only over HTTPS).
+    Remote,
+}
+
+fn refuse(message: &str) -> ApiError {
+    ApiError::new(StatusCode::FORBIDDEN, "admin_unavailable", message)
+}
+
+/// The part of the host that names the machine: no port, no brackets.
+fn host_name(host: &str) -> String {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host.rsplit_once(':').map_or(host, |(h, _)| h)
+    };
+    name.to_ascii_lowercase()
+}
+
+fn host_ok(https_name: Option<&str>, host: &str) -> bool {
+    let name = host_name(host);
+    if name.is_empty() {
+        return false;
     }
-    // Over HTTP/2 (https) the address is the request's authority, not a Host header.
-    let host = crate::server::request_host(request.headers(), request.uri());
-    let host_name = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
-    if !matches!(host_name, "localhost" | "127.0.0.1" | "[::1]") {
-        return Err(refuse());
+    name == "localhost" || name.parse::<IpAddr>().is_ok() || !name.contains('.') || https_name.is_some_and(|d| d == name)
+}
+
+/// Where a request comes from, or why it may not use the admin page at all.
+fn place(state: &AppState, peer: IpAddr, request: &Request) -> Result<Place, ApiError> {
+    if !host_ok(state.https.domain().as_deref(), &request_host(request.headers(), request.uri())) {
+        return Err(refuse("Open the admin page with this PC’s address (an IP address, or the HTTPS name once that is set up)."));
     }
+    let peer = peer.to_canonical();
+    if peer.is_loopback() {
+        return Ok(Place::Local);
+    }
+    if is_private(peer) {
+        return Ok(Place::Home);
+    }
+    if !state.store.admin_remote() {
+        return Err(refuse("The admin page only answers on the PC that runs the tunnel and on the home network."));
+    }
+    if request.extensions().get::<Scheme>().copied() != Some(Scheme::Https) || !state.https.enabled() {
+        return Err(refuse("From outside the home network the admin page needs https://."));
+    }
+    Ok(Place::Remote)
+}
+
+async fn gate_only(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Result<Response, ApiError> {
+    place(&s, addr.ip(), &request)?;
+    Ok(next.run(request).await)
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    let all = headers.get(header::COOKIE)?.to_str().ok()?;
+    all.split(';').filter_map(|c| c.trim().strip_prefix(&format!("{COOKIE}="))).map(str::to_string).next()
+}
+
+fn session_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    state.store.admin_password_set()
+        && session_cookie(headers)
+            .and_then(|t| token::verify(&state.store.media_secret(), &t, now()))
+            .is_some_and(|c| c.p == "admin" && c.u == format!("s:{}", state.store.admin_fingerprint()))
+}
+
+async fn guard(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Result<Response, ApiError> {
+    let place = place(&s, addr.ip(), &request)?;
     if request.headers().get("x-vela-admin").and_then(|v| v.to_str().ok()) != Some("1") {
-        return Err(refuse());
+        return Err(refuse("Passwords are managed from the admin page."));
+    }
+    if place != Place::Local && !session_ok(&s, request.headers()) {
+        let message = if s.store.admin_password_set() { "Sign in to the admin page." } else { "No admin password is set yet. Set one on the PC that runs the tunnel: vela-tunnel admin password" };
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "login_required", message));
     }
     Ok(next.run(request).await)
+}
+
+/// The page. Everything in it that comes from the tunnel's data is put in as text, never as markup.
+async fn page() -> Response {
+    let mut res = Html(include_str!("admin.html")).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    password: String,
+}
+
+async fn login(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Scheme>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<LoginBody>) -> Result<Response, ApiError> {
+    let ip = addr.ip();
+    if s.banned(ip) {
+        return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many wrong passwords. Try again in a few minutes."));
+    }
+    if !s.store.check_admin_password(body.password.trim()) {
+        s.record_failure(ip);
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "bad_password", "That isn’t the admin password."));
+    }
+    let token = token::sign(&s.store.media_secret(), &Claims { p: "admin".into(), u: format!("s:{}", s.store.admin_fingerprint()), exp: now() + SESSION_SECS, d: None });
+    let secure = if scheme == Scheme::Https { "; Secure" } else { "" };
+    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age={SESSION_SECS}{secure}");
+    let mut res = Json(json!({ "ok": true })).into_response();
+    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("cookie"));
+    Ok(res)
 }
 
 fn bad(e: anyhow::Error) -> ApiError {
@@ -60,9 +181,43 @@ fn describe(s: &AppState, entry: &PasswordEntry) -> Value {
     v
 }
 
-async fn state(State(s): State<Arc<AppState>>) -> Json<Value> {
+async fn state_json(State(s): State<Arc<AppState>>) -> Json<Value> {
     let passwords: Vec<Value> = s.store.list().iter().map(|p| describe(&s, p)).collect();
-    Json(json!({ "port": crate::server::PORT, "realDebridKeySaved": s.store.rd_key().is_some(), "https": s.https.status_json(), "passwords": passwords }))
+    Json(json!({
+        "port": crate::server::PORT, "version": env!("CARGO_PKG_VERSION"), "now": crate::analytics::now_ms(),
+        "realDebridKeySaved": s.store.rd_key().is_some(), "https": s.https.status_json(),
+        "adminPasswordSet": s.store.admin_password_set(), "adminRemote": s.store.admin_remote(), "passwords": passwords,
+    }))
+}
+
+#[derive(Deserialize)]
+struct RangeQuery {
+    range: Option<String>,
+    pw: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn stats(State(s): State<Arc<AppState>>, Query(q): Query<RangeQuery>) -> Result<Json<Value>, ApiError> {
+    let span = Span::parse(q.range.as_deref().unwrap_or("24h"));
+    let analytics = s.analytics.clone();
+    let value = tokio::task::spawn_blocking(move || analytics.overview(span)).await.map_err(|e| bad(e.into()))?;
+    Ok(Json(value))
+}
+
+async fn stats_for(State(s): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<RangeQuery>) -> Result<Json<Value>, ApiError> {
+    let entry = s.store.get(&id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "not_found", "No such password."))?;
+    let span = Span::parse(q.range.as_deref().unwrap_or("24h"));
+    let analytics = s.analytics.clone();
+    let key = id.clone();
+    let mut value = tokio::task::spawn_blocking(move || analytics.password(span, &key)).await.map_err(|e| bad(e.into()))?;
+    value["password"] = describe(&s, &entry);
+    Ok(Json(value))
+}
+
+async fn recent(State(s): State<Arc<AppState>>, Query(q): Query<RangeQuery>) -> Result<Json<Value>, ApiError> {
+    let analytics = s.analytics.clone();
+    let value = tokio::task::spawn_blocking(move || analytics.recent(q.pw.as_deref(), q.limit.unwrap_or(100))).await.map_err(|e| bad(e.into()))?;
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]
@@ -73,15 +228,20 @@ struct NewPassword {
     cap_mbps: Option<f64>,
     #[serde(default)]
     allow_downloads: bool,
+    #[serde(default)]
+    max_devices: Option<u32>,
 }
 
 async fn add_password(State(s): State<Arc<AppState>>, Json(body): Json<NewPassword>) -> Result<Json<Value>, ApiError> {
-    let (entry, password) = s.store.add(&body.nickname, body.password.as_deref(), body.cap_mbps, body.allow_downloads).map_err(bad)?;
+    let (mut entry, password) = s.store.add(&body.nickname, body.password.as_deref(), body.cap_mbps, body.allow_downloads).map_err(bad)?;
+    if body.max_devices.is_some() {
+        entry = s.store.update(&entry.id, |e| { e.max_devices = body.max_devices; Ok(()) }).map_err(bad)?;
+    }
     // The password is shown here and never again: only its hash is kept.
     Ok(Json(json!({ "password": password, "entry": describe(&s, &entry) })))
 }
 
-/// Only the fields that are present change. `"capMbps": null` removes the cap.
+/// Only the fields that are present change. `"capMbps": null` removes the cap; `"maxDevices": null` the limit.
 async fn update_password(State(s): State<Arc<AppState>>, Path(id): Path<String>, Json(body): Json<Map<String, Value>>) -> Result<Json<Value>, ApiError> {
     let entry = s.store.update(&id, |e| {
         for (key, value) in &body {
@@ -89,6 +249,8 @@ async fn update_password(State(s): State<Arc<AppState>>, Path(id): Path<String>,
                 ("nickname", Value::String(v)) => e.nickname = v.clone(),
                 ("capMbps", Value::Null) => e.cap_mbps = None,
                 ("capMbps", Value::Number(n)) => e.cap_mbps = n.as_f64(),
+                ("maxDevices", Value::Null) => e.max_devices = None,
+                ("maxDevices", Value::Number(n)) => e.max_devices = n.as_u64().and_then(|n| u32::try_from(n).ok()),
                 ("allowDownloads", Value::Bool(v)) => e.allow_downloads = *v,
                 ("enabled", Value::Bool(v)) => e.enabled = *v,
                 (other, _) => anyhow::bail!("Can’t change “{other}” that way."),
@@ -102,11 +264,19 @@ async fn update_password(State(s): State<Arc<AppState>>, Path(id): Path<String>,
 
 async fn remove_password(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     s.store.remove(&id).map_err(bad)?;
+    // Everything recorded about it goes with it.
+    s.analytics.purge(&id);
     Ok(Json(json!({ "removed": true })))
 }
 
 async fn reset_password(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({ "password": s.store.reset_password(&id).map_err(bad)? })))
+}
+
+/// Frees a device's place on a password (it takes one again the next time it is used, if there is room).
+async fn forget_device(State(s): State<Arc<AppState>>, Path((id, device)): Path<(String, String)>) -> Json<Value> {
+    s.analytics.forget_device(&id, &device);
+    Json(json!({ "forgotten": true }))
 }
 
 #[derive(Deserialize)]
@@ -147,5 +317,58 @@ async fn set_https(State(s): State<Arc<AppState>>, Json(body): Json<HttpsBody>) 
 
 async fn clear_https(State(s): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     s.https.disable().map_err(bad)?;
+    // Without a certificate the admin page can't be offered outside the home network.
+    s.store.set_admin_remote(false).map_err(bad)?;
     Ok(Json(json!({ "cleared": true })))
+}
+
+#[derive(Deserialize)]
+struct PasswordBody {
+    password: String,
+}
+
+async fn set_admin_password(State(s): State<Arc<AppState>>, Json(body): Json<PasswordBody>) -> Result<Json<Value>, ApiError> {
+    s.store.set_admin_password(body.password.trim()).map_err(bad)?;
+    Ok(Json(json!({ "set": true })))
+}
+
+#[derive(Deserialize)]
+struct RemoteBody {
+    enabled: bool,
+}
+
+/// "Allow from anywhere": the admin page answers outside the home network. Needs HTTPS and an admin password.
+async fn set_remote(State(s): State<Arc<AppState>>, Json(body): Json<RemoteBody>) -> Result<Json<Value>, ApiError> {
+    if body.enabled && !s.https.enabled() {
+        return Err(bad(anyhow::anyhow!("Turn HTTPS on first: without it the admin password would cross the internet in plain text.")));
+    }
+    if body.enabled && !s.store.admin_password_set() {
+        return Err(bad(anyhow::anyhow!("Set an admin password first.")));
+    }
+    s.store.set_admin_remote(body.enabled).map_err(bad)?;
+    Ok(Json(json!({ "adminRemote": body.enabled })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_hosts_may_open_the_admin_page() {
+        for ok in ["localhost:8000", "127.0.0.1:8000", "[::1]:8000", "192.168.1.50:8000", "10.0.0.4", "laptop:8000", "LAPTOP", "[fe80::1]:8000", "vela-ss.duckdns.org:8000"] {
+            assert!(host_ok(Some("vela-ss.duckdns.org"), ok), "{ok}");
+        }
+        for bad in ["", "evil.example:8000", "vela-ss.duckdns.org.evil.example", "other.duckdns.org:8000", "192.168.1.50.evil.example"] {
+            assert!(!host_ok(Some("vela-ss.duckdns.org"), bad), "{bad}");
+        }
+        // Before HTTPS is set up, a DuckDNS name is not one the page answers to.
+        assert!(!host_ok(None, "vela-ss.duckdns.org:8000"));
+    }
+
+    #[test]
+    fn host_names() {
+        assert_eq!(host_name("Example.com:8000"), "example.com");
+        assert_eq!(host_name("[::1]:8000"), "::1");
+        assert_eq!(host_name("laptop"), "laptop");
+    }
 }

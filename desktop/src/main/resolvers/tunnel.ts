@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import type { DebridStatus } from '@shared/types'
 import { tunnelOrigin } from '@shared/tunnel'
 import { DESKTOP_UA } from '../http'
+import { deviceHeader } from '../device'
 
 export interface TunnelConfig { address: string; password: string }
 
@@ -46,7 +47,7 @@ async function fetchHello(cfg: TunnelConfig): Promise<Hello> {
   let res: Response
   try {
     res = await fetch(`${cfg.address}/v1/hello`, {
-      headers: { Authorization: `Bearer ${cfg.password}`, 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(15_000)
+      headers: { Authorization: `Bearer ${cfg.password}`, 'User-Agent': DESKTOP_UA, 'X-Vela-Device': deviceHeader() }, signal: AbortSignal.timeout(15_000)
     })
   } catch {
     throw new Error(`Couldn’t reach the tunnel at ${cfg.address}. Is the laptop on, and is port 8000 forwarded to it?${cfg.address.startsWith('https:') ? ' If HTTPS isn’t set up on the tunnel yet, type http:// in front of the address.' : ''}`)

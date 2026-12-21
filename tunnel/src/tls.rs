@@ -115,6 +115,11 @@ impl Https {
         self.acceptor.read().unwrap().clone()
     }
 
+    /// The name the certificate is for (lower case), once one is set up.
+    pub fn domain(&self) -> Option<String> {
+        self.saved.lock().unwrap().as_ref().map(|s| s.domain.clone())
+    }
+
     /// With a certificate in place, plain HTTP is only for this PC and the home network.
     pub fn enabled(&self) -> bool {
         self.acceptor.read().unwrap().is_some()
