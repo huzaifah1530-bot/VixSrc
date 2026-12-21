@@ -6,8 +6,7 @@ use vela_tunnel::server::{self, AppState, PORT};
 
 const HELP: &str = "Vela Tunnel
 
-  vela-tunnel serve                 run the tunnel (port 8000) without a window; the same as no command
-  vela-tunnel-app                   the window: runs the tunnel and manages passwords
+  vela-tunnel serve                 run the tunnel (port 8000); the same as no command
   vela-tunnel pw list               show the passwords
   vela-tunnel pw add <nickname> [--cap <Mbps>] [--downloads] [--password <text>]
   vela-tunnel pw cap <nickname> <Mbps|none>
@@ -24,7 +23,8 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel https status
   vela-tunnel https remove
 
-The pw and key commands talk to a tunnel that is already running on this PC.";
+The pw, key, admin and https commands talk to a tunnel that is already running on this PC (start it with serve in another window).
+The admin page is at /admin on port 8000.";
 
 #[tokio::main]
 async fn main() -> Result<()> {
