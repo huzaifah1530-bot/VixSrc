@@ -114,6 +114,8 @@ export interface ResolvedStream {
   sizeBytes?: number
   /** Torrentio: the file's average bitrate in Mbps (size over the title's runtime), set by the player. */
   mbps?: number
+  /** Torrentio through a Vela Tunnel: the password's cap is below this file's bitrate, so it can't be played. Set by the player. */
+  capped?: boolean
 }
 
 /**
@@ -191,6 +193,21 @@ export interface DebridStatus {
   expiration?: string | null
   /** Set when the saved token couldn't be checked or was rejected. */
   error?: string
+  /** How Real-Debrid is reached: with its API key, or through a Vela Tunnel. */
+  via?: 'key' | 'tunnel'
+  tunnel?: TunnelStatus
+}
+
+/** The Vela Tunnel this PC uses instead of a Real-Debrid key. The password stays in main. */
+export interface TunnelStatus {
+  /** Its address, like http://home.duckdns.org:8000. */
+  address: string
+  /** The password's nickname on the tunnel. */
+  nickname?: string
+  /** Megabits a second the password may stream; null is unlimited. */
+  capMbps?: number | null
+  /** Whether the password may add and delete Real-Debrid torrents. */
+  allowDownloads?: boolean
 }
 
 export interface AnimeShow {
@@ -266,6 +283,8 @@ export interface VelaApi {
     /** Checks the token with Real-Debrid, then stores it encrypted. Throws if rejected. */
     setToken(token: string): Promise<DebridStatus>
     clear(): Promise<void>
+    /** Checks the address and password with the tunnel, then stores them encrypted (and forgets any Real-Debrid token). Throws if refused. */
+    setTunnel(address: string, password: string): Promise<DebridStatus>
     /** The account's newest torrents, with progress. */
     torrents(): Promise<DebridTorrent[]>
     /**

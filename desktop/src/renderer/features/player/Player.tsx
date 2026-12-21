@@ -766,7 +766,7 @@ export function Player() {
     ...(p.sources.length > 1 ? [{
       id: 'quality', icon: 'quality' as const, label: p.kind === 'anime' ? 'Quality' : 'Source', value: qualityLabel,
       sections: p.sources.some(s => s.debrid)
-        ? torrentioSections(p.sources, rememberedSource, p.sourceIndex, p.rejected, i => { save(); p.selectSource(i) })
+        ? torrentioSections(p.sources, rememberedSource, p.sourceIndex, p.rejected, i => { save(); p.selectSource(i) }, p.capMbps)
         : (['sub', 'dub', 'other'] as const).filter(g => grouped[g].length > 0).map(g => ({
           title: g === 'other' ? undefined : g === 'sub' ? 'Subtitled' : 'Dubbed',
           choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))

@@ -93,6 +93,7 @@ body.window-inactive .traffic:not(:hover) .tl { background: rgba(255,255,255,.18
 }
 .menu-item:hover:not(:disabled), .menu-item:focus-visible { background: rgba(255,255,255,.12); outline: none; }
 .menu-item:disabled { opacity: .35; }
+.menu-item.is-muted { opacity: .45; }
 .menu-item.is-danger { color: var(--danger); }
 .menu-item.is-danger:hover { background: rgba(255,69,58,.2); }
 .menu-label { padding: 6px 10px 3px; font-size: var(--fs-caption); font-weight: 600; color: var(--text-3); }

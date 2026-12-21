@@ -3,9 +3,8 @@
 // renderer only sees hashes, names and progress. Mirrors the iOS app (Services/Downloads/Downloads.swift).
 import type { DebridTorrent, DownloadStartItem } from '@shared/types'
 import { DESKTOP_UA } from '../http'
-import { debridToken } from './torrentio'
+import { debridConnection, type Connection } from './torrentio'
 
-const API = 'https://api.real-debrid.com/rest/1.0/'
 const VIDEO = /\.(mkv|mp4|m4v|avi|webm|mov|ts|wmv)$/i
 const FAILED = new Set(['error', 'virus', 'dead', 'magnet_error'])
 
@@ -14,30 +13,34 @@ class BlockedError extends Error {
   constructor() { super('Real-Debrid blocks this file, so it can’t be downloaded. Pick another one.') }
 }
 
-function token(): string {
-  const key = debridToken()
-  if (!key) throw new Error('Connect Real-Debrid in Settings › Servers to download.')
-  return key
+function connected(): Connection {
+  const conn = debridConnection()
+  if (!conn) throw new Error('Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download.')
+  return conn
 }
 
 /** `form`: sent as application/x-www-form-urlencoded (Real-Debrid's POST bodies). */
 async function rd(path: string, init: { method?: string; form?: Record<string, string> } = {}): Promise<unknown> {
-  const res = await fetch(API + path, {
+  const conn = connected()
+  const res = await fetch(conn.rdApi + path, {
     method: init.method ?? 'GET',
     headers: {
-      Authorization: `Bearer ${token()}`, 'User-Agent': DESKTOP_UA,
+      Authorization: `Bearer ${conn.secret}`, 'User-Agent': DESKTOP_UA,
       ...(init.form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {})
     },
     body: init.form ? new URLSearchParams(init.form).toString() : undefined,
     signal: AbortSignal.timeout(20_000)
-  })
+  }).catch(() => { throw new Error(conn.tunnel ? `Couldn’t reach the tunnel at ${conn.origin}. Is the laptop on?` : 'Couldn’t reach Real-Debrid.') })
+  const text = await res.text()
+  let json: unknown = null
+  try { json = text ? JSON.parse(text) : null } catch { json = null }
+  // The tunnel's own refusals (wrong password, downloads not allowed, no key saved) say why. Real-Debrid's pass through as they are.
+  const tunnelError = conn.tunnel ? (json as { error?: { message?: unknown } } | null)?.error : undefined
+  if (tunnelError && typeof tunnelError === 'object' && typeof tunnelError.message === 'string') throw new Error(tunnelError.message)
   if (res.status === 401) throw new Error('Real-Debrid rejected this token.')
   if (res.status === 403) throw new Error('Real-Debrid refused this request. Check that your account has premium time.')
   // Real-Debrid's filename filter ("infringing_file"): it won't fetch this torrent at all.
   if (res.status === 451) throw new BlockedError()
-  const text = await res.text()
-  let json: unknown = null
-  try { json = text ? JSON.parse(text) : null } catch { json = null }
   if (!res.ok) {
     // Real-Debrid explains itself in `error` ("too_many_active_downloads", "infringing_file", …).
     const reason = (json as { error?: unknown } | null)?.error

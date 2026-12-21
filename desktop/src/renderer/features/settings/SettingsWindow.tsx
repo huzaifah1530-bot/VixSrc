@@ -6,7 +6,7 @@ import { StatusPill, showStatus } from '@/components/StatusPill'
 import { describeSync, onSyncStatus, readSyncStatus, requestSync, type SyncStatus } from '@/lib/syncStatus'
 import { Icon, type IconName } from '@/components/Icon'
 import { Toast } from '@/components/Media'
-import { TrafficLights, useWindowFocusClass } from '@/components/Chrome'
+import { Segmented, TrafficLights, useWindowFocusClass } from '@/components/Chrome'
 import { CAPTION_SIZES, DEFAULT_ANIME_SERVERS, DEFAULT_SERVERS, SEEK_OPTIONS, isTorrentio, useSettings } from '@/stores/settings'
 import { useLibrary } from '@/stores/library'
 import { applyBackup, buildBackup, exportBackup, importBackup } from '@/lib/backup'
@@ -15,6 +15,7 @@ import { backupHash, hashKey, revisionKey } from '@/lib/accountBackup'
 import { toast } from '@/stores/ui'
 import { cx, formatTime, uuid } from '@/lib/format'
 import type { DebridStatus, UpdateCheckResult } from '@shared/types'
+import { capMessage } from '@shared/tunnel'
 import { startLinkStatus, useLink } from '@/stores/link'
 import { DownloadsPane } from '../downloads/DownloadsPane'
 import { SETTINGS_PANE_KEY } from '../downloads/downloads'
@@ -450,50 +451,103 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
   )
 }
 
-/** Real-Debrid account for the Torrentio server. The token is stored encrypted by main. */
+/**
+ * How Torrentio reaches Real-Debrid: with your own API token, or through a Vela Tunnel (a laptop at home that
+ * Real-Debrid traffic goes through, so it always comes from the home network). Main stores either one encrypted.
+ */
 function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => void }) {
   const [status, setStatus] = useState<DebridStatus | null>(null)
+  const [mode, setMode] = useState<'key' | 'tunnel'>('key')
   const [token, setToken] = useState('')
+  const [address, setAddress] = useState('')
+  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => { window.vela.debrid.status().then(setStatus).catch(() => setStatus({ connected: false })) }, [])
+  useEffect(() => {
+    window.vela.debrid.status().then(s => { setStatus(s); if (s.via) setMode(s.via) }).catch(() => setStatus({ connected: false }))
+  }, [])
   // The sidebar shows the Torrentio pane while an account is connected.
   useEffect(() => { if (status) onConnected?.(status.connected) }, [status, onConnected])
 
+  const fail = (err: unknown) => toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
   const connect = async () => {
     setBusy(true)
     try {
       setStatus(await window.vela.debrid.setToken(token))
       setToken('')
       toast('Real-Debrid connected')
-    } catch (err) {
-      toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
-    } finally { setBusy(false) }
+    } catch (err) { fail(err) } finally { setBusy(false) }
   }
-  const disconnect = async () => { await window.vela.debrid.clear(); setStatus({ connected: false }); toast('Real-Debrid disconnected') }
+  const connectTunnel = async () => {
+    setBusy(true)
+    try {
+      const next = await window.vela.debrid.setTunnel(address, password)
+      setStatus(next)
+      setPassword('')
+      const cap = next.tunnel?.capMbps
+      // A capped password is told so straight away: some files will be unavailable.
+      toast(typeof cap === 'number' ? capMessage(cap) : 'Vela Tunnel connected')
+    } catch (err) { fail(err) } finally { setBusy(false) }
+  }
+  const disconnect = async () => {
+    await window.vela.debrid.clear()
+    setStatus({ connected: false })
+    toast(status?.via === 'tunnel' ? 'Vela Tunnel disconnected' : 'Real-Debrid disconnected')
+  }
 
-  const hint = !status?.connected ? undefined
-    : status.error ?? (status.premium === false ? 'This account has no premium time, so Torrentio won’t find files.'
-      : status.expiration ? `Premium until ${new Date(status.expiration).toLocaleDateString()}` : undefined)
+  const premiumHint = status?.premium === false ? 'This account has no premium time, so Torrentio won’t find files.'
+    : status?.expiration ? `Premium until ${new Date(status.expiration).toLocaleDateString()}` : undefined
+  const tunnelHint = () => {
+    const t = status?.tunnel
+    if (!t) return status?.error
+    const limit = typeof t.capMbps === 'number' ? capMessage(t.capMbps) : 'This password has no streaming limit.'
+    return [status?.error ?? premiumHint, limit, t.allowDownloads === false ? 'This password can’t start downloads.' : undefined].filter(Boolean).join(' ')
+  }
+  const onTunnel = status?.connected && status.via === 'tunnel'
+  const onKey = status?.connected && status.via !== 'tunnel'
+  const footer = mode === 'tunnel'
+    ? 'A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password are stored encrypted on this PC. They aren’t synced or included in backups.'
+    : 'Used by the Torrentio server. Your token is stored encrypted on this PC. It isn’t synced or included in backups.'
   return (
-    <Group title="Real-Debrid" footer="Used by the Torrentio server. Your token is stored encrypted on this PC. It isn’t synced or included in backups.">
+    <Group title="Real-Debrid" footer={footer}>
       {status === null ? (
         <div className="form-row"><span className="muted">Checking…</span></div>
-      ) : status.connected ? (
-        <Field label={status.username ? `Connected as ${status.username}` : 'Connected'} hint={hint}>
+      ) : onTunnel ? (
+        <Field label={status.tunnel?.nickname ? `Connected to your Vela Tunnel as ${status.tunnel.nickname}` : 'Connected to your Vela Tunnel'} hint={tunnelHint()}>
+          <button className="btn small" onClick={disconnect}>Disconnect</button>
+        </Field>
+      ) : onKey ? (
+        <Field label={status.username ? `Connected as ${status.username}` : 'Connected'} hint={status.error ?? premiumHint}>
           <button className="btn small" onClick={disconnect}>Disconnect</button>
         </Field>
       ) : (
-        <Field label="API token" hint="Copy it from real-debrid.com/apitoken">
-          <input className="text-input" type="password" value={token} placeholder="Paste token" spellCheck={false} autoComplete="off"
-            onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connect()} />
-          <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
-          <button className="btn btn-primary small" disabled={busy || !token.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
-        </Field>
+        <>
+          <Field label="Connect with">
+            <Segmented value={mode} onChange={setMode} options={[{ value: 'key', label: 'API token' }, { value: 'tunnel', label: 'Vela Tunnel' }]} />
+          </Field>
+          {mode === 'key' ? (
+            <Field label="API token" hint="Copy it from real-debrid.com/apitoken">
+              <input className="text-input" type="password" value={token} placeholder="Paste token" spellCheck={false} autoComplete="off"
+                onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connect()} />
+              <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
+              <button className="btn btn-primary small" disabled={busy || !token.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
+            </Field>
+          ) : (
+            <>
+              <Field label="Address" hint="Like home.duckdns.org. The tunnel always uses port 8000.">
+                <input className="text-input" value={address} placeholder="home.duckdns.org" spellCheck={false} autoComplete="off" onChange={e => setAddress(e.target.value)} />
+              </Field>
+              <Field label="Password">
+                <input className="text-input" type="password" value={password} placeholder="Tunnel password" spellCheck={false} autoComplete="off"
+                  onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && address.trim() && password.trim() && !busy && connectTunnel()} />
+                <button className="btn btn-primary small" disabled={busy || !address.trim() || !password.trim()} onClick={connectTunnel}>{busy ? 'Checking…' : 'Connect'}</button>
+              </Field>
+            </>
+          )}
+        </>
       )}
     </Group>
   )
 }
-
 /** SubDL API key: third-party subtitles for every server and anime. Stored encrypted by main. */
 function SubDL() {
   const [status, setStatus] = useState<{ connected: boolean; error?: string } | null>(null)

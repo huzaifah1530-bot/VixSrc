@@ -41,10 +41,20 @@ async fn main() -> Result<()> {
     }
 }
 
+/// Real Torrentio and Real-Debrid. Debug builds can point at a fake pair (for tests); release builds can't.
+fn upstream() -> Upstream {
+    #[cfg(debug_assertions)]
+    if let (Ok(torrentio), Ok(rd_api)) = (std::env::var("VELA_TUNNEL_TEST_TORRENTIO"), std::env::var("VELA_TUNNEL_TEST_RD_API")) {
+        println!("TEST MODE: using {torrentio} instead of Torrentio and Real-Debrid.");
+        return Upstream::with_bases(&torrentio, &rd_api);
+    }
+    Upstream::new()
+}
+
 async fn run() -> Result<()> {
     let dir = Store::default_dir();
     let store = Store::open(dir.clone())?;
-    let state: Arc<AppState> = AppState::new(store, Upstream::new());
+    let state: Arc<AppState> = AppState::new(store, upstream());
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await
         .with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?"))?;
     println!("Vela Tunnel is listening on port {PORT}. Settings are in {}.", dir.display());

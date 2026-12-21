@@ -93,7 +93,7 @@ export function forgetDownload(hash: string) {
 let debridCheck: { at: number; connected: Promise<boolean> } | null = null
 /**
  * Whether a Real-Debrid account is connected on this PC (asked once a minute at most). Download buttons only show
- * with one, and with a Torrentio server in the list.
+ * with one, and with a Torrentio server in the list. A Vela Tunnel password that can't start downloads doesn't count.
  */
 export function useCanDownload(): boolean {
   const hasTorrentio = useSettings(s => s.servers.some(isTorrentio))
@@ -101,7 +101,7 @@ export function useCanDownload(): boolean {
   useEffect(() => {
     if (!hasTorrentio) return
     if (!debridCheck || Date.now() - debridCheck.at > 60_000) {
-      debridCheck = { at: Date.now(), connected: window.vela.debrid.status().then(s => s.connected).catch(() => false) }
+      debridCheck = { at: Date.now(), connected: window.vela.debrid.status().then(s => s.connected && s.tunnel?.allowDownloads !== false).catch(() => false) }
     }
     let live = true
     debridCheck.connected.then(c => { if (live) setConnected(c) })
