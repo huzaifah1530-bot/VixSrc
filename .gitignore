@@ -18,3 +18,5 @@ tools/caption-lab/.build/
 
 # Vela Tunnel (Rust)
 tunnel/target/
+tunnel/dist/
+tunnel/updates/
