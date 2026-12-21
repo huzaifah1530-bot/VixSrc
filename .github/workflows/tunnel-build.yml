@@ -31,5 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: vela-tunnel-windows
-          path: tunnel/target/release/vela-tunnel.exe
+          path: |
+            tunnel/target/release/vela-tunnel-app.exe
+            tunnel/target/release/vela-tunnel.exe
           if-no-files-found: error

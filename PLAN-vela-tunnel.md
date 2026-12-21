@@ -19,7 +19,8 @@ A program for a laptop at home. Vela (desktop and iOS) connects to it with an ad
 | Torrentio and Real-Debrid calls, with the allowlist of Real-Debrid endpoints | `upstream.rs` |
 | The client API | `server.rs` |
 | Local-only management API (loopback, `X-Vela-Admin` header, Host check) | `admin.rs` |
-| Command line: run, `pw ...`, `key ...` | `main.rs` |
+| Command line: `serve` (no window), `pw ...`, `key ...` | `main.rs` |
+| The window: runs the tunnel, passwords with nicknames, caps, download and on/off switches, the Real-Debrid key, and who is streaming now and how fast | `bin/vela-tunnel-app.rs` |
 | 14 unit tests and 12 end-to-end tests against a fake Torrentio and Real-Debrid | `tests/e2e.rs` |
 
 ## Client API
@@ -46,14 +47,14 @@ Rules both share: a file is unavailable when its average Mbps (size over TMDB ru
 - `tunnel/`: `cargo test` (14 unit tests, 12 end-to-end tests against a fake Torrentio and Real-Debrid).
 - Desktop helpers: `npm run test:tunnel` in `desktop/`.
 - Desktop against the real tunnel binary: the debug build reads `VELA_TUNNEL_TEST_TORRENTIO` and `VELA_TUNNEL_TEST_RD_API` (release builds ignore them), which lets a fake pair stand in. The desktop main-process code was run under Electron against it: connect, cap and nickname, list, resolve, range seek, the download permission, a password turned off while connected, disconnect.
-- Not tested: the renderer screens (nobody opened the app), iOS (no compile yet), and anything against the real Torrentio or Real-Debrid.
+- The window was run for real against the fake pair: a capped password streaming at 3.5 Mbps showed "1 stream 3.3 Mbps", and the client measured 3.27 Mbps.
+- Not tested: the desktop app's own screens (nobody opened the app), iOS (no compile yet), and anything against the real Torrentio or Real-Debrid.
 
 ## Not built yet
 
 1. **HTTPS.** Deferred on request. The server speaks plain HTTP for now, so the password and what is playing are readable on the network. Plan: DuckDNS plus a Let's Encrypt certificate through the DNS challenge (no extra port), renewed automatically. The links the tunnel hands out use `http` in one place (`public_base` in `server.rs`) and clients accept `https` already.
-2. **Laptop window** (egui) for passwords, live streams and the key. The command line does the same for now.
-3. Start with Windows (a scheduled task or the Startup folder), and a tray icon.
-4. iOS compile and a device test (push to a `codex/**` branch; CI only uploads an artifact).
+2. Start with Windows (a scheduled task or the Startup folder), and a tray icon. Closing the window stops the tunnel; `vela-tunnel serve` runs it without one.
+3. iOS compile and a device test (push to a `codex/**` branch; CI only uploads an artifact).
 
 ## Open questions
 
@@ -64,9 +65,10 @@ Rules both share: a file is unavailable when its average Mbps (size over TMDB ru
 
 ```
 cd tunnel
-cargo run --release                 # start (port 8000)
-cargo run --release -- pw add Mum --cap 10
-cargo run --release -- key set      # asks for the Real-Debrid token
+cargo run --release --bin vela-tunnel-app          # the window (runs the tunnel too)
+cargo run --release --bin vela-tunnel -- serve    # the tunnel without a window
+cargo run --release --bin vela-tunnel -- pw add Mum --cap 10
+cargo run --release --bin vela-tunnel -- key set  # asks for the Real-Debrid token
 ```
 
 On Windows the build needs the MSVC Build Tools environment (`vcvars64.bat`). The Visual Studio Insiders install on this PC lacks `msvcrt.lib`.

@@ -225,6 +225,16 @@ impl Upstream {
     }
 }
 
+/// The real Torrentio and Real-Debrid. Debug builds can point at a fake pair instead (for tests); release builds can't.
+pub fn from_environment() -> Upstream {
+    #[cfg(debug_assertions)]
+    if let (Ok(torrentio), Ok(rd_api)) = (std::env::var("VELA_TUNNEL_TEST_TORRENTIO"), std::env::var("VELA_TUNNEL_TEST_RD_API")) {
+        println!("TEST MODE: using {torrentio} instead of Torrentio and Real-Debrid.");
+        return Upstream::with_bases(&torrentio, &rd_api);
+    }
+    Upstream::new()
+}
+
 impl Default for Upstream {
     fn default() -> Self {
         Self::new()

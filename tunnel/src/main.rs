@@ -3,11 +3,11 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use vela_tunnel::config::Store;
 use vela_tunnel::server::{self, AppState, PORT};
-use vela_tunnel::upstream::Upstream;
 
 const HELP: &str = "Vela Tunnel
 
-  vela-tunnel                       start the tunnel (port 8000)
+  vela-tunnel serve                 run the tunnel (port 8000) without a window; the same as no command
+  vela-tunnel-app                   the window: runs the tunnel and manages passwords
   vela-tunnel pw list               show the passwords
   vela-tunnel pw add <nickname> [--cap <Mbps>] [--downloads] [--password <text>]
   vela-tunnel pw cap <nickname> <Mbps|none>
@@ -25,7 +25,7 @@ The pw and key commands talk to a tunnel that is already running on this PC.";
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] | ["run"] => run().await,
+        [] | ["run" | "serve"] => run().await,
         ["help" | "--help" | "-h"] => {
             println!("{HELP}");
             Ok(())
@@ -41,20 +41,10 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Real Torrentio and Real-Debrid. Debug builds can point at a fake pair (for tests); release builds can't.
-fn upstream() -> Upstream {
-    #[cfg(debug_assertions)]
-    if let (Ok(torrentio), Ok(rd_api)) = (std::env::var("VELA_TUNNEL_TEST_TORRENTIO"), std::env::var("VELA_TUNNEL_TEST_RD_API")) {
-        println!("TEST MODE: using {torrentio} instead of Torrentio and Real-Debrid.");
-        return Upstream::with_bases(&torrentio, &rd_api);
-    }
-    Upstream::new()
-}
-
 async fn run() -> Result<()> {
     let dir = Store::default_dir();
     let store = Store::open(dir.clone())?;
-    let state: Arc<AppState> = AppState::new(store, upstream());
+    let state: Arc<AppState> = AppState::new(store, vela_tunnel::upstream::from_environment());
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await
         .with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?"))?;
     println!("Vela Tunnel is listening on port {PORT}. Settings are in {}.", dir.display());
