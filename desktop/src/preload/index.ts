@@ -15,6 +15,7 @@ const api: VelaApi & { account: AccountApi } = {
     status: () => ipcRenderer.invoke('debrid:status'),
     setToken: token => ipcRenderer.invoke('debrid:set-token', token),
     clear: () => ipcRenderer.invoke('debrid:clear'),
+    setTunnel: (address, password) => ipcRenderer.invoke('debrid:set-tunnel', address, password),
     torrents: () => ipcRenderer.invoke('debrid:torrents'),
     startDownloads: items => ipcRenderer.invoke('debrid:start-downloads', items),
     deleteTorrent: id => ipcRenderer.invoke('debrid:delete-torrent', id)

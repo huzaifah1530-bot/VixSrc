@@ -19,6 +19,8 @@ struct PlayerSettingsPanel: View {
     /// Direction of the last page change, for the slide.
     @State private var forward = true
     @State private var contentHeight: CGFloat = 0
+    /// The viewer tapped a file their Vela Tunnel password's cap rules out.
+    @State private var showUnavailable = false
 
     enum Page: Hashable { case root, source, server, captions, captionStyle, rotate }
 
@@ -183,13 +185,23 @@ struct PlayerSettingsPanel: View {
                 ForEach(options.sources.filter { $0.section == section }) { choice in
                     choiceRow(choice.title, selected: choice.id == options.selectedSource,
                               trailing: choice.trailing, scrolls: true) {
+                        if choice.unavailable {
+                            showUnavailable = true
+                            return
+                        }
                         options.onSelectSource(choice.id)
                         onClose()
                     }
+                    .opacity(choice.unavailable ? 0.45 : 1)
                 }
             }
         }
         .padding(.horizontal, 6)
+        .alert("Unavailable", isPresented: $showUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(options.unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+        }
     }
 
     private var serverPage: some View {

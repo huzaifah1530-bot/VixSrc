@@ -28,6 +28,11 @@ enum Torrentio {
     }
 
     static let base = "https://torrentio.strem.fun"
+    /// Where Torrentio's list and `/resolve/` links live: Torrentio itself, or the Vela Tunnel that stands in for it.
+    static var origin: String { RealDebrid.tunnelAddress() ?? base }
+    /// Torrentio's own servers get the certificate-trust handling; the tunnel is an ordinary connection.
+    private static var session: URLSession { RealDebrid.isTunnel ? URLSession.shared : TorrentioTrust.shared.session }
+
     // Remuxes are huge, Dolby Vision-only and 3D don't play properly, cam
     // copies aren't worth it. Uncached files are hidden.
     private static let options = "sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nodownloadlinks,nocatalog"
@@ -38,7 +43,7 @@ enum Torrentio {
     private static let foreignTags = "\\b(MULTi|DUAL|ITA|iTALiAN|FRENCH|TRUEFRENCH|VFF|VFQ|VOSTFR|GERMAN|RUS|UKR|HINDI|TAMIL|TELUGU|LATINO|SPANISH|ESP|CASTELLANO|POLISH|PLDUB|DUBBED|KOREAN|CZECH|TURKISH|ARABIC|PORTUGUESE|BRAZILIAN|NORDIC)\\b"
 
     static func isResolveLink(_ url: URL) -> Bool {
-        url.absoluteString.hasPrefix(base + "/resolve/")
+        url.absoluteString.hasPrefix(origin + "/resolve/")
     }
 
     // MARK: Listing
@@ -118,22 +123,36 @@ enum Torrentio {
         if let season, let episode { path = "series/\(imdbId):\(season):\(episode)" } else { path = "movie/\(imdbId)" }
         let config = (options + "|realdebrid=" + token).replacingOccurrences(of: "|", with: "%7C")
         // (Torrentio keeps 1080p remuxes despite `brremux`; `describe` drops them.)
-        guard let url = URL(string: "\(base)/\(config)/stream/\(path).json") else {
+        guard let url = URL(string: "\(origin)/\(config)/stream/\(path).json") else {
             throw UserFacingError("Invalid Torrentio request.")
         }
         var request = URLRequest(url: url, timeoutInterval: 25)
+        if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await TorrentioTrust.shared.session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw VelaTunnel.unreachableError(for: error) ?? error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw UserFacingError("Torrentio returned HTTP \(status).") }
+        guard status == 200 else {
+            // The tunnel says why (wrong or turned-off password, downloads not allowed, no key saved).
+            if RealDebrid.isTunnel, let reason = VelaTunnel.message(in: data) {
+                VelaTunnel.forget()
+                throw UserFacingError(reason)
+            }
+            throw UserFacingError("Torrentio returned HTTP \(status).")
+        }
 
         let streams = (try? JSONDecoder().decode(Response.self, from: data))?.streams ?? []
         return streams.enumerated().compactMap { describe($0.element, order: $0.offset) }
     }
 
     private static func describe(_ stream: Stream, order: Int) -> Candidate? {
-        guard let raw = stream.url, raw.hasPrefix(base + "/resolve/"), let url = URL(string: raw) else { return nil }
+        guard let raw = stream.url, raw.hasPrefix(origin + "/resolve/"), let url = URL(string: raw) else { return nil }
         let lines = (stream.title ?? "").components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -310,8 +329,20 @@ enum Torrentio {
     /// Real-Debrid on this request, so it can take a few seconds.
     private static func redirectTarget(of url: URL) async throws -> URL {
         var request = URLRequest(url: url, timeoutInterval: 45)
+        if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
         request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
-        let (_, response) = try await TorrentioTrust.shared.session.data(for: request, delegate: NoRedirect())
+        let body: Data
+        let response: URLResponse
+        do {
+            (body, response) = try await session.data(for: request, delegate: NoRedirect())
+        } catch {
+            throw VelaTunnel.unreachableError(for: error) ?? error
+        }
+        // The tunnel says why it refused (wrong or turned-off password, no key saved); Torrentio only has a status.
+        if RealDebrid.isTunnel, let refused = response as? HTTPURLResponse, refused.statusCode >= 400, let reason = VelaTunnel.message(in: body) {
+            VelaTunnel.forget()
+            throw UserFacingError(reason)
+        }
         guard let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
               let location = http.value(forHTTPHeaderField: "Location"),
               let target = URL(string: location, relativeTo: url)?.absoluteURL else {
@@ -320,7 +351,12 @@ enum Torrentio {
         }
         // Torrentio redirects to one of its own short videos when it can't give a link.
         if target.host?.hasSuffix("strem.fun") == true { throw UserFacingError(placeholderMessage(target.path)) }
-        guard target.scheme == "https" else { throw UserFacingError("Real-Debrid returned an insecure link.") }
+        if RealDebrid.isTunnel {
+            // The file is on the tunnel itself (plain http until it has https).
+            guard target.absoluteString.hasPrefix(origin + "/") else { throw UserFacingError("The tunnel sent a link that isn’t its own.") }
+        } else {
+            guard target.scheme == "https" else { throw UserFacingError("Real-Debrid returned an insecure link.") }
+        }
         return target
     }
 

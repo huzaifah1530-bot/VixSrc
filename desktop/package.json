@@ -13,6 +13,7 @@
     "test:sync": "npx --yes esbuild@0.25.0 scripts/sync-test.ts --bundle --platform=node --outfile=scripts/sync-test.cjs --log-level=warning && node scripts/sync-test.cjs",
     "test:parity": "npx --yes esbuild@0.25.0 scripts/parity-vectors.ts --bundle --platform=node --outfile=scripts/parity-vectors.cjs --log-level=warning && node scripts/parity-vectors.cjs",
     "test:segments": "npx --yes esbuild@0.25.0 scripts/segment-test.ts --bundle --platform=node --outfile=scripts/segment-test.cjs --log-level=warning && node scripts/segment-test.cjs",
+    "test:tunnel": "npx --yes esbuild@0.25.0 scripts/tunnel-test.ts --bundle --platform=node --outfile=scripts/tunnel-test.cjs --log-level=warning && node scripts/tunnel-test.cjs",
     "test:intro": "npx --yes esbuild@0.25.0 scripts/intro-skip-test.ts --bundle --platform=node --outfile=scripts/intro-skip-test.cjs --log-level=warning --alias:@shared=./src/shared && node scripts/intro-skip-test.cjs",
     "start": "electron-vite preview",
     "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",

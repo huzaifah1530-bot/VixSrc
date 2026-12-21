@@ -111,7 +111,7 @@ struct PlayerSheet: View {
     }
 
     @ViewBuilder private var serverSelectorView: some View {
-        if viewModel.store.servers.count > 1 {
+        if viewModel.shownServerIndices.count > 1 {
             ServerSelector(viewModel: viewModel)
         }
     }
@@ -157,7 +157,8 @@ struct PlayerSheet: View {
                 SourcePickerSheet(
                     entries: viewModel.sourceMenuEntries,
                     selectedIndex: viewModel.selectedNativeSourceIndex,
-                    onSelect: { viewModel.switchNativeSource(to: $0) }
+                    onSelect: { viewModel.switchNativeSource(to: $0) },
+                    unavailableMessage: viewModel.capMessage
                 )
             }
         }
@@ -280,14 +281,19 @@ struct PlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.sourceMenuEntries.map {
-            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing)
+            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing, unavailable: $0.unavailable)
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
         options.sourceLabel = "Source"
+        options.unavailableMessage = viewModel.capMessage
         options.onSelectSource = { viewModel.switchNativeSource(to: $0) }
-        options.servers = viewModel.store.servers.map(\.name)
-        options.selectedServer = viewModel.currentServerIndex
-        options.onSelectServer = { viewModel.switchServer(to: $0) }
+        // Only the servers the viewer sees; the menu's positions map back to the stored list.
+        let shown = viewModel.shownServerIndices
+        options.servers = shown.map { viewModel.store.servers[$0].shownName }
+        options.selectedServer = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
+        options.onSelectServer = { position in
+            if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
+        }
         options.isAnime = viewModel.selected?.isAnime == true
         if viewModel.selected?.type == .tv {
             options.nextEpisodeLabel = viewModel.nextEpisodeLabel
@@ -435,7 +441,10 @@ struct SourcePickerSheet: View {
     let entries: [SourceMenuEntry]
     let selectedIndex: Int
     let onSelect: (Int) -> Void
+    /// Why the "Unavailable" files can't be played (a Vela Tunnel password's cap).
+    var unavailableMessage: String?
     @Environment(\.dismiss) private var dismiss
+    @State private var showUnavailable = false
 
     /// The entries in their groups (they arrive ordered by group).
     private var groups: [SourceMenuGroup] {
@@ -458,6 +467,10 @@ struct SourcePickerSheet: View {
                         Section {
                             ForEach(group.rows) { entry in
                                 Button {
+                                    if entry.unavailable {
+                                        showUnavailable = true
+                                        return
+                                    }
                                     if entry.id != selectedIndex { onSelect(entry.id) }
                                     dismiss()
                                 } label: {
@@ -472,6 +485,7 @@ struct SourcePickerSheet: View {
                                     }
                                     .contentShape(Rectangle())
                                 }
+                                .opacity(entry.unavailable ? 0.45 : 1)
                                 .accessibilityAddTraits(entry.id == selectedIndex ? .isSelected : [])
                                 .id(entry.id)
                             }
@@ -484,6 +498,11 @@ struct SourcePickerSheet: View {
             }
             .navigationTitle("Source")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("Unavailable", isPresented: $showUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -505,9 +524,12 @@ struct ServerSelector: View {
     @Environment(\.glassFidelity) private var fidelity
 
     init(viewModel: CatalogViewModel) {
-        names = viewModel.store.servers.map(\.name)
-        selectedIndex = viewModel.currentServerIndex
-        onSelect = { viewModel.switchServer(to: $0) }
+        let shown = viewModel.shownServerIndices
+        names = shown.map { viewModel.store.servers[$0].shownName }
+        selectedIndex = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
+        onSelect = { position in
+            if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
+        }
     }
 
     init(names: [String], selectedIndex: Int, onSelect: @escaping (Int) -> Void) {

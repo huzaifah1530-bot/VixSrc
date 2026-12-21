@@ -57,6 +57,10 @@ final class CatalogViewModel {
     /// Set when an addon server has nothing playable (no web
     /// player exists to fall back to).
     private(set) var streamErrorMessage: String?
+    /// The Vela Tunnel password's cap in Mbps (Torrentio), nil with no tunnel or no cap. Files above it are unavailable.
+    private(set) var tunnelCapMbps: Double?
+    /// What the viewer is told about the cap.
+    var capMessage: String? { tunnelCapMbps.map(VelaTunnel.capMessage) }
     /// The error is the network swapping Torrentio's security certificate, which the viewer can choose to accept.
     var streamErrorIsCertificate: Bool { streamErrorMessage == TorrentioTrust.explanation }
     /// Torrentio found nothing Real-Debrid already has: the error offers to download it instead.
@@ -463,7 +467,8 @@ final class CatalogViewModel {
         selectedSeason = nil
         selectedEpisode = nil
         episodes = []
-        currentServerIndex = 0
+        // A new title starts on the first server the viewer can see.
+        currentServerIndex = shownServerIndices.first ?? 0
         currentStreamURL = nil
         currentNativeVideoURL = nil
         nativeSources = []
@@ -629,6 +634,14 @@ final class CatalogViewModel {
         return store.servers.first
     }
 
+    /// Positions in `store.servers` the viewer sees: the Torrentio server only once Real-Debrid or a Vela Tunnel is linked.
+    var shownServerIndices: [Int] { store.servers.shownIndices }
+
+    /// The current server under the name the viewer sees ("Real Debrid" or "Vela Server" for the Torrentio server).
+    var currentServerLabel: String {
+        store.servers.indices.contains(currentServerIndex) ? store.servers[currentServerIndex].shownName : "Select"
+    }
+
     var currentServerName: String {
         store.servers.indices.contains(currentServerIndex) ? store.servers[currentServerIndex].name : "Select"
     }
@@ -676,7 +689,7 @@ final class CatalogViewModel {
         guard selected != nil, store.servers.indices.contains(index) else { return }
         currentServerIndex = index
         startPlaybackForCurrentSelection()
-        showToast("Switched to \(currentServerName)")
+        showToast("Switched to \(currentServerLabel)")
     }
 
     /// Builds the stream for the selected movie / episode on the current
@@ -758,7 +771,7 @@ final class CatalogViewModel {
                 self.loadNativeSource(at: start)
             case .embed where self.currentStreamIsProvider:
                 self.playerManager.cleanup()
-                self.streamErrorMessage = "\(self.currentServerName) found no streams. Try another server."
+                self.streamErrorMessage = "\(self.currentServerLabel) found no streams. Try another server."
             case .embed:
                 self.playerManager.cleanup()
                 if let item = self.selected {
@@ -774,6 +787,11 @@ final class CatalogViewModel {
 
     func switchNativeSource(to index: Int) {
         guard nativeSources.indices.contains(index) else { return }
+        // A file above the tunnel password's cap: say why instead of playing it.
+        if nativeSources[index].capped {
+            if let message = capMessage { showToast(message) }
+            return
+        }
         PartySession.shared.personalReload()
         selectedNativeSourceIndex = index
         rememberSource(nativeSources[index])
@@ -789,6 +807,15 @@ final class CatalogViewModel {
 
     /// The source closest to the one last chosen for this title on this server, else the top one.
     private func preferredSourceIndex() -> Int {
+        let wanted = rememberedSourceIndex()
+        // A file the tunnel password's cap rules out is never picked for the viewer.
+        if nativeSources.indices.contains(wanted), nativeSources[wanted].capped {
+            return nativeSources.firstIndex { !$0.capped } ?? 0
+        }
+        return wanted
+    }
+
+    private func rememberedSourceIndex() -> Int {
         guard let key = sourcePreferenceKey, let server = activeServer,
               let preference = SourcePreferences.load(key),
               preference.server == SourcePreferences.serverKey(server.base) else { return 0 }
@@ -798,7 +825,7 @@ final class CatalogViewModel {
     /// The source list as the player shows it: grouped and with bitrates (see `SourceMenu`). Kept until the
     /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
     var sourceMenuEntries: [SourceMenuEntry] {
-        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)"
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)"
         if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
         var remembered: SourcePreference?
         if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
@@ -1231,7 +1258,7 @@ final class CatalogViewModel {
         let tmdbId = item.tmdbId
         let credential = store.credential
         let client = client
-        let serverName = currentServerName
+        let serverName = currentServerLabel
         let episodeMinutes = selectedEpisode?.runtime
         isResolvingStream = true
         streamResolutionTask = Task { @MainActor [weak self] in
@@ -1242,12 +1269,14 @@ final class CatalogViewModel {
                 async let subtitles = Torrentio.openSubtitles(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
                 async let subdl = SubDL.search(imdbId: imdb, season: numbers?.season, episode: numbers?.episode)
                 // The title's length, to turn each file's size into a bitrate.
+                async let capLookup = VelaTunnel.currentCap()
                 async let runtime = CatalogViewModel.runtimeMinutes(client: client, type: type, tmdbId: tmdbId,
                                                         credential: credential, episodeMinutes: episodeMinutes)
                 let found = try await Torrentio.sources(imdbId: imdb, season: numbers?.season, episode: numbers?.episode, token: token)
                 let subtitleList = await subtitles
                 let subdlList = await subdl
                 let minutes = await runtime
+                let cap = await capLookup
                 guard let self, !Task.isCancelled, self.currentProgressID == key else { return }
                 guard !found.isEmpty else { throw UserFacingError(Self.notCachedMessage) }
                 self.torrentioSubtitles = subtitleList
@@ -1257,8 +1286,14 @@ final class CatalogViewModel {
                     var stream = StreamURLExtractor.ResolvedStream(id: $0.url.absoluteString, name: $0.name, url: $0.url)
                     stream.release = $0.release
                     stream.bitrateMbps = Torrentio.megabitsPerSecond(bytes: $0.sizeBytes, minutes: minutes)
+                    stream.capped = VelaTunnel.exceedsCap(mbps: stream.bitrateMbps, cap: cap)
                     stream.appleCompatible = $0.appleCompatible
                     return stream
+                }
+                self.tunnelCapMbps = cap
+                if let cap, self.nativeSources.allSatisfy(\.capped) {
+                    self.nativeSources = []
+                    throw UserFacingError("\(VelaTunnel.capMessage(cap)) Every file for this title is above that, so none can play.")
                 }
                 let start = self.preferredSourceIndex()
                 self.selectedNativeSourceIndex = start
@@ -1331,7 +1366,7 @@ final class CatalogViewModel {
     }
 
     private func playNextTorrentioSource(lastError: String) {
-        if let next = nativeSources.indices.first(where: { !rejectedNativeStreamURLs.contains(nativeSources[$0].url) }) {
+        if let next = nativeSources.indices.first(where: { !rejectedNativeStreamURLs.contains(nativeSources[$0].url) && !nativeSources[$0].capped }) {
             selectedNativeSourceIndex = next
             loadNativeSource(at: next)
             return

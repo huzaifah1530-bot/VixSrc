@@ -1026,12 +1026,16 @@ struct PlayerOptions {
         let section: String
         /// Shown fixed at the right of the row (a source's bitrate).
         var trailing: String? = nil
+        /// A file the viewer's Vela Tunnel password is capped below: tapping it only shows `unavailableMessage`.
+        var unavailable = false
     }
 
     var sources: [Choice] = []
     var selectedSource = 0
     var sourceLabel = "Quality"
     var onSelectSource: (Int) -> Void = { _ in }
+    /// Why the "Unavailable" files can't be played (the password's cap).
+    var unavailableMessage: String?
 
     var servers: [String] = []
     var selectedServer = 0

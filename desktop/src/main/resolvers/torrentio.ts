@@ -11,6 +11,8 @@ import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
+import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
+import { deviceHeader } from '../device'
 
 const BASE = 'https://torrentio.strem.fun'
 // Remuxes are huge and carry TrueHD/DTS; Dolby Vision-only, 3D and cam
@@ -50,9 +52,48 @@ const statusFor = (u: RdUser): DebridStatus =>
   ({ connected: true, username: u.username, premium: u.type === 'premium', expiration: u.expiration ?? null })
 
 export async function debridStatus(): Promise<DebridStatus> {
+  if (tunnelConfig()) return tunnelStatus()
   const key = savedToken()
   if (!key) return { connected: false }
-  try { return statusFor(await rdUser(key)) } catch (err) { return { connected: true, error: (err as Error).message } }
+  try { return { ...statusFor(await rdUser(key)), via: 'key' } } catch (err) { return { connected: true, via: 'key', error: (err as Error).message } }
+}
+
+/**
+ * How Torrentio and Real-Debrid are reached. Through a Vela Tunnel they have the same addresses on the tunnel's
+ * origin, with the tunnel's password where the Real-Debrid key would be, so every call is made the same way.
+ */
+export interface Connection {
+  /** Where Torrentio's list and `/resolve/` links live. */
+  origin: string
+  /** The Real-Debrid key, or the tunnel's password. */
+  secret: string
+  /** Real-Debrid's API, ending in a slash. */
+  rdApi: string
+  tunnel: boolean
+}
+export function connection(): Connection | null {
+  const t = tunnelConfig()
+  if (t) return { origin: t.address, secret: t.password, rdApi: `${t.address}/rest/1.0/`, tunnel: true }
+  const key = savedToken()
+  return key ? { origin: BASE, secret: key, rdApi: 'https://api.real-debrid.com/rest/1.0/', tunnel: false } : null
+}
+const NOT_CONNECTED = 'Connect Real-Debrid or a Vela Tunnel in Settings › Servers to use Torrentio.'
+
+/** What went wrong with a list request: the tunnel explains itself, Torrentio only has a status. */
+async function listError(res: Response, conn: Connection): Promise<Error> {
+  return new Error(conn.tunnel ? await tunnelErrorMessage(res) : `Torrentio returned HTTP ${res.status}.`)
+}
+const unreachable = (conn: Connection) => conn.tunnel
+  ? new Error(`Couldn’t reach the tunnel at ${conn.origin}. Is the laptop on?`)
+  : new Error('Couldn’t reach Torrentio.')
+
+/** Uses a Vela Tunnel instead of a Real-Debrid token: checks it, then forgets any saved token. */
+export async function setTunnelConnection(address: unknown, password: unknown): Promise<DebridStatus> {
+  const status = await saveTunnel(address, password)
+  token = null
+  if (existsSync(tokenPath())) unlinkSync(tokenPath())
+  links.clear()
+  return status
 }
 
 export async function setDebridToken(raw: unknown): Promise<DebridStatus> {
@@ -62,12 +103,14 @@ export async function setDebridToken(raw: unknown): Promise<DebridStatus> {
   const status = statusFor(await rdUser(key))
   writeFileSync(tokenPath(), safeStorage.encryptString(key))
   token = key
+  clearTunnel() // one way of reaching Real-Debrid at a time
   links.clear()
-  return status
+  return { ...status, via: 'key' }
 }
 
 export function clearDebridToken(): void {
   token = null
+  clearTunnel()
   links.clear()
   if (existsSync(tokenPath())) unlinkSync(tokenPath())
 }
@@ -172,19 +215,19 @@ function sourceTag(text: string): { label: string; tier: number } | undefined {
 
 export async function torrentioStreams(imdbId: unknown, season: unknown, episode: unknown): Promise<ResolvedStream[]> {
   if (typeof imdbId !== 'string' || !/^tt\d{5,10}$/.test(imdbId)) throw new Error('This title has no IMDb id, which Torrentio needs.')
-  const key = savedToken()
-  if (!key) throw new Error('Connect Real-Debrid in Settings › Servers to use Torrentio.')
+  const conn = connection()
+  if (!conn) throw new Error(NOT_CONNECTED)
   const s = Number(season), e = Number(episode)
   const episodePath = season != null && episode != null
   if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
   const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
 
   const subs = findThirdParty(episodePath ? { imdbId, season: s, episode: e } : { imdbId })
-  const res = await fetch(`${BASE}/${OPTIONS}|realdebrid=${key}/stream/${path}.json`, {
-    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
+  const res = await fetch(`${conn.origin}/${OPTIONS}|realdebrid=${conn.secret}/stream/${path}.json`, {
+    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json', ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) },
     signal: AbortSignal.timeout(25_000)
-  })
-  if (!res.ok) throw new Error(`Torrentio returned HTTP ${res.status}.`)
+  }).catch(() => { throw unreachable(conn) })
+  if (!res.ok) throw await listError(res, conn)
   const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
   thirdParty = await subs
 
@@ -192,7 +235,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
   const seen = new Set<string>()
   const all = (json.streams ?? [])
     .map((st, i) => ({ st, d: describe(st, i) }))
-    .filter(x => x.d.playable && x.st.url?.startsWith(BASE + '/resolve/'))
+    .filter(x => x.d.playable && x.st.url?.startsWith(conn.origin + '/resolve/'))
   // Dubbed / multi-language files only when there's no English-only one.
   const english = all.filter(x => !x.d.foreign)
   return (english.length ? english : all)
@@ -211,8 +254,8 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
 /** As OPTIONS, but listing the files Real-Debrid hasn't got yet too ("[RD download]"). */
 const DOWNLOAD_OPTIONS = 'sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nocatalog'
 
-/** The Real-Debrid token for the download functions in main (never sent to the renderer). */
-export const debridToken = () => savedToken()
+/** How the download functions in main reach Real-Debrid (the token or tunnel password never goes to the renderer). */
+export const debridConnection = () => connection()
 
 /**
  * Every file Torrentio finds for a movie or episode, including the ones Real-Debrid doesn't have, for the
@@ -220,17 +263,17 @@ export const debridToken = () => savedToken()
  */
 export async function torrentioDownloadCandidates(imdbId: unknown, season: unknown, episode: unknown): Promise<DownloadCandidate[]> {
   if (typeof imdbId !== 'string' || !/^tt\d{5,10}$/.test(imdbId)) throw new Error('This title has no IMDb id, which Torrentio needs.')
-  const key = savedToken()
-  if (!key) throw new Error('Connect Real-Debrid in Settings › Servers to download.')
+  const conn = connection()
+  if (!conn) throw new Error('Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download.')
   const s = Number(season), e = Number(episode)
   const episodePath = season != null && episode != null
   if (episodePath && !(Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > 0)) throw new Error('Invalid episode.')
   const path = episodePath ? `series/${imdbId}:${s}:${e}` : `movie/${imdbId}`
-  const res = await fetch(`${BASE}/${DOWNLOAD_OPTIONS}|realdebrid=${key}/stream/${path}.json`, {
-    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json' },
+  const res = await fetch(`${conn.origin}/${DOWNLOAD_OPTIONS}|realdebrid=${conn.secret}/stream/${path}.json`, {
+    headers: { 'User-Agent': DESKTOP_UA, Accept: 'application/json', ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) },
     signal: AbortSignal.timeout(25_000)
-  })
-  if (!res.ok) throw new Error(`Torrentio returned HTTP ${res.status}.`)
+  }).catch(() => { throw unreachable(conn) })
+  if (!res.ok) throw await listError(res, conn)
   const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
   const all = (json.streams ?? [])
     .map((st, i) => {
@@ -239,7 +282,7 @@ export async function torrentioDownloadCandidates(imdbId: unknown, season: unkno
       try { hash = /\/([a-f0-9]{40})(?:\/|$)/i.exec(new URL(st.url ?? '').pathname)?.[1]?.toLowerCase() } catch { hash = undefined }
       return { st, d: describe(st, i), hash, cached: /RD\+/.test(st.name ?? '') }
     })
-    .filter(x => x.d.playable && !!x.hash && x.st.url?.startsWith(BASE + '/resolve/'))
+    .filter(x => x.d.playable && !!x.hash && x.st.url?.startsWith(conn.origin + '/resolve/'))
   const english = all.filter(x => !x.d.foreign)
   const seen = new Set<string>()
   return (english.length ? english : all)
@@ -264,16 +307,19 @@ function placeholderError(path: string): string {
 
 export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> {
   const entry = typeof id === 'string' ? links.get(id) : undefined
-  const key = savedToken()
-  if (!entry || !key) throw new Error('This stream has expired. Reload to try again.')
+  const conn = connection()
+  if (!entry || !conn) throw new Error('This stream has expired. Reload to try again.')
   // Torrentio adds the torrent to Real-Debrid on this request, then redirects to the download.
-  const res = await fetch(entry.link, { redirect: 'manual', headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(45_000) })
+  const res = await fetch(entry.link, { redirect: 'manual', headers: { 'User-Agent': DESKTOP_UA, ...(conn.tunnel ? { 'X-Vela-Device': deviceHeader() } : {}) }, signal: AbortSignal.timeout(45_000) }).catch(() => { throw unreachable(conn) })
+  // The tunnel says why it refused (wrong or turned-off password, no key saved); Torrentio only has a status.
+  if (conn.tunnel && res.status >= 400) throw new Error(await tunnelErrorMessage(res))
   res.body?.cancel().catch(() => {})
   const location = res.headers.get('location')
   if (res.status < 300 || res.status >= 400 || !location) throw new Error(`Real-Debrid couldn’t prepare this file (HTTP ${res.status}).`)
   const target = new URL(location, entry.link)
   if (target.hostname.endsWith('strem.fun')) throw new Error(placeholderError(target.pathname))
-  if (target.protocol !== 'https:') throw new Error('Real-Debrid returned an insecure link.')
+  // Through the tunnel the file is on the tunnel itself (plain http until it has https); direct, it must be https.
+  if (conn.tunnel ? target.origin !== conn.origin : target.protocol !== 'https:') throw new Error(conn.tunnel ? 'The tunnel sent a link that isn’t its own.' : 'Real-Debrid returned an insecure link.')
 
   // Read the file's real tracks. Chromium plays it directly when it can
   // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg

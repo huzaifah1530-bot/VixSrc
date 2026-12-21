@@ -4,10 +4,12 @@
 import { create } from 'zustand'
 import type { AnimeDetails, AnimeEpisode, ExternalSubtitle, MediaItem, ResolvedStream, ThirdPartyQuery } from '@shared/types'
 import { isTorrentio, useSettings } from './settings'
+import { serverLabel, shownServerIndices, useDebridLink } from './debridLink'
 import { useLibrary } from './library'
 import { toast } from './ui'
 import { animeSlug, runtimeMinutes, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
+import { capMessage, exceedsCap } from '@shared/tunnel'
 import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 import { titleSettingsOf } from './titleSettings'
 import { showKey } from '@shared/introSkip'
@@ -56,6 +58,8 @@ interface PlayerState {
   rejected: string[]
   /** increments every time a new source should be (re)loaded */
   loadToken: number
+  /** Megabits a second this Vela Tunnel password may stream (Torrentio); null when there's no cap. Files above it are unavailable. */
+  capMbps: number | null
 
   playTmdb: (item: MediaItem, tv?: TvContext | null, serverIndex?: number) => void
   playAnime: (item: MediaItem, details: AnimeDetails, episode: AnimeEpisode, serverIndex?: number, slugs?: Record<number, string>) => void
@@ -102,11 +106,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
   /** The source closest to the one last chosen for this title on this server, else the top one. */
   const preferredIndex = (sources: ResolvedStream[]) => {
     const { item, kind, serverIndex } = get()
-    if (!item || kind !== 'tmdb') return 0
     const server = useSettings.getState().servers[serverIndex]
-    const pref = useSettings.getState().sourcePrefs?.[sourcePrefKey(item)]
-    if (!server || pref?.server !== serverKey(server.base)) return 0
-    return Math.max(0, closestSource(sources, pref))
+    const pref = item ? useSettings.getState().sourcePrefs?.[sourcePrefKey(item)] : undefined
+    const wanted = !item || kind !== 'tmdb' || !server || pref?.server !== serverKey(server.base) ? 0 : Math.max(0, closestSource(sources, pref))
+    // A file the tunnel password's cap rules out is never picked for the viewer.
+    return sources[wanted]?.capped ? Math.max(0, sources.findIndex(s => !s.capped)) : wanted
   }
 
   /** The viewer chose `source`: remember it for this movie / show. */
@@ -126,6 +130,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   /** Inline on the details page when it's open for this title; a viewer already in the full window stays there. */
+  /** A new title starts on a server the viewer can see: not the Torrentio server while nothing is linked. */
+  const shownStart = (index: number) => {
+    const shown = shownServerIndices(useSettings.getState().servers, useDebridLink.getState().via)
+    return shown.includes(index) ? index : (shown[0] ?? 0)
+  }
+
   const dockFor = (item: MediaItem) => {
     const s = get()
     if (s.open && !s.minimized && !s.docked) return false
@@ -186,15 +196,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (gen !== generation) return
       if (!ids?.imdb_id) throw new Error('TMDB has no IMDb id for this title, which Torrentio needs.')
       // The title's length turns each file's size into a bitrate for the list.
-      const [listed, minutes] = await Promise.all([
+      const [listed, minutes, account] = await Promise.all([
         item.type === 'tv' && tv
           ? window.vela.torrentio.streams(ids.imdb_id, tv.season, tv.episode)
           : window.vela.torrentio.streams(ids.imdb_id),
-        runtimeMinutes(item, tv)
+        runtimeMinutes(item, tv),
+        window.vela.debrid.status().catch(() => null)
       ])
       if (gen !== generation) return
-      const sources = listed.map(s => (s.sizeBytes && minutes ? { ...s, mbps: (s.sizeBytes * 8) / (minutes * 60) / 1e6 } : s))
+      // Through a Vela Tunnel a password can be capped: files that need more than that are unavailable.
+      const cap = account?.tunnel?.capMbps ?? null
+      const sources = listed.map(s => {
+        const withRate = s.sizeBytes && minutes ? { ...s, mbps: (s.sizeBytes * 8) / (minutes * 60) / 1e6 } : s
+        return exceedsCap(withRate.mbps, cap) ? { ...withRate, capped: true } : withRate
+      })
       if (!sources.length) throw new Error(NOT_CACHED)
+      set({ capMbps: cap })
+      if (cap !== null && sources.every(s => s.capped)) throw new Error(` Every file for this title is above that, so none can play.`)
       set({ resolving: false, status: null, sources })
       loadSource(preferredIndex(sources))
     } catch (err) {
@@ -207,7 +225,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!item) return
     const gen = ++generation
     const server = useSettings.getState().servers[serverIndex]
-    if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, server.name); return }
+    if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, serverLabel(server, useDebridLink.getState().via)); return }
     const url = embedFor(item, tv, serverIndex)
     if (!url) { set({ error: 'No servers configured. Add one in Settings.' }); return }
     loadThirdParty(gen, async () => {
@@ -215,7 +233,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!ids?.imdb_id) return null
       return item.type === 'tv' && tv ? { imdbId: ids.imdb_id, season: tv.season, episode: tv.episode } : { imdbId: ids.imdb_id }
     })
-    set({ resolving: true, status: `Finding a stream on ${useSettings.getState().servers[serverIndex]?.name}…`, embedUrl: null, sources: [] })
+    set({ resolving: true, status: `Finding a stream on ${serverLabel(useSettings.getState().servers[serverIndex], useDebridLink.getState().via)}…`, embedUrl: null, sources: [] })
     let sources: ResolvedStream[] = []
     try { sources = await window.vela.resolveStreams(url) } catch { /* fall back to embed */ }
     if (gen !== generation) return
@@ -263,7 +281,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   return {
     open: false, minimized: false, docked: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
     serverIndex: 0, sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false,
-    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0,
+    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0, capMbps: null,
 
     playTmdb: (item, tv = null, serverIndex) => {
       const progressId = item.type === 'movie' || !tv ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${tv.season}:${tv.episode}`
@@ -274,7 +292,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const sameTitle = get().kind === 'tmdb' && get().item?.tmdbId === item.tmdbId && get().item?.type === item.type
       set({
         docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
-        serverIndex: serverIndex ?? (sameTitle ? get().serverIndex : 0),
+        serverIndex: shownStart(serverIndex ?? (sameTitle ? get().serverIndex : 0)),
         progressId, resumeAt: resumeFor(progressId)
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })
@@ -323,6 +341,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     selectSource: index => {
       const s = get().sources[index]
       if (!s) return
+      const cap = get().capMbps
+      if (s.capped && cap !== null) { toast(capMessage(cap)); return }
       if (s.audio) preferredAudio = s.audio
       if (s.quality) preferredQuality = s.quality
       rememberSource(s)
@@ -339,7 +359,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // The next source carries on from where this one got to (the player
       // saves progress before rejecting), not from where the title was opened.
       set({ rejected: nextRejected, resumeAt: resumeFor(get().progressId) })
-      const untried = sources.map((s, i) => ({ s, i })).filter(x => !nextRejected.includes(x.s.url))
+      const untried = sources.map((s, i) => ({ s, i })).filter(x => !nextRejected.includes(x.s.url) && !x.s.capped)
       const next = untried.find(x => x.s.audio === cur.audio) ?? untried[0]
       if (next) { loadSource(next.i); return }
       window.vela.setPlaybackHeaders(null)
