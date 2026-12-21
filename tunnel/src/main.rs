@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use vela_tunnel::config::Store;
 use vela_tunnel::server::{self, AppState, PORT};
+use vela_tunnel::update::{self, UpdateSettings};
+use vela_tunnel::upstream::Upstream;
 
 const HELP: &str = "Vela Tunnel
 
@@ -18,7 +20,9 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel pw remove <nickname>
   vela-tunnel key set               save the Real-Debrid API key (it is asked for, not typed here)
   vela-tunnel key clear
-  vela-tunnel admin password        set the password for the admin page (/admin on port 8000)
+  vela-tunnel version
+  vela-tunnel sign <program.exe>    (on the PC it is built on) make a .velaupdate file the admin page can install
+  vela-tunnel keygen                (once, on that PC) make the key that signs updates  vela-tunnel admin password        set the password for the admin page (/admin on port 8000)
   vela-tunnel https set <name.duckdns.org> [--test]   get a free certificate (asks for your DuckDNS token)
   vela-tunnel https status
   vela-tunnel https remove
@@ -30,7 +34,17 @@ The admin page is at /admin on port 8000.";
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] | ["run" | "serve"] => run().await,
+        [] | ["run" | "serve"] => run(false).await,
+        // How an updated copy starts: the old one is still shutting down, so it waits for the port.
+        ["serve", "--after-update"] => run(true).await,
+        ["version"] => {
+            println!("vela-tunnel {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["selftest"] => selftest().await,
+        ["keygen"] => keygen(false),
+        ["keygen", "--force"] => keygen(true),
+        ["sign", path] => sign_file(path),
         ["help" | "--help" | "-h"] => {
             println!("{HELP}");
             Ok(())
@@ -57,12 +71,12 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run() -> Result<()> {
+async fn run(wait_for_port: bool) -> Result<()> {
+    update::clean_up(&UpdateSettings::real());
     let dir = Store::default_dir();
     let store = Store::open(dir.clone())?;
     let state: Arc<AppState> = AppState::new(store, vela_tunnel::upstream::from_environment())?;
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await
-        .with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?"))?;
+    let listener = bind(wait_for_port).await?;
     println!("Vela Tunnel is listening on port {PORT}. Settings are in {}.", dir.display());
     if state.store.rd_key().is_none() {
         println!("No Real-Debrid key yet: run `vela-tunnel key set`.");
@@ -249,5 +263,82 @@ async fn admin_password() -> Result<()> {
     std::io::stdin().read_line(&mut line)?;
     call("PUT", "/admin/password", Some(json!({ "password": line.trim() }))).await?;
     println!("Saved. Open http://<this PC's address>:8000/admin from another device on the home network and sign in with it.");
+    Ok(())
+}
+
+/// Takes port 8000. After an update the old program is still letting go of it, so wait for it (up to 30 seconds).
+async fn bind(wait: bool) -> Result<tokio::net::TcpListener> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut told = false;
+    loop {
+        match tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await {
+            Ok(listener) => return Ok(listener),
+            Err(_) if wait && std::time::Instant::now() < deadline => {
+                if !told {
+                    println!("Waiting for the old tunnel to let go of port {PORT}...");
+                    told = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            }
+            Err(e) => return Err(e).with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?")),
+        }
+    }
+}
+
+/// Checks that this program can run its server: used on a new version before it replaces the running one. It
+/// starts a copy on a spare port with scratch settings, and asks it for its address and the admin page.
+async fn selftest() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("vela-selftest-run-{}", std::process::id()));
+    let result = async {
+        let state = AppState::new(Store::open(dir.clone())?, Upstream::new())?;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(server::serve(listener, state));
+        let client = reqwest::Client::new();
+        let root: Value = client.get(format!("http://127.0.0.1:{port}/")).send().await?.json().await?;
+        anyhow::ensure!(root["app"] == "vela-tunnel", "the server answered with something else");
+        let page = client.get(format!("http://127.0.0.1:{port}/admin")).send().await?.text().await?;
+        anyhow::ensure!(page.contains("Vela Tunnel"), "the admin page didn't load");
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    std::fs::remove_dir_all(&dir).ok();
+    result?;
+    println!("selftest ok");
+    Ok(())
+}
+
+/// Makes the key that signs updates. The private key is kept on this PC, encrypted for this Windows user, and the
+/// public key is printed to be built into the program (src/update.rs).
+fn keygen(force: bool) -> Result<()> {
+    let path = update::signing_key_path();
+    if path.exists() && !force {
+        bail!("There is already a signing key at {}. `keygen --force` replaces it, and then every tunnel must be updated by hand once.", path.display());
+    }
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| anyhow::anyhow!("no source of randomness: {e}"))?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    std::fs::create_dir_all(path.parent().context("no folder")?)?;
+    vela_tunnel::secure::write_private(&path, &vela_tunnel::secure::protect(&seed)?)?;
+    println!("Signing key saved to {}. It is encrypted for this Windows user on this PC, so it can’t be copied elsewhere: if it is ever lost, copy a new program to the laptop by hand once, with a new key built in.", path.display());
+    println!("Put this public key in PUBLIC_KEY in src/update.rs:");
+    let bytes = key.verifying_key().to_bytes();
+    println!("[{}]", bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
+/// Makes `vela-tunnel-<version>.velaupdate` next to a program: the program, signed.
+fn sign_file(path: &str) -> Result<()> {
+    let key_path = update::signing_key_path();
+    let sealed = std::fs::read(&key_path).with_context(|| format!("No signing key at {}. Run `vela-tunnel keygen` first.", key_path.display()))?;
+    let seed: [u8; 32] = vela_tunnel::secure::unprotect(&sealed)?.try_into().map_err(|_| anyhow::anyhow!("the signing key file is damaged"))?;
+    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let exe = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+    let output = std::process::Command::new(path).arg("version").output().context("running the program to read its version")?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = update::parse_version(&text).context("that program didn't say its version: is it a Vela Tunnel build?")?;
+    let out = std::path::Path::new(path).with_file_name(format!("vela-tunnel-{}.{}.{}.velaupdate", version.0, version.1, version.2));
+    std::fs::write(&out, update::sign(&exe, &key))?;
+    println!("Signed version {}.{}.{}: {}", version.0, version.1, version.2, out.display());
+    println!("Upload it in the admin page: Settings > Software update.");
     Ok(())
 }

@@ -16,6 +16,7 @@ use crate::device;
 use crate::limiter::Limiter;
 use crate::tls::{self, Https};
 use crate::token::{self, Claims};
+use crate::update::UpdateSettings;
 use crate::upstream::{Needs, Resolved, Upstream, UpstreamError, parse_config, rd_allowed, valid_title_id};
 use axum::Extension;
 use axum::body::Body;
@@ -70,6 +71,8 @@ pub struct AppState {
     pub https: Arc<Https>,
     /// What has been used, by whom, from where.
     pub analytics: Arc<Analytics>,
+    /// How this program replaces itself when an update is installed from the admin page.
+    pub update: UpdateSettings,
     pub store: Store,
     pub up: Upstream,
     limiters: Mutex<HashMap<String, Arc<Limiter>>>,
@@ -109,9 +112,14 @@ pub struct Authed {
 
 impl AppState {
     pub fn new(store: Store, up: Upstream) -> anyhow::Result<Arc<AppState>> {
+        Self::new_with(store, up, UpdateSettings::real())
+    }
+
+    /// As `new`, with the update settings chosen (tests point them at a scratch folder).
+    pub fn new_with(store: Store, up: Upstream, update: UpdateSettings) -> anyhow::Result<Arc<AppState>> {
         let https = Https::load(store.dir());
         let analytics = Analytics::open(&store.dir().join("analytics.db"))?;
-        Ok(Arc::new(AppState { https, analytics, store, up, limiters: Mutex::default(), stats: Mutex::default(), failures: Mutex::default() }))
+        Ok(Arc::new(AppState { https, analytics, update, store, up, limiters: Mutex::default(), stats: Mutex::default(), failures: Mutex::default() }))
     }
 
     /// The bucket shared by every stream of this password.

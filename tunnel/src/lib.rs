@@ -10,4 +10,5 @@ pub mod secure;
 pub mod server;
 pub mod tls;
 pub mod token;
+pub mod update;
 pub mod upstream;

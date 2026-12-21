@@ -1,6 +1,6 @@
 [package]
 name = "vela-tunnel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Runs at home and passes Vela's Real-Debrid traffic through this network, on port 8000 only."
 
@@ -9,6 +9,7 @@ anyhow = "1.0.105"
 axum = "0.8.9"
 base64 = "0.23.1"
 bytes = "1.12.2"
+ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 hmac = "0.13"

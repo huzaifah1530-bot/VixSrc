@@ -531,3 +531,108 @@ async fn deleting_a_password_deletes_what_was_recorded_about_it() {
     assert_eq!(after["totals"]["requests"], 0);
     assert_eq!(after["totals"]["devices"], 0);
 }
+
+// ---- updating from the admin page
+
+/// A tunnel whose "installed program" is a copy of the one just built, in a scratch folder, trusting `trusted`.
+async fn update_rig(trusted: &ed25519_dalek::SigningKey) -> (Rig, std::path::PathBuf) {
+    let fake = fake_upstream().await;
+    let dir = std::env::temp_dir().join(format!("vela-tunnel-e2e-{}", vela_tunnel::config::generate_password()));
+    let store = Store::open(dir.clone()).unwrap();
+    store.set_rd_key(KEY).unwrap();
+    let folder = std::env::temp_dir().join(format!("vela-installed-{}", vela_tunnel::config::generate_password()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let exe = folder.join("vela-tunnel.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_vela-tunnel"), &exe).unwrap();
+    let settings = vela_tunnel::update::UpdateSettings { public_key: trusted.verifying_key().to_bytes(), exe, restart: false };
+    let state = AppState::new_with(store, Upstream::with_bases(&fake, &format!("{fake}/rest/1.0")), settings).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap();
+    tokio::spawn(server::serve(listener, state));
+    let rig = Rig {
+        url: format!("http://{host}"), plain: format!("http://{host}"), fake,
+        http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap(), dir,
+    };
+    (rig, folder)
+}
+
+impl Rig {
+    async fn upload(&self, query: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        let res = self.http.post(format!("{}/admin/update{query}", self.url)).header("x-vela-admin", "1")
+            .header(header::CONTENT_TYPE, "application/octet-stream").body(body).send().await.unwrap();
+        (StatusCode::from_u16(res.status().as_u16()).unwrap(), res.json().await.unwrap_or(Value::Null))
+    }
+}
+
+fn built_exe() -> Vec<u8> {
+    std::fs::read(env!("CARGO_BIN_EXE_vela-tunnel")).unwrap()
+}
+
+#[tokio::test]
+async fn a_signed_update_installs_keeps_the_old_version_and_rolls_back() {
+    let owner = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let (rig, folder) = update_rig(&owner).await;
+    let installed = folder.join("vela-tunnel.exe");
+    let old = folder.join("vela-tunnel.old.exe");
+    let bundle = vela_tunnel::update::sign(&built_exe(), &owner);
+
+    // The same version as the one running isn't an update unless the viewer says so.
+    let (status, body) = rig.upload("", bundle.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"]["message"].as_str().unwrap().contains("already"), "{body}");
+    assert!(!old.exists() && !folder.join("vela-tunnel.new.exe").exists(), "nothing was left behind");
+
+    let (status, body) = rig.upload("?allowOlder=true", bundle).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["restarting"], false);
+    assert!(old.exists(), "the program that was running is kept");
+    assert_eq!(std::fs::read(&installed).unwrap(), built_exe());
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    assert_eq!(state["update"]["rollbackAvailable"], true);
+
+    let (status, _) = rig.admin("POST", "/admin/update/rollback", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(installed.exists() && old.exists(), "rolling back swaps the two, so it can be undone");
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[tokio::test]
+async fn an_update_the_owner_did_not_sign_is_never_installed() {
+    let owner = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let (rig, folder) = update_rig(&owner).await;
+    let before = std::fs::read(folder.join("vela-tunnel.exe")).unwrap();
+
+    let exe = built_exe();
+    let mut tampered = vela_tunnel::update::sign(&exe, &owner);
+    tampered[2000] ^= 0xff;
+    let attempts: Vec<(&str, Vec<u8>)> = vec![
+        ("signed by someone else", vela_tunnel::update::sign(&exe, &stranger)),
+        ("changed after signing", tampered),
+        ("no signature at all", exe.clone()),
+        ("nothing", Vec::new()),
+    ];
+    for (what, file) in attempts {
+        let (status, body) = rig.upload("?allowOlder=true", file).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+    }
+    assert_eq!(std::fs::read(folder.join("vela-tunnel.exe")).unwrap(), before, "the installed program is untouched");
+    assert!(!folder.join("vela-tunnel.old.exe").exists() && !folder.join("vela-tunnel.new.exe").exists());
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[tokio::test]
+async fn a_signed_program_that_cannot_run_is_not_installed() {
+    let owner = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+    let (rig, folder) = update_rig(&owner).await;
+    let before = std::fs::read(folder.join("vela-tunnel.exe")).unwrap();
+    // Signed properly, but not a working program: it fails its self-test, so nothing is replaced.
+    let mut junk = b"MZ".to_vec();
+    junk.extend((0..5000u32).map(|i| (i % 253) as u8));
+    let (status, body) = rig.upload("?allowOlder=true", vela_tunnel::update::sign(&junk, &owner)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(std::fs::read(folder.join("vela-tunnel.exe")).unwrap(), before);
+    assert!(!folder.join("vela-tunnel.new.exe").exists(), "the staged copy is removed");
+    std::fs::remove_dir_all(folder).ok();
+}

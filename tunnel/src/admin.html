@@ -358,9 +358,56 @@ async function settings() {
       h('div', { class: 'row' }, pass, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/password', { password: pass.value }), 'Admin password set') }, s.adminPasswordSet ? 'Change' : 'Set')),
       h('label', { class: 'row', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: s.adminRemote, onchange: e => act(() => api('PUT', '/admin/remote', { enabled: e.target.checked }), e.target.checked ? 'The admin page now answers from anywhere, over HTTPS' : 'The admin page is for the home network only') }), 'Allow from anywhere (needs HTTPS and an admin password)'),
       h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Off: only this PC and the home network can open this page.')),
+    updateCard(s),
     h('div', { class: 'card' }, h('h2', {}, 'About'),
       h('div', { class: 'kv' }, h('div', {}, 'Version'), h('div', {}, s.version), h('div', {}, 'Port'), h('div', {}, String(s.port)), h('div', {}, 'This page is at'), h('div', { class: 'mono' }, location.origin + '/admin'),
         h('div', {}, 'Recorded'), h('div', {}, 'Every call for 30 days, bandwidth for a year, kept on this PC.'))));
+}
+
+// ---------- software update: a signed .velaupdate file made on the PC the tunnel is built on
+async function waitForRestart(expected) {
+  const until = Date.now() + 90000;
+  while (Date.now() < until) {
+    await new Promise(r => setTimeout(r, 1500));
+    try {
+      const r = await fetch('/admin/state', { headers: { 'x-vela-admin': '1' }, credentials: 'same-origin' });
+      if (r.ok && (!expected || (await r.json()).version === expected)) { location.reload(); return true; }
+    } catch { /* still restarting */ }
+  }
+  return false;
+}
+function updateCard(s) {
+  const file = h('input', { type: 'file', accept: '.velaupdate' });
+  const older = h('input', { type: 'checkbox' });
+  const status = h('div', { class: 'small', style: 'margin-top:10px' });
+  const say = (text, kind) => { status.className = 'banner ' + (kind || ''); status.textContent = text; };
+  const install = h('button', { class: 'primary' }, 'Check and install');
+  const guard = async (fn) => { install.disabled = true; try { await fn(); } catch (e) { say(e.message, 'alert'); install.disabled = false; } };
+  const post = async (path) => {
+    const body = path.startsWith('/admin/update?') || path === '/admin/update' ? file.files[0] : undefined;
+    const res = await fetch(path, { method: 'POST', headers: { 'x-vela-admin': '1', ...(body ? { 'content-type': 'application/octet-stream' } : {}) }, body, credentials: 'same-origin' });
+    let data = null; try { data = await res.json(); } catch { /* none */ }
+    if (!res.ok) throw new Error(data?.error?.message || 'The tunnel returned HTTP ' + res.status);
+    return data;
+  };
+  install.onclick = () => guard(async () => {
+    if (!file.files[0]) throw new Error('Choose an update file first (it ends in .velaupdate).');
+    const live = state.passwords.reduce((a, p) => a + p.activeStreams, 0);
+    if (live && !confirm(live + ' stream' + (live > 1 ? 's are' : ' is') + ' playing. They will be cut for a few seconds while the tunnel restarts. Install anyway?')) { install.disabled = false; return; }
+    say('Uploading and checking the update (this can take half a minute)...');
+    const done = await post('/admin/update' + (older.checked ? '?allowOlder=true' : ''));
+    say('Version ' + done.version + ' is installed. The tunnel is restarting; this page reloads when it is back.', 'good');
+    if (!(await waitForRestart(done.version))) say('The tunnel hasn’t come back in 90 seconds. Look at the laptop: a new window should have opened.', 'warn');
+  });
+  const rollback = s.update?.rollbackAvailable ? h('button', { class: 'danger', onclick: () => guard(async () => {
+    if (!confirm('Go back to the previous version?')) { install.disabled = false; return; }
+    await post('/admin/update/rollback'); say('Going back. The tunnel is restarting...', 'good'); await new Promise(r => setTimeout(r, 4000)); await waitForRestart(null);
+  }) }, 'Go back to the previous version') : null;
+  return h('div', { class: 'card' }, h('h2', {}, 'Software update'),
+    h('div', { class: 'kv' }, h('div', {}, 'Installed'), h('div', {}, 'Version ' + s.version)),
+    h('div', { class: 'muted small', style: 'margin:8px 0' }, 'Updates are files ending in .velaupdate, made on the PC the tunnel is built on. The tunnel only installs ones signed with the owner’s key, so being signed in here is not enough to put anything else on this computer. It starts the new version, which keeps your passwords, key, certificate and history.'),
+    h('div', { class: 'row' }, file, h('label', { class: 'row small' }, older, 'allow an older version'), install, rollback),
+    status);
 }
 
 // ---------- login

@@ -85,6 +85,17 @@ Only to a tunnel, never to Torrentio or Real-Debrid, as one header (`X-Vela-Devi
 - **Computer:** a random install ID, the computer's name, make and model, Windows version, Vela version, processor, memory, storage size, screen, language, time zone.
 - **Not sent:** MAC addresses (iOS doesn't give them to apps), serial numbers, user names, files, contacts, photos.
 - This catches casual sharing. Someone who reinstalls on a computer, or fakes the details, can get around it.
+## Updating the tunnel from the admin page
+
+Settings > Software update. Built in version 0.2.0, so a laptop on anything older needs one last copy by hand.
+
+- **Why signed:** an upload that installs a program would let anyone who got into the admin page run anything on the laptop. So the tunnel only installs a `.velaupdate` file signed with the owner's key. The private key never leaves the PC the tunnel is built on (`%APPDATA%\VelaTunnelSigning`, encrypted for this Windows user); the public key is built into the tunnel (`PUBLIC_KEY` in `update.rs`). A stolen admin password can install nothing the owner didn't sign.
+- **Making an update (on the build PC):** build, then `vela-tunnel sign <path to the new vela-tunnel.exe>`. That writes `vela-tunnel-<version>.velaupdate` next to it.
+- **Installing it:** admin page > Settings > Software update > choose the file > Check and install. The tunnel: checks the signature; saves the program next to the running one; runs the new program's `selftest` (it starts a copy of the server on a spare port and asks it for its address and the admin page) and `version`; refuses a version that isn't newer unless "allow an older version" is ticked; renames the running program to `vela-tunnel.old.exe`; puts the new one in place; opens the new one in a new window and stops itself. The new one waits for port 8000 to be free. Passwords, the Real-Debrid key, the certificate and the history stay (they are in the settings folder, not in the program).
+- **Going back:** "Go back to the previous version" on the same card swaps the two programs again.
+- **Cost:** about 3 seconds off the air, and any stream playing at that moment is cut (the page warns first).
+- **If the signing key is lost:** copy a new program (built with a new key) to the laptop by hand once, and keep it. `vela-tunnel keygen --force` makes a new key.
+- Tested: signature checks (wrong key, changed file, no signature, damaged), the swap and rollback, a signed program that can't run is refused, and a real run: 0.2.0 running, a tampered update refused, a signed 0.2.1 uploaded, the tunnel restarted as 0.2.1 by itself with its passwords, then rolled back to 0.2.0.
 ## Not built yet
 
 1. Start with Windows (a scheduled task or the Startup folder), and a tray icon. Closing the window stops the tunnel; `vela-tunnel serve` runs it without one.

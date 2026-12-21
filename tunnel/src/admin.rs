@@ -14,9 +14,11 @@
 use crate::analytics::Span;
 use crate::config::{PasswordEntry, now};
 use crate::server::{ApiError, AppState, Scheme, request_host};
+use crate::update;
 use crate::tls::is_private;
 use crate::token::{self, Claims};
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -45,6 +47,8 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/admin/https", put(set_https).delete(clear_https))
         .route("/admin/password", put(set_admin_password))
         .route("/admin/remote", put(set_remote))
+        .route("/admin/update", post(install_update).layer(DefaultBodyLimit::max(update::MAX_BYTES)))
+        .route("/admin/update/rollback", post(roll_back))
         .layer(middleware::from_fn_with_state(state.clone(), guard));
     let open = Router::new()
         .route("/admin", get(page))
@@ -187,6 +191,7 @@ async fn state_json(State(s): State<Arc<AppState>>) -> Json<Value> {
         "port": crate::server::PORT, "version": env!("CARGO_PKG_VERSION"), "now": crate::analytics::now_ms(),
         "realDebridKeySaved": s.store.rd_key().is_some(), "https": s.https.status_json(),
         "adminPasswordSet": s.store.admin_password_set(), "adminRemote": s.store.admin_remote(), "passwords": passwords,
+        "update": { "rollbackAvailable": s.update.rollback_available(), "canRestart": s.update.restart },
     }))
 }
 
@@ -349,6 +354,49 @@ async fn set_remote(State(s): State<Arc<AppState>>, Json(body): Json<RemoteBody>
     Ok(Json(json!({ "adminRemote": body.enabled })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateQuery {
+    allow_older: Option<bool>,
+}
+
+/// Installs an update file (`.velaupdate`, signed by the owner) and restarts into it. Anything not signed with
+/// the key built into this program is refused, so being signed in here is not enough to run something new.
+async fn install_update(State(s): State<Arc<AppState>>, Query(q): Query<UpdateQuery>, body: Bytes) -> Result<Json<Value>, ApiError> {
+    let settings = s.update.clone();
+    let allow_older = q.allow_older.unwrap_or(false);
+    let version = tokio::task::spawn_blocking(move || -> anyhow::Result<(u32, u32, u32)> {
+        let staged = update::stage(&body, &settings, allow_older)?;
+        update::commit(&staged, &settings)?;
+        Ok(staged.version)
+    }).await.map_err(|e| bad(e.into()))?.map_err(bad)?;
+    restart_soon(&s);
+    Ok(Json(json!({ "version": format!("{}.{}.{}", version.0, version.1, version.2), "restarting": s.update.restart })))
+}
+
+/// Puts the previous version back and restarts into it.
+async fn roll_back(State(s): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let settings = s.update.clone();
+    tokio::task::spawn_blocking(move || update::rollback(&settings)).await.map_err(|e| bad(e.into()))?.map_err(bad)?;
+    restart_soon(&s);
+    Ok(Json(json!({ "restarting": s.update.restart })))
+}
+
+/// Starts the program now in place and stops this one, a moment after the answer has gone out.
+fn restart_soon(s: &AppState) {
+    if !s.update.restart {
+        return;
+    }
+    let exe = s.update.exe.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        match update::start_new(&exe) {
+            Ok(()) => std::process::exit(0),
+            // The new program couldn’t start: this one keeps running (the files are already swapped).
+            Err(e) => eprintln!("Couldn’t start the updated program: {e:#}"),
+        }
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
