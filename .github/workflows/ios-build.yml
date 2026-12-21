@@ -65,6 +65,9 @@ jobs:
       - name: Build for iOS (unsigned, no code signing)
         working-directory: ios/VixScr
         run: |
+          # The whole compiler output goes to a file: the job log cuts it short, so a failed build showed no
+          # error at all. The next two steps print the errors and keep the file.
+          set -o pipefail
           xcodebuild -project VixScr.xcodeproj \
             -scheme VixScr \
             -configuration Release \
@@ -74,7 +77,23 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            clean build
+            clean build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Show the compiler errors
+        if: failure()
+        run: |
+          echo "---- errors"
+          grep -n -E "error:|fatal error|BUILD FAILED|failed with a nonzero exit code|Command .* failed" "$RUNNER_TEMP/xcodebuild.log" | sed -e "s#$GITHUB_WORKSPACE/##" | head -80 || true
+          echo "---- last 40 lines"
+          tail -n 40 "$RUNNER_TEMP/xcodebuild.log" | cut -c1-400 || true
+
+      - name: Keep the compiler output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          retention-days: 7
 
       - name: Package .ipa
         working-directory: ios/VixScr
