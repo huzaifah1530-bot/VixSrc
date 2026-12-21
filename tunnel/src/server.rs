@@ -1,26 +1,26 @@
-//! The tunnel's HTTP API, all on one port. Clients (Vela on desktop and iOS) use:
+//! The tunnel's HTTP API, all on one port. It looks like Torrentio and Real-Debrid, so Vela makes the same
+//! calls it always did and only changes the address and puts the tunnel password where the key was:
 //!
-//! - `GET  /v1/hello`                       check the password; get its nickname, cap and the account status
-//! - `GET  /v1/streams/{play|download}/{movie|series}/{id}`   Torrentio's list, with the key removed
-//! - `POST /v1/resolve`                     turn one of those links into a media link on the tunnel
-//! - `/v1/rd/...`                           a short list of Real-Debrid calls (downloads)
-//! - `GET  /m/{token}/{name}`               the video itself, range requests included, held to the cap
+//! - `GET /{options}|realdebrid=<password>/stream/{movie|series}/{id}.json`   Torrentio's list
+//! - `GET /resolve/realdebrid/<password>/...`    a list entry's link; answers with a redirect to the video
+//! - `/rest/1.0/...`                             a short list of Real-Debrid calls (`Authorization: Bearer <password>`)
+//! - `GET /m/{token}/{name}`                     the video itself, range requests included, held to the cap
+//! - `GET /v1/hello`                             the one call that is new: nickname, cap and account status
 //!
-//! Every `/v1` call carries `Authorization: Bearer <password>`.
-
+//! The Real-Debrid key is only ever used here. Clients never see it.
 use crate::config::{PasswordEntry, Store, now};
 use crate::limiter::Limiter;
 use crate::token::{self, Claims};
-use crate::upstream::{Needs, Upstream, UpstreamError, rd_allowed, valid_title_id};
+use crate::upstream::{Needs, Resolved, Upstream, UpstreamError, parse_config, rd_allowed, valid_title_id};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
+use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{any, get};
 use axum::{Json, Router};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -122,13 +122,12 @@ impl AppState {
 
     /// The password behind a request, or the error to send back. Too many wrong guesses from one address
     /// are answered with 429 for ten minutes.
-    fn authenticate(&self, headers: &HeaderMap, ip: IpAddr) -> Result<PasswordEntry, ApiError> {
+    fn authenticate(&self, given: Option<&str>, ip: IpAddr) -> Result<PasswordEntry, ApiError> {
         if self.banned(ip) {
             return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many wrong passwords. Try again in a few minutes."));
         }
-        let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::trim);
         let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "bad_password", "That password isn’t right.");
-        let Some(given) = given else { return Err(wrong()) };
+        let Some(given) = given.map(str::trim).filter(|g| !g.is_empty()) else { return Err(wrong()) };
         match self.store.find_by_password(given) {
             Some(entry) if entry.enabled => Ok(entry),
             Some(_) => Err(ApiError::new(StatusCode::FORBIDDEN, "password_disabled", "This password has been turned off.")),
@@ -148,9 +147,9 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(root))
         .route("/v1/hello", get(hello))
-        .route("/v1/streams/{mode}/{kind}/{id}", get(streams))
-        .route("/v1/resolve", post(resolve))
-        .route("/v1/rd/{*path}", any(real_debrid))
+        .route("/{config}/stream/{kind}/{id}", get(streams))
+        .route("/resolve/realdebrid/{*rest}", get(resolve))
+        .route("/rest/1.0/{*path}", any(real_debrid))
         .route("/m/{token}/{name}", get(media))
         .merge(crate::admin::routes())
         .with_state(state)
@@ -165,7 +164,7 @@ async fn root() -> Json<serde_json::Value> {
 }
 
 async fn hello(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<Json<serde_json::Value>, ApiError> {
-    let entry = s.authenticate(&headers, addr.ip())?;
+    let entry = s.authenticate(bearer(&headers), addr.ip())?;
     let real_debrid = match s.store.rd_key() {
         None => json!({ "connected": false }),
         Some(key) => match s.up.rd_user(&key).await {
@@ -180,44 +179,82 @@ async fn hello(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<So
     })))
 }
 
-async fn streams(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path((mode, kind, id)): Path<(String, String, String)>) -> Result<Response, ApiError> {
-    let entry = s.authenticate(&headers, addr.ip())?;
-    let downloads = match mode.as_str() {
-        "play" => false,
-        "download" => true,
-        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Unknown list.")),
-    };
-    if downloads && !entry.allow_downloads {
-        return Err(downloads_refused());
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
+}
+
+/// The address the client used to reach the tunnel, for links that must lead back to it.
+/// TODO(https): the scheme becomes `https` when the tunnel serves TLS.
+fn public_base(headers: &HeaderMap) -> Result<String, ApiError> {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if host.is_empty() || host.len() > 255 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_host", "The request didn’t say which address it used."));
     }
-    if !matches!(kind.as_str(), "movie" | "series") || !valid_title_id(&id) {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_title", "That isn’t a title the tunnel can look up."));
+    Ok(format!("http://{host}"))
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 3 <= bytes.len() {
+            if let Some(v) = std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    let key = s.rd_key()?;
-    let body = s.up.streams(downloads, &kind, &id, &key).await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn downloads_refused() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "downloads_not_allowed", "This password can’t add or manage downloads.")
 }
 
-#[derive(Deserialize)]
-struct ResolveBody {
-    url: String,
-}
-
-async fn resolve(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(body): Json<ResolveBody>) -> Result<Json<serde_json::Value>, ApiError> {
-    let entry = s.authenticate(&headers, addr.ip())?;
+/// Torrentio's list. The password is in the address, where the Real-Debrid key would be.
+async fn streams(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path((config, kind, id)): Path<(String, String, String)>) -> Result<Response, ApiError> {
+    let config = parse_config(&config);
+    let entry = s.authenticate(config.password.as_deref(), addr.ip())?;
+    let Some(id) = id.strip_suffix(".json") else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not_found", "Not found."));
+    };
+    if !matches!(kind.as_str(), "movie" | "series") || !valid_title_id(id) {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_title", "That isn’t a title the tunnel can look up."));
+    }
+    // A list that includes files Real-Debrid doesn't have yet is for starting downloads.
+    if config.downloads && !entry.allow_downloads {
+        return Err(downloads_refused());
+    }
     let key = s.rd_key()?;
-    let resolved = s.up.resolve(&body.url, &key).await?;
-    let expires = now() + MEDIA_LINK_SECS;
-    let token = token::sign(&s.store.media_secret(), &Claims { p: entry.id, u: resolved.url, exp: expires });
-    Ok(Json(json!({ "path": format!("/m/{token}/{}", resolved.filename), "filename": resolved.filename, "expires": expires })))
+    let password = config.password.unwrap_or_default();
+    let body = s.up.streams(&config.options, &kind, id, &key, &public_base(&headers)?, &password).await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
+/// A list entry's link. Answers like Torrentio does: a redirect to the file, which here is on the tunnel.
+async fn resolve(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: Uri) -> Result<Response, ApiError> {
+    // The raw path, so a file name's own %20 and the like reach Torrentio as they came.
+    let raw = uri.path().strip_prefix("/resolve/realdebrid/").unwrap_or("");
+    let (password, rest) = raw.split_once('/').unwrap_or((raw, ""));
+    let entry = s.authenticate(Some(&percent_decode(password)), addr.ip())?;
+    let key = s.rd_key()?;
+    let location = match s.up.resolve(rest, &key).await? {
+        Resolved::Placeholder(location) => location,
+        Resolved::File { url, filename } => {
+            let token = token::sign(&s.store.media_secret(), &Claims { p: entry.id, u: url, exp: now() + MEDIA_LINK_SECS });
+            format!("{}/m/{token}/{filename}", public_base(&headers)?)
+        }
+    };
+    Ok(Response::builder().status(StatusCode::FOUND).header(header::LOCATION, location).body(Body::empty()).expect("response"))
+}
+
+/// Real-Debrid's API, for the few calls Vela makes. The password is the Bearer token.
 async fn real_debrid(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, method: Method, headers: HeaderMap, Path(path): Path<String>, RawQuery(query): RawQuery, body: Bytes) -> Result<Response, ApiError> {
-    let entry = s.authenticate(&headers, addr.ip())?;
+    let entry = s.authenticate(bearer(&headers), addr.ip())?;
     match rd_allowed(&method, &path) {
         None => return Err(ApiError::new(StatusCode::FORBIDDEN, "not_allowed", "The tunnel doesn’t pass that Real-Debrid call.")),
         Some(Needs::Downloads) if !entry.allow_downloads => return Err(downloads_refused()),
@@ -262,6 +299,8 @@ async fn media(State(s): State<Arc<AppState>>, Path((token, _name)): Path<(Strin
         }
     }
     builder = builder.header(HeaderName::from_static("x-content-type-options"), "nosniff");
+    // The link itself is the credential (no cookies), so a page's player may read it.
+    builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*").header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-length, content-range, accept-ranges");
     if head || status == StatusCode::RANGE_NOT_SATISFIABLE {
         return Ok(builder.body(Body::empty()).expect("response"));
     }

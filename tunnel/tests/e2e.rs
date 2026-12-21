@@ -28,6 +28,10 @@ async fn fake_upstream() -> String {
         if key != KEY {
             return StatusCode::FORBIDDEN.into_response();
         }
+        // The tunnel must not pass on settings it doesn't know, such as another debrid service.
+        if cfg.contains("alldebrid") || cfg.contains("premiumize") {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
         axum::Json(json!({ "streams": [{
             "name": "[RD+] Torrentio\n1080p",
             "title": "Some.Movie.2024.1080p.WEB-DL.AAC.H264-GRP\nðŸ‘¤ 12 ðŸ’¾ 3.0 GB âš™ï¸ Prov",
@@ -136,16 +140,23 @@ impl Rig {
         self.http.get(format!("{}{path}", self.url)).bearer_auth(password)
     }
 
-    /// Streams list â†’ resolve â†’ the media path, as a client does.
+    /// Torrentio's list as Vela asks for it, with the tunnel password where the key goes.
+    fn list_url(&self, password: &str, options: &str, id: &str) -> String {
+        let options = if options.is_empty() { String::new() } else { format!("{options}|") };
+        format!("{}/{options}realdebrid={password}/stream/movie/{id}.json", self.url)
+    }
+
+    /// The list, then the first entry's link, then the redirect it answers with: the video's address.
     async fn media_path(&self, password: &str) -> String {
-        let list: Value = self.get("/v1/streams/play/movie/tt0111161", password).send().await.unwrap().json().await.unwrap();
+        let url = self.list_url(password, "sort=qualitysize|debridoptions=nodownloadlinks", "tt0111161");
+        let list: Value = self.http.get(url).send().await.unwrap().json().await.unwrap();
         let link = list["streams"][0]["url"].as_str().unwrap().to_string();
-        let res = self.http.post(format!("{}/v1/resolve", self.url)).bearer_auth(password).json(&json!({ "url": link })).send().await.unwrap();
-        assert_eq!(res.status(), 200);
-        res.json::<Value>().await.unwrap()["path"].as_str().unwrap().to_string()
+        let res = self.http.get(&link).send().await.unwrap();
+        assert_eq!(res.status(), 302, "{link}");
+        let location = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+        location.strip_prefix(&self.url).unwrap_or_else(|| panic!("redirect leaves the tunnel: {location}")).to_string()
     }
 }
-
 #[tokio::test]
 async fn hello_reports_the_nickname_cap_and_account() {
     let rig = rig().await;
@@ -163,27 +174,40 @@ async fn hello_reports_the_nickname_cap_and_account() {
 async fn the_real_debrid_key_never_reaches_a_client() {
     let rig = rig().await;
     let pw = rig.add("Sam", None, false).await;
-    let text = rig.get("/v1/streams/play/movie/tt0111161", &pw).send().await.unwrap().text().await.unwrap();
+    // Vela's own options pass through; settings for other services are dropped (the fake refuses them).
+    let url = rig.list_url(&pw, "sort=qualitysize|alldebrid=THEIRKEY|debridoptions=nodownloadlinks|premiumize=x", "tt0111161");
+    let res = rig.http.get(url).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let text = res.text().await.unwrap();
     assert!(!text.contains(KEY), "key leaked: {text}");
-    assert!(text.contains("/resolve/realdebrid/tunnel/0123456789abcdef"), "{text}");
-    // The link a client got is not one the tunnel will follow if it was changed to another address.
-    let evil = rig.http.post(format!("{}/v1/resolve", rig.url)).bearer_auth(&pw).json(&json!({ "url": "http://127.0.0.1:1/x" })).send().await.unwrap();
-    assert_eq!(evil.status(), 400);
+    // The link now leads to the tunnel and carries the password, so the client's next call is authorised.
+    assert!(text.contains(&format!("{}/resolve/realdebrid/{pw}/0123456789abcdef", rig.url)), "{text}");
     let path = rig.media_path(&pw).await;
     assert!(!path.contains(KEY));
 }
 
 #[tokio::test]
-async fn torrentio_placeholder_videos_become_readable_errors() {
+async fn the_list_and_the_link_check_the_password() {
     let rig = rig().await;
     let pw = rig.add("Sam", None, false).await;
-    let link = format!("{}/resolve/realdebrid/tunnel/aaaa/downloading/x.mkv", rig.fake);
-    let res = rig.http.post(format!("{}/v1/resolve", rig.url)).bearer_auth(&pw).json(&json!({ "url": link })).send().await.unwrap();
-    assert_eq!(res.status(), 502);
-    let body: Value = res.json().await.unwrap();
-    assert_eq!(body["error"]["message"], "Real-Debrid is still downloading this file.");
+    assert_eq!(rig.http.get(rig.list_url("nope-nope-nope", "debridoptions=nodownloadlinks", "tt0111161")).send().await.unwrap().status(), 401);
+    assert_eq!(rig.http.get(rig.list_url("", "debridoptions=nodownloadlinks", "tt0111161")).send().await.unwrap().status(), 401);
+    let list: Value = rig.http.get(rig.list_url(&pw, "debridoptions=nodownloadlinks", "tt0111161")).send().await.unwrap().json().await.unwrap();
+    let link = list["streams"][0]["url"].as_str().unwrap().replace(&pw, "wrong-password");
+    assert_eq!(rig.http.get(link).send().await.unwrap().status(), 401);
+    // A link that tries to climb out of the resolve path is refused before anything is fetched.
+    let climb = format!("{}/resolve/realdebrid/{pw}/aaaa/../../x", rig.url);
+    assert_ne!(rig.http.get(climb).send().await.unwrap().status(), 302);
 }
 
+#[tokio::test]
+async fn torrentio_placeholder_videos_pass_through_for_the_client_to_explain() {
+    let rig = rig().await;
+    let pw = rig.add("Sam", None, false).await;
+    let res = rig.http.get(format!("{}/resolve/realdebrid/{pw}/aaaa/downloading/x.mkv", rig.url)).send().await.unwrap();
+    assert_eq!(res.status(), 302);
+    assert_eq!(res.headers()[header::LOCATION], format!("{}/videos/downloading_v2.mp4", rig.fake));
+}
 #[tokio::test]
 async fn media_supports_seeking_and_resuming() {
     let rig = rig().await;
@@ -247,14 +271,20 @@ async fn downloads_need_their_own_permission() {
     let rig = rig().await;
     let plain = rig.add("Plain", None, false).await;
     let trusted = rig.add("Trusted", None, true).await;
-    assert_eq!(rig.get("/v1/rd/user", &plain).send().await.unwrap().status(), 200);
-    assert_eq!(rig.get("/v1/rd/torrents", &plain).send().await.unwrap().status(), 403);
-    assert_eq!(rig.get("/v1/streams/download/movie/tt0111161", &plain).send().await.unwrap().status(), 403);
-    assert_eq!(rig.get("/v1/rd/torrents", &trusted).send().await.unwrap().status(), 200);
+    // Real-Debrid's API, with the password as the Bearer token.
+    assert_eq!(rig.get("/rest/1.0/user", &plain).send().await.unwrap().status(), 200);
+    assert_eq!(rig.get("/rest/1.0/torrents", &plain).send().await.unwrap().status(), 403);
+    assert_eq!(rig.get("/rest/1.0/torrents", &trusted).send().await.unwrap().status(), 200);
+    assert_eq!(rig.get("/rest/1.0/torrents", "wrong-password").send().await.unwrap().status(), 401);
     // Anything outside the short list is refused even with the permission.
-    assert_eq!(rig.get("/v1/rd/settings", &trusted).send().await.unwrap().status(), 403);
+    assert_eq!(rig.get("/rest/1.0/settings", &trusted).send().await.unwrap().status(), 403);
+    // A list that includes files Real-Debrid doesn't have (no `nodownloadlinks`) is a download.
+    let all = |pw: &str| rig.http.get(rig.list_url(pw, "sort=qualitysize|debridoptions=nocatalog", "tt0111161"));
+    assert_eq!(all(&plain).send().await.unwrap().status(), 403);
+    assert_eq!(all(&trusted).send().await.unwrap().status(), 200);
+    // Streaming what is cached needs no permission.
+    assert_eq!(rig.http.get(rig.list_url(&plain, "debridoptions=nodownloadlinks,nocatalog", "tt0111161")).send().await.unwrap().status(), 200);
 }
-
 #[tokio::test]
 async fn turning_a_password_off_stops_it() {
     let rig = rig().await;
@@ -300,7 +330,11 @@ async fn repeated_wrong_passwords_are_locked_out() {
 async fn bad_requests_are_refused() {
     let rig = rig().await;
     let pw = rig.add("Sam", None, false).await;
-    assert_eq!(rig.get("/v1/streams/play/movie/tt0111161:1", &pw).send().await.unwrap().status(), 400);
-    assert_eq!(rig.get("/v1/streams/play/music/tt0111161", &pw).send().await.unwrap().status(), 400);
-    assert_eq!(rig.get("/v1/streams/other/movie/tt0111161", &pw).send().await.unwrap().status(), 404);
+    let ok = "debridoptions=nodownloadlinks";
+    let at = |kind: &str, id: &str| format!("{}/{ok}|realdebrid={pw}/stream/{kind}/{id}", rig.url);
+    assert_eq!(rig.http.get(at("movie", "tt0111161.json")).send().await.unwrap().status(), 200);
+    assert_eq!(rig.http.get(at("movie", "tt0111161")).send().await.unwrap().status(), 404, "needs .json");
+    assert_eq!(rig.http.get(at("series", "tt0111161:1.json")).send().await.unwrap().status(), 400);
+    assert_eq!(rig.http.get(at("music", "tt0111161.json")).send().await.unwrap().status(), 400);
+    assert_eq!(rig.http.get(at("movie", "not-a-title.json")).send().await.unwrap().status(), 400);
 }

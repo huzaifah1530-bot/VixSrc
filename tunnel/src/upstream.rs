@@ -9,10 +9,6 @@ use std::time::Duration;
 
 pub const TORRENTIO: &str = "https://torrentio.strem.fun";
 pub const REAL_DEBRID_API: &str = "https://api.real-debrid.com/rest/1.0";
-/// The same options desktop Vela uses: no remuxes, no cams, only files Real-Debrid already has.
-const PLAY_OPTIONS: &str = "sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nodownloadlinks,nocatalog";
-/// As above, but also listing files Real-Debrid doesn't have yet (for downloads).
-const DOWNLOAD_OPTIONS: &str = "sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nocatalog";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 /// What clients see where the Real-Debrid key would be in a Torrentio link.
 pub const KEY_PLACEHOLDER: &str = "tunnel";
@@ -40,10 +36,12 @@ impl UpstreamError {
     }
 }
 
-pub struct Resolved {
-    /// The Real-Debrid download link.
-    pub url: String,
-    pub filename: String,
+/// What Torrentio's /resolve/ link leads to.
+pub enum Resolved {
+    /// The Real-Debrid file.
+    File { url: String, filename: String },
+    /// Torrentio's own short video that explains why there's no file. The client already knows these.
+    Placeholder(String),
 }
 
 #[derive(Deserialize)]
@@ -86,20 +84,35 @@ pub fn valid_title_id(id: &str) -> bool {
     imdb_ok && (numbers.is_empty() || (numbers.len() == 2 && numbers.iter().all(|n| !n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))))
 }
 
-/// Torrentio redirects to one of its own short videos when it can't give a link.
-fn placeholder_message(path: &str) -> &'static str {
-    let p = path.to_ascii_lowercase();
-    if p.contains("downloading") {
-        "Real-Debrid is still downloading this file."
-    } else if p.contains("infringement") {
-        "Real-Debrid has blocked this file."
-    } else if p.contains("limit") {
-        "The Real-Debrid download limit has been reached."
-    } else if p.contains("access") || p.contains("premium") {
-        "Real-Debrid refused access. Check that the account has premium time."
-    } else {
-        "Real-Debrid couldn’t prepare this file."
+/// What a client's Torrentio address holds besides the Real-Debrid part, as Vela sends it:
+/// `sort=qualitysize|qualityfilter=brremux,cam|debridoptions=nodownloadlinks|realdebrid=<password>`.
+pub struct TorrentioConfig {
+    /// The options the tunnel will pass on, joined with `|`. Anything it doesn't know is dropped, so a client
+    /// can't switch on another debrid service or addon through the tunnel.
+    pub options: String,
+    pub password: Option<String>,
+    /// The list includes files Real-Debrid doesn't have yet, which is a download.
+    pub downloads: bool,
+}
+
+pub fn parse_config(config: &str) -> TorrentioConfig {
+    let mut options = Vec::new();
+    let mut password = None;
+    let mut no_download_links = false;
+    for part in config.split('|') {
+        let Some((name, value)) = part.split_once('=') else { continue };
+        let tidy = !value.is_empty() && value.len() <= 200 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'_' | b'-'));
+        match name {
+            "realdebrid" => password = Some(value.to_string()),
+            "sort" | "qualityfilter" if tidy => options.push(part.to_string()),
+            "debridoptions" if tidy => {
+                no_download_links = value.split(',').any(|o| o == "nodownloadlinks");
+                options.push(part.to_string());
+            }
+            _ => {}
+        }
     }
+    TorrentioConfig { options: options.join("|"), password, downloads: !no_download_links }
 }
 
 impl Upstream {
@@ -125,28 +138,36 @@ impl Upstream {
         }
     }
 
-    /// Torrentio's list for a title, with the key swapped for a placeholder so it never leaves the tunnel.
-    pub async fn streams(&self, downloads: bool, kind: &str, id: &str, key: &str) -> Result<String, UpstreamError> {
-        let options = if downloads { DOWNLOAD_OPTIONS } else { PLAY_OPTIONS };
-        let url = format!("{}/{}%7Crealdebrid={key}/stream/{kind}/{id}.json", self.torrentio, options.replace('|', "%7C"));
+    /// Torrentio's list for a title. Its `/resolve/` links are pointed at this tunnel (`public_base`), with
+    /// the client's password in place of the Real-Debrid key, and the key is removed from everything else.
+    pub async fn streams(&self, options: &str, kind: &str, id: &str, key: &str, public_base: &str, password: &str) -> Result<String, UpstreamError> {
+        let config = if options.is_empty() { format!("realdebrid={key}") } else { format!("{options}%7Crealdebrid={key}") };
+        let url = format!("{}/{}/stream/{kind}/{id}.json", self.torrentio, config.replace('|', "%7C"));
         let res = self.api.get(url).header(header::ACCEPT, "application/json").timeout(Duration::from_secs(25)).send().await
             .map_err(|_| UpstreamError::bad_gateway("torrentio_unreachable", "Couldn’t reach Torrentio from the tunnel."))?;
         if !res.status().is_success() {
             return Err(UpstreamError::bad_gateway("torrentio_error", format!("Torrentio returned HTTP {}.", res.status().as_u16())));
         }
-        let body = res.text().await.map_err(|_| UpstreamError::bad_gateway("torrentio_error", "Torrentio sent something unreadable."))?;
-        Ok(body.replace(key, KEY_PLACEHOLDER))
+        let mut json: serde_json::Value = res.json().await
+            .map_err(|_| UpstreamError::bad_gateway("torrentio_error", "Torrentio sent something unreadable."))?;
+        let from = format!("{}/resolve/realdebrid/{key}/", self.torrentio);
+        let to = format!("{public_base}/resolve/realdebrid/{password}/");
+        if let Some(streams) = json.get_mut("streams").and_then(|s| s.as_array_mut()) {
+            for stream in streams {
+                if let Some(url) = stream.get("url").and_then(|u| u.as_str()).and_then(|u| u.strip_prefix(&from)) {
+                    stream["url"] = serde_json::Value::String(format!("{to}{url}"));
+                }
+            }
+        }
+        // Anything else that happened to contain the key is blanked, so it can't reach a client.
+        Ok(json.to_string().replace(key, "tunnel"))
     }
 
-    /// Follows one of the links from `streams` to the Real-Debrid download. The link must be one of
-    /// Torrentio's own, so a client can't make the tunnel fetch some other address.
-    pub async fn resolve(&self, link: &str, key: &str) -> Result<Resolved, UpstreamError> {
-        let prefix = format!("{}/resolve/realdebrid/{KEY_PLACEHOLDER}/", self.torrentio);
-        let Some(rest) = link.strip_prefix(&prefix) else {
-            return Err(UpstreamError { status: StatusCode::BAD_REQUEST, code: "bad_link", message: "That isn’t a stream link from this tunnel.".into() });
-        };
-        if rest.len() > 2000 || rest.contains(['\r', '\n']) {
-            return Err(UpstreamError { status: StatusCode::BAD_REQUEST, code: "bad_link", message: "That isn’t a stream link from this tunnel.".into() });
+    /// Follows a Torrentio `/resolve/realdebrid/<key>/{rest}` link to the Real-Debrid download.
+    pub async fn resolve(&self, rest: &str, key: &str) -> Result<Resolved, UpstreamError> {
+        let bad = || UpstreamError { status: StatusCode::BAD_REQUEST, code: "bad_link", message: "That isn’t a stream link from this tunnel.".into() };
+        if rest.is_empty() || rest.len() > 2000 || rest.contains(['\r', '\n', '?', '#']) || rest.split('/').any(|s| s == ".." || s == ".") {
+            return Err(bad());
         }
         let real = format!("{}/resolve/realdebrid/{key}/{rest}", self.torrentio);
         let res = self.api.get(real).timeout(Duration::from_secs(45)).send().await
@@ -160,13 +181,14 @@ impl Upstream {
         let target = Url::parse(&location).or_else(|_| base.join(&location))
             .map_err(|_| UpstreamError::bad_gateway("resolve_failed", "Real-Debrid returned a link the tunnel can’t read."))?;
         if target.host_str() == base.host_str() && target.port() == base.port() && target.path().starts_with("/videos/") {
-            return Err(UpstreamError::bad_gateway("resolve_failed", placeholder_message(target.path())));
+            // One of Torrentio's own videos ("still downloading", "blocked", …): the client explains it.
+            return Ok(Resolved::Placeholder(target.to_string()));
         }
         if target.scheme() != base.scheme() {
             return Err(UpstreamError::bad_gateway("resolve_failed", "Real-Debrid returned an insecure link."));
         }
         let filename = target.path_segments().and_then(|mut s| s.next_back()).filter(|s| !s.is_empty()).unwrap_or("file").to_string();
-        Ok(Resolved { url: target.to_string(), filename })
+        Ok(Resolved::File { url: target.to_string(), filename })
     }
 
     /// One allowed Real-Debrid call, forwarded as it came.

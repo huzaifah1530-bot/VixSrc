@@ -20,19 +20,18 @@ A program for a laptop at home. Vela (desktop and iOS) connects to it with an ad
 | The client API | `server.rs` |
 | Local-only management API (loopback, `X-Vela-Admin` header, Host check) | `admin.rs` |
 | Command line: run, `pw ...`, `key ...` | `main.rs` |
-| 14 unit tests and 11 end-to-end tests against a fake Torrentio and Real-Debrid | `tests/e2e.rs` |
+| 14 unit tests and 12 end-to-end tests against a fake Torrentio and Real-Debrid | `tests/e2e.rs` |
 
 ## Client API
 
-All `/v1` calls send `Authorization: Bearer <password>`.
+The tunnel looks like Torrentio and Real-Debrid, so Vela makes the same calls as before. Only the base address changes, and the password goes where the Real-Debrid key went.
 
-- `GET /v1/hello` returns `{ nickname, capMbps, allowDownloads, realDebrid: { connected, username, premium, expiration } }`. Clients show the cap message from this.
-- `GET /v1/streams/{play|download}/{movie|series}/{imdb or imdb:season:episode}` returns Torrentio's JSON as it is. Only the key is replaced, so each client keeps its own filtering and ranking. `download` needs the download permission.
-- `POST /v1/resolve` with `{ url }` (a URL from the list above) returns `{ path, filename, expires }`. The client joins `path` to the tunnel address.
-- `GET|HEAD /m/{token}/{name}` is the video. It honours `Range`. Errors: 410 `link_expired` (open the title again), 403 `password_disabled`.
-- `/v1/rd/...` passes `user` (anyone) and `torrents`, `torrents/info/{id}`, `torrents/addMagnet`, `torrents/selectFiles/{id}`, `torrents/delete/{id}` (downloads permission) to Real-Debrid.
-- Errors are `{ "error": { "code", "message" } }`. After 10 wrong passwords from one address the tunnel answers 429 for 10 minutes.
-
+- `GET {tunnel}/{options}|realdebrid=<password>/stream/{movie|series}/{id}.json` is Torrentio's list. Vela's options (`sort`, `qualityfilter`, `debridoptions`) pass through and anything else is dropped. The `/resolve/` links in the answer point back at the tunnel and carry the password. A list without `debridoptions=nodownloadlinks` also shows files Real-Debrid doesn't have, so it needs the download permission.
+- `GET {tunnel}/resolve/realdebrid/<password>/...` answers with a 302, like Torrentio. It goes to `{tunnel}/m/<signed token>/<file name>`, or to Torrentio's own `/videos/...` placeholder, which the clients already explain.
+- `GET|HEAD {tunnel}/m/<token>/<name>` is the video. It honours `Range` and is held to the password's cap. Errors: 410 `link_expired`, 403 `password_disabled`.
+- `{tunnel}/rest/1.0/...` is Real-Debrid's API with `Authorization: Bearer <password>`. Only `user` (anyone) and `torrents`, `torrents/info/{id}`, `torrents/addMagnet`, `torrents/selectFiles/{id}`, `torrents/delete/{id}` (download permission) pass.
+- `GET {tunnel}/v1/hello` with the Bearer password is the one new call. It returns `{ nickname, capMbps, allowDownloads, realDebrid: { connected, username, premium, expiration } }`.
+- The tunnel's own errors are `{ "error": { "code", "message" } }`. After 10 wrong passwords from one address it answers 429 for 10 minutes.
 ## Not built yet
 
 1. **HTTPS.** Deferred on request. The server speaks plain HTTP for now, so the password and what is playing are readable on the network. Plan: DuckDNS plus a Let's Encrypt certificate through the DNS challenge (no extra port), renewed automatically. The server is built so TLS wraps the same listener.
