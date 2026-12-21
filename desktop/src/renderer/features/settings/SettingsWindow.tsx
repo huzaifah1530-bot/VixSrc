@@ -16,7 +16,7 @@ import { toast } from '@/stores/ui'
 import { cx, formatTime, uuid } from '@/lib/format'
 import type { DebridStatus, UpdateCheckResult } from '@shared/types'
 import { capMessage } from '@shared/tunnel'
-import { announceDebridChange, serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
+import { announceDebridChange, serverAddress, serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { startLinkStatus, useLink } from '@/stores/link'
 import { DownloadsPane } from '../downloads/DownloadsPane'
 import { SETTINGS_PANE_KEY } from '../downloads/downloads'
@@ -401,6 +401,7 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
   const [status, setStatus] = useState<Record<string, boolean | 'testing'>>({})
   const save = (next: StreamServer[]) => set(kind === 'anime' ? { animeServers: next } : { servers: next })
   const via = useDebridLink(s => s.via)
+  const linkAddress = useDebridLink(s => s.address)
   // Positions in the stored list that are shown. A hidden server keeps its place when the others move.
   const shown = kind === 'anime' ? list.map((_, i) => i) : shownServerIndices(list, via)
 
@@ -434,15 +435,16 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
         : 'New titles start on the top server; use the arrows to change the order. Each server is tried as <address>/movie/<id> or /tv/<id>/<season>/<episode>. VixSrc plays in the native player; others open their own web player. Real Debrid (Vela Server through a tunnel) appears once a Vela Tunnel or Real-Debrid account is connected below.'}
     >
       <div className={cx('server-list', disabled && 'is-disabled')}>
-        {shown.map((i, at) => { const s = list[i]; const name = kind === 'anime' ? s.name : serverLabel(s, via); return (
+        {shown.map((i, at) => { const s = list[i]; const name = kind === 'anime' ? s.name : serverLabel(s, via); const linked = kind !== 'anime' && isTorrentio(s); return (
           <div key={s.id} className="server-row">
             <span className={cx('server-dot', status[s.id] === true && 'ok', status[s.id] === false && 'bad', status[s.id] === 'testing' && 'testing')} aria-label={status[s.id] === true ? 'Reachable' : status[s.id] === false ? 'Unreachable' : 'Not tested'} />
-            <div className="server-text"><div>{name}</div><div className="form-hint clamp-1">{s.base}</div></div>
+            <div className="server-text"><div>{name}</div><div className="form-hint clamp-1">{kind === 'anime' ? s.base : serverAddress(s, via, linkAddress)}</div></div>
             <button className="tb-btn" aria-label={`Move ${s.name} up`} disabled={at === 0} onClick={() => move(i, -1)}><Icon name="chevronLeft" className="rot90" /></button>
             <button className="tb-btn" aria-label={`Move ${s.name} down`} disabled={at === shown.length - 1} onClick={() => move(i, 1)}><Icon name="chevronRight" className="rot90" /></button>
             <button className="btn small" onClick={() => test(s)}>Test</button>
-            <button className="btn small" onClick={() => setEditing({ index: i, name: s.name, base: s.base })}>Edit</button>
-            <button className="tb-btn danger" aria-label={`Delete ${s.name}`} onClick={() => save(list.filter((_, j) => j !== i))}><Icon name="trash" /></button>
+            {/* Real Debrid / Vela Server comes and goes with the account below: it isn't edited or deleted here. */}
+            {!linked && <button className="btn small" onClick={() => setEditing({ index: i, name: s.name, base: s.base })}>Edit</button>}
+            {!linked && <button className="tb-btn danger" aria-label={`Delete ${s.name}`} onClick={() => save(list.filter((_, j) => j !== i))}><Icon name="trash" /></button>}
           </div>
         ) })}
         {editing && (

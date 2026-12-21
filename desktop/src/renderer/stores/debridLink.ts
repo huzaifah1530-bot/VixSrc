@@ -10,6 +10,8 @@ export type DebridVia = 'key' | 'tunnel' | null
 
 interface DebridLinkState {
   via: DebridVia
+  /** The tunnel's address, like https://home.duckdns.org:8000, when it's a tunnel. */
+  address: string | null
   refresh: () => Promise<void>
 }
 
@@ -17,11 +19,12 @@ const CHANGED_KEY = 'vela_debrid_link_changed'
 
 export const useDebridLink = create<DebridLinkState>(set => ({
   via: null,
+  address: null,
   refresh: async () => {
     try {
       const status = await window.vela.debrid.status()
-      set({ via: status.connected ? (status.via ?? 'key') : null })
-    } catch { set({ via: null }) }
+      set({ via: status.connected ? (status.via ?? 'key') : null, address: status.connected ? (status.tunnel?.address ?? null) : null })
+    } catch { set({ via: null, address: null }) }
   }
 }))
 
@@ -42,6 +45,12 @@ export function serverLabel(server: StreamServer | undefined | null, via: Debrid
   if (!server) return ''
   if (!isTorrentio(server)) return server.name
   return via === 'tunnel' ? 'Vela Server' : 'Real Debrid'
+}
+
+/** The address a server is shown with: the Torrentio server shows the tunnel's address, or Real-Debrid's. */
+export function serverAddress(server: StreamServer, via: DebridVia, address: string | null): string {
+  if (!isTorrentio(server)) return server.base
+  return via === 'tunnel' ? (address ?? 'Vela Tunnel') : 'https://real-debrid.com'
 }
 
 /** Positions (in the stored list) of the servers that are shown: the Torrentio server only once something is linked. */

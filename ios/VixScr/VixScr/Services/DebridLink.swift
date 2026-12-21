@@ -14,6 +14,8 @@ final class DebridLink {
     private(set) var linked = false
     /// It's a tunnel.
     private(set) var viaTunnel = false
+    /// The tunnel's address, like https://home.duckdns.org:8000, when it's a tunnel.
+    private(set) var tunnelAddress: String?
 
     private init() {
         refresh()
@@ -21,7 +23,8 @@ final class DebridLink {
 
     func refresh() {
         linked = RealDebrid.token() != nil
-        viaTunnel = linked && RealDebrid.isTunnel
+        tunnelAddress = linked ? RealDebrid.tunnelAddress() : nil
+        viaTunnel = tunnelAddress != nil
     }
 }
 
@@ -30,6 +33,14 @@ extension StreamServer {
     @MainActor var shownName: String {
         guard isTorrentio else { return name }
         return DebridLink.shared.viaTunnel ? "Vela Server" : "Real Debrid"
+    }
+}
+
+extension StreamServer {
+    /// The address the viewer sees: the Torrentio server shows the tunnel's address, or Real-Debrid's.
+    @MainActor var shownAddress: String {
+        guard isTorrentio else { return base }
+        return DebridLink.shared.tunnelAddress ?? "https://real-debrid.com"
     }
 }
 

@@ -810,23 +810,26 @@ struct SettingsView: View {
                 let server = row.server
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.shownName).font(.subheadline.weight(.semibold))
-                    Text(server.base).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(server.shownAddress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
+                // Real Debrid / Vela Server comes and goes with the account below: it isn't edited or deleted here.
                 .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        store.removeServer(at: index)
-                        showToast("\(server.shownName) removed")
-                    } label: {
-                        Label("Delete", systemImage: "trash")
+                    if !server.isTorrentio {
+                        Button(role: .destructive) {
+                            store.removeServer(at: index)
+                            showToast("\(server.shownName) removed")
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                        Button {
+                            editingIndex = index
+                            newServerName = server.name
+                            newServerURL = server.base
+                        } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }
+                        .tint(.blue)
                     }
-                    Button {
-                        editingIndex = index
-                        newServerName = server.name
-                        newServerURL = server.base
-                    } label: {
-                        Label("Edit", systemImage: "pencil")
-                    }
-                    .tint(.blue)
                 }
             }
             // Touch and hold a server, then drag it. New titles start on the top one.
