@@ -6,7 +6,7 @@ import { StatusPill, showStatus } from '@/components/StatusPill'
 import { describeSync, onSyncStatus, readSyncStatus, requestSync, type SyncStatus } from '@/lib/syncStatus'
 import { Icon, type IconName } from '@/components/Icon'
 import { Toast } from '@/components/Media'
-import { Segmented, TrafficLights, useWindowFocusClass } from '@/components/Chrome'
+import { TrafficLights, useWindowFocusClass } from '@/components/Chrome'
 import { CAPTION_SIZES, DEFAULT_ANIME_SERVERS, DEFAULT_SERVERS, SEEK_OPTIONS, isTorrentio, useSettings } from '@/stores/settings'
 import { useLibrary } from '@/stores/library'
 import { applyBackup, buildBackup, exportBackup, importBackup } from '@/lib/backup'
@@ -16,6 +16,7 @@ import { toast } from '@/stores/ui'
 import { cx, formatTime, uuid } from '@/lib/format'
 import type { DebridStatus, UpdateCheckResult } from '@shared/types'
 import { capMessage } from '@shared/tunnel'
+import { announceDebridChange, serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { startLinkStatus, useLink } from '@/stores/link'
 import { DownloadsPane } from '../downloads/DownloadsPane'
 import { SETTINGS_PANE_KEY } from '../downloads/downloads'
@@ -105,7 +106,7 @@ export function SettingsWindow() {
             {pane === 'general' && <General />}
             {pane === 'playback' && <Playback />}
             {pane === 'appearance' && <Appearance />}
-            {pane === 'servers' && <><Servers kind="regular" /><RealDebrid onConnected={setDebridConnected} /><SubDL /></>}
+            {pane === 'servers' && <><Servers kind="regular" /><DebridAccounts onConnected={setDebridConnected} /></>}
             {pane === 'torrentio' && <DownloadsPane />}
             {pane === 'anime' && <AnimePane />}
             {pane === 'devices' && <DevicesPane />}
@@ -320,6 +321,7 @@ function General() {
             onBlur={() => key !== s.credential && (s.set({ credential: key.trim() }), toast('TMDB key saved'))} spellCheck={false} />
         </Field>
       </Group>
+      <SubDL />
       <Group title="Updates">
         <Field label={`Vela ${window.vela.version}`} hint={update?.error ?? (update ? (update.updateAvailable ? `Version ${update.latestVersion} is available.${update.notes ? ' ' + update.notes : ''}` : 'You’re up to date.') : undefined)}>
           {update?.updateAvailable
@@ -398,6 +400,9 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
   const [editing, setEditing] = useState<{ index: number | null; name: string; base: string } | null>(null)
   const [status, setStatus] = useState<Record<string, boolean | 'testing'>>({})
   const save = (next: StreamServer[]) => set(kind === 'anime' ? { animeServers: next } : { servers: next })
+  const via = useDebridLink(s => s.via)
+  // Positions in the stored list that are shown. A hidden server keeps its place when the others move.
+  const shown = kind === 'anime' ? list.map((_, i) => i) : shownServerIndices(list, via)
 
   const test = async (s: StreamServer) => {
     setStatus(x => ({ ...x, [s.id]: 'testing' }))
@@ -405,7 +410,13 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
     const ok = await window.vela.checkServer(kind === 'anime' ? s.base : isTorrentio(s) ? base + '/manifest.json' : base + '/movie/550')
     setStatus(x => ({ ...x, [s.id]: ok }))
   }
-  const move = (i: number, d: number) => { const n = [...list]; const [x] = n.splice(i, 1); n.splice(i + d, 0, x); save(n) }
+  const move = (i: number, d: number) => {
+    const j = shown[shown.indexOf(i) + d]
+    if (j === undefined) return
+    const n = [...list];
+    [n[i], n[j]] = [n[j], n[i]]
+    save(n)
+  }
   const commit = () => {
     if (!editing) return
     const name = editing.name.trim(), base = editing.base.trim()
@@ -420,20 +431,20 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
       title={kind === 'anime' ? 'Anime servers' : 'Stream servers'}
       footer={kind === 'anime'
         ? 'Sites that use the AnimeKai layout. The first server feeds the Anime catalogue.'
-        : 'New titles start on the top server; use the arrows to change the order. Each server is tried as <address>/movie/<id> or /tv/<id>/<season>/<episode>. VixSrc plays in the native player; others open their own web player. Torrentio plays files cached on Real-Debrid and needs the account below.'}
+        : 'New titles start on the top server; use the arrows to change the order. Each server is tried as <address>/movie/<id> or /tv/<id>/<season>/<episode>. VixSrc plays in the native player; others open their own web player. Real Debrid (Vela Server through a tunnel) appears once a Vela Tunnel or Real-Debrid account is connected below.'}
     >
       <div className={cx('server-list', disabled && 'is-disabled')}>
-        {list.map((s, i) => (
+        {shown.map((i, at) => { const s = list[i]; const name = kind === 'anime' ? s.name : serverLabel(s, via); return (
           <div key={s.id} className="server-row">
             <span className={cx('server-dot', status[s.id] === true && 'ok', status[s.id] === false && 'bad', status[s.id] === 'testing' && 'testing')} aria-label={status[s.id] === true ? 'Reachable' : status[s.id] === false ? 'Unreachable' : 'Not tested'} />
-            <div className="server-text"><div>{s.name}</div><div className="form-hint clamp-1">{s.base}</div></div>
-            <button className="tb-btn" aria-label={`Move ${s.name} up`} disabled={i === 0} onClick={() => move(i, -1)}><Icon name="chevronLeft" className="rot90" /></button>
-            <button className="tb-btn" aria-label={`Move ${s.name} down`} disabled={i === list.length - 1} onClick={() => move(i, 1)}><Icon name="chevronRight" className="rot90" /></button>
+            <div className="server-text"><div>{name}</div><div className="form-hint clamp-1">{s.base}</div></div>
+            <button className="tb-btn" aria-label={`Move ${s.name} up`} disabled={at === 0} onClick={() => move(i, -1)}><Icon name="chevronLeft" className="rot90" /></button>
+            <button className="tb-btn" aria-label={`Move ${s.name} down`} disabled={at === shown.length - 1} onClick={() => move(i, 1)}><Icon name="chevronRight" className="rot90" /></button>
             <button className="btn small" onClick={() => test(s)}>Test</button>
             <button className="btn small" onClick={() => setEditing({ index: i, name: s.name, base: s.base })}>Edit</button>
             <button className="tb-btn danger" aria-label={`Delete ${s.name}`} onClick={() => save(list.filter((_, j) => j !== i))}><Icon name="trash" /></button>
           </div>
-        ))}
+        ) })}
         {editing && (
           <div className="server-row editing">
             <input className="text-input" placeholder="Name" value={editing.name} autoFocus onChange={e => setEditing({ ...editing, name: e.target.value })} />
@@ -452,102 +463,99 @@ function Servers({ kind }: { kind: 'regular' | 'anime' }) {
 }
 
 /**
- * How Torrentio reaches Real-Debrid: with your own API token, or through a Vela Tunnel (a laptop at home that
- * Real-Debrid traffic goes through, so it always comes from the home network). Main stores either one encrypted.
+ * How the Real Debrid / Vela Server entry reaches Real-Debrid: through a Vela Tunnel (a laptop at home that the
+ * traffic goes through), or with your own API token. One at a time: connecting one replaces the other. Main stores
+ * either one encrypted.
  */
-function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => void }) {
+function DebridAccounts({ onConnected }: { onConnected?: (connected: boolean) => void }) {
   const [status, setStatus] = useState<DebridStatus | null>(null)
-  const [mode, setMode] = useState<'key' | 'tunnel'>('key')
   const [token, setToken] = useState('')
   const [address, setAddress] = useState('')
   const [password, setPassword] = useState('')
-  const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    window.vela.debrid.status().then(s => { setStatus(s); if (s.via) setMode(s.via) }).catch(() => setStatus({ connected: false }))
-  }, [])
-  // The sidebar shows the Torrentio pane while an account is connected.
+  const [busy, setBusy] = useState<'key' | 'tunnel' | null>(null)
+  useEffect(() => { window.vela.debrid.status().then(setStatus).catch(() => setStatus({ connected: false })) }, [])
+  // The sidebar shows the Torrentio pane while something is connected.
   useEffect(() => { if (status) onConnected?.(status.connected) }, [status, onConnected])
 
   const fail = (err: unknown) => toast((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
-  const connect = async () => {
-    setBusy(true)
+  const changed = (next: DebridStatus) => { setStatus(next); announceDebridChange() }
+  const connectKey = async () => {
+    setBusy('key')
     try {
-      setStatus(await window.vela.debrid.setToken(token))
+      changed(await window.vela.debrid.setToken(token))
       setToken('')
       toast('Real-Debrid connected')
-    } catch (err) { fail(err) } finally { setBusy(false) }
+    } catch (err) { fail(err) } finally { setBusy(null) }
   }
   const connectTunnel = async () => {
-    setBusy(true)
+    setBusy('tunnel')
     try {
       const next = await window.vela.debrid.setTunnel(address, password)
-      setStatus(next)
+      changed(next)
       setPassword('')
       const cap = next.tunnel?.capMbps
       // A capped password is told so straight away: some files will be unavailable.
       toast(typeof cap === 'number' ? capMessage(cap) : 'Vela Tunnel connected')
-    } catch (err) { fail(err) } finally { setBusy(false) }
+    } catch (err) { fail(err) } finally { setBusy(null) }
   }
-  const disconnect = async () => {
+  const disconnect = async (what: string) => {
     await window.vela.debrid.clear()
-    setStatus({ connected: false })
-    toast(status?.via === 'tunnel' ? 'Vela Tunnel disconnected' : 'Real-Debrid disconnected')
+    changed({ connected: false })
+    toast(`${what} disconnected`)
   }
 
+  const viaTunnel = !!status?.connected && status.via === 'tunnel'
+  const viaKey = !!status?.connected && status.via !== 'tunnel'
+  const t = status?.tunnel
+  // Through a tunnel the account is the tunnel owner's: only the password's own details are shown.
+  const tunnelHint = viaTunnel
+    ? [status?.error, typeof t?.capMbps === 'number' ? capMessage(t.capMbps) : 'This password has no streaming limit.', t?.allowDownloads === false ? 'This password can’t start downloads.' : undefined].filter(Boolean).join(' ')
+    : undefined
   const premiumHint = status?.premium === false ? 'This account has no premium time, so Torrentio won’t find files.'
     : status?.expiration ? `Premium until ${new Date(status.expiration).toLocaleDateString()}` : undefined
-  const tunnelHint = () => {
-    const t = status?.tunnel
-    if (!t) return status?.error
-    const limit = typeof t.capMbps === 'number' ? capMessage(t.capMbps) : 'This password has no streaming limit.'
-    return [status?.error ?? premiumHint, limit, t.allowDownloads === false ? 'This password can’t start downloads.' : undefined].filter(Boolean).join(' ')
-  }
-  const onTunnel = status?.connected && status.via === 'tunnel'
-  const onKey = status?.connected && status.via !== 'tunnel'
-  const footer = mode === 'tunnel'
-    ? 'A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password are stored encrypted on this PC. They aren’t synced or included in backups. The tunnel’s owner can see this PC’s name, model, system, memory, screen and IP address, and what you watch or download through it. MAC addresses and personal files are not sent.'
-    : 'Used by the Torrentio server. Your token is stored encrypted on this PC. It isn’t synced or included in backups.'
+  const checking = <div className="form-row"><span className="muted">Checking…</span></div>
   return (
-    <Group title="Real-Debrid" footer={footer}>
-      {status === null ? (
-        <div className="form-row"><span className="muted">Checking…</span></div>
-      ) : onTunnel ? (
-        <Field label={status.tunnel?.nickname ? `Connected to your Vela Tunnel as ${status.tunnel.nickname}` : 'Connected to your Vela Tunnel'} hint={tunnelHint()}>
-          <button className="btn small" onClick={disconnect}>Disconnect</button>
-        </Field>
-      ) : onKey ? (
-        <Field label={status.username ? `Connected as ${status.username}` : 'Connected'} hint={status.error ?? premiumHint}>
-          <button className="btn small" onClick={disconnect}>Disconnect</button>
-        </Field>
-      ) : (
-        <>
-          <Field label="Connect with">
-            <Segmented value={mode} onChange={setMode} options={[{ value: 'key', label: 'API token' }, { value: 'tunnel', label: 'Vela Tunnel' }]} />
+    <>
+      <Group title="Vela Tunnel" footer="A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password are stored encrypted on this PC. They aren’t synced or included in backups. The tunnel’s owner can see this PC’s name, model, system, memory, screen and IP address, and what you watch or download through it. MAC addresses and personal files are not sent.">
+        {status === null ? checking : viaTunnel ? (
+          <Field label={t?.nickname ? `Connected as ${t.nickname}` : 'Connected'} hint={tunnelHint}>
+            <button className="btn small" onClick={() => disconnect('Vela Tunnel')}>Disconnect</button>
           </Field>
-          {mode === 'key' ? (
-            <Field label="API token" hint="Copy it from real-debrid.com/apitoken">
-              <input className="text-input" type="password" value={token} placeholder="Paste token" spellCheck={false} autoComplete="off"
-                onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connect()} />
-              <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
-              <button className="btn btn-primary small" disabled={busy || !token.trim()} onClick={connect}>{busy ? 'Checking…' : 'Connect'}</button>
+        ) : viaKey ? (
+          <div className="form-row"><span className="muted">Your Real-Debrid token is connected below. Disconnect it to use a Vela Tunnel instead.</span></div>
+        ) : (
+          <>
+            <Field label="Address" hint="Like home.duckdns.org. It uses https and port 8000. Type http:// in front to go without https (an IP address does).">
+              <input className="text-input" value={address} placeholder="home.duckdns.org" spellCheck={false} autoComplete="off" onChange={e => setAddress(e.target.value)} />
             </Field>
-          ) : (
-            <>
-              <Field label="Address" hint="Like home.duckdns.org. It uses https and port 8000. Type http:// in front to go without https (an IP address does).">
-                <input className="text-input" value={address} placeholder="home.duckdns.org" spellCheck={false} autoComplete="off" onChange={e => setAddress(e.target.value)} />
-              </Field>
-              <Field label="Password">
-                <input className="text-input" type="password" value={password} placeholder="Tunnel password" spellCheck={false} autoComplete="off"
-                  onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && address.trim() && password.trim() && !busy && connectTunnel()} />
-                <button className="btn btn-primary small" disabled={busy || !address.trim() || !password.trim()} onClick={connectTunnel}>{busy ? 'Checking…' : 'Connect'}</button>
-              </Field>
-            </>
-          )}
-        </>
-      )}
-    </Group>
+            <Field label="Password">
+              <input className="text-input" type="password" value={password} placeholder="Tunnel password" spellCheck={false} autoComplete="off"
+                onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && address.trim() && password.trim() && !busy && connectTunnel()} />
+              <button className="btn btn-primary small" disabled={!!busy || !address.trim() || !password.trim()} onClick={connectTunnel}>{busy === 'tunnel' ? 'Checking…' : 'Connect'}</button>
+            </Field>
+          </>
+        )}
+      </Group>
+      <Group title="Real-Debrid" footer="Your own Real-Debrid account, with its API token. The token is stored encrypted on this PC. It isn’t synced or included in backups.">
+        {status === null ? checking : viaKey ? (
+          <Field label={status.username ? `Connected as ${status.username}` : 'Connected'} hint={status.error ?? premiumHint}>
+            <button className="btn small" onClick={() => disconnect('Real-Debrid')}>Disconnect</button>
+          </Field>
+        ) : viaTunnel ? (
+          <div className="form-row"><span className="muted">Not used while your Vela Tunnel is connected.</span></div>
+        ) : (
+          <Field label="API token" hint="Copy it from real-debrid.com/apitoken">
+            <input className="text-input" type="password" value={token} placeholder="Paste token" spellCheck={false} autoComplete="off"
+              onChange={e => setToken(e.target.value)} onKeyDown={e => e.key === 'Enter' && token.trim() && !busy && connectKey()} />
+            <button className="btn small" onClick={() => window.vela.openExternal('https://real-debrid.com/apitoken')}>Get token<Icon name="external" size={12} /></button>
+            <button className="btn btn-primary small" disabled={!!busy || !token.trim()} onClick={connectKey}>{busy === 'key' ? 'Checking…' : 'Connect'}</button>
+          </Field>
+        )}
+      </Group>
+    </>
   )
 }
+
 /** SubDL API key: third-party subtitles for every server and anime. Stored encrypted by main. */
 function SubDL() {
   const [status, setStatus] = useState<{ connected: boolean; error?: string } | null>(null)

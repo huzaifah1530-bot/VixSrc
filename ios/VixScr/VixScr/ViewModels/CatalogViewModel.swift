@@ -467,7 +467,8 @@ final class CatalogViewModel {
         selectedSeason = nil
         selectedEpisode = nil
         episodes = []
-        currentServerIndex = 0
+        // A new title starts on the first server the viewer can see.
+        currentServerIndex = shownServerIndices.first ?? 0
         currentStreamURL = nil
         currentNativeVideoURL = nil
         nativeSources = []
@@ -633,6 +634,14 @@ final class CatalogViewModel {
         return store.servers.first
     }
 
+    /// Positions in `store.servers` the viewer sees: the Torrentio server only once Real-Debrid or a Vela Tunnel is linked.
+    var shownServerIndices: [Int] { store.servers.shownIndices }
+
+    /// The current server under the name the viewer sees ("Real Debrid" or "Vela Server" for the Torrentio server).
+    var currentServerLabel: String {
+        store.servers.indices.contains(currentServerIndex) ? store.servers[currentServerIndex].shownName : "Select"
+    }
+
     var currentServerName: String {
         store.servers.indices.contains(currentServerIndex) ? store.servers[currentServerIndex].name : "Select"
     }
@@ -680,7 +689,7 @@ final class CatalogViewModel {
         guard selected != nil, store.servers.indices.contains(index) else { return }
         currentServerIndex = index
         startPlaybackForCurrentSelection()
-        showToast("Switched to \(currentServerName)")
+        showToast("Switched to \(currentServerLabel)")
     }
 
     /// Builds the stream for the selected movie / episode on the current
@@ -762,7 +771,7 @@ final class CatalogViewModel {
                 self.loadNativeSource(at: start)
             case .embed where self.currentStreamIsProvider:
                 self.playerManager.cleanup()
-                self.streamErrorMessage = "\(self.currentServerName) found no streams. Try another server."
+                self.streamErrorMessage = "\(self.currentServerLabel) found no streams. Try another server."
             case .embed:
                 self.playerManager.cleanup()
                 if let item = self.selected {
@@ -1249,7 +1258,7 @@ final class CatalogViewModel {
         let tmdbId = item.tmdbId
         let credential = store.credential
         let client = client
-        let serverName = currentServerName
+        let serverName = currentServerLabel
         let episodeMinutes = selectedEpisode?.runtime
         isResolvingStream = true
         streamResolutionTask = Task { @MainActor [weak self] in

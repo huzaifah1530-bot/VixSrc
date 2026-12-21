@@ -111,7 +111,7 @@ struct PlayerSheet: View {
     }
 
     @ViewBuilder private var serverSelectorView: some View {
-        if viewModel.store.servers.count > 1 {
+        if viewModel.shownServerIndices.count > 1 {
             ServerSelector(viewModel: viewModel)
         }
     }
@@ -287,9 +287,13 @@ struct PlayerSheet: View {
         options.sourceLabel = "Source"
         options.unavailableMessage = viewModel.capMessage
         options.onSelectSource = { viewModel.switchNativeSource(to: $0) }
-        options.servers = viewModel.store.servers.map(\.name)
-        options.selectedServer = viewModel.currentServerIndex
-        options.onSelectServer = { viewModel.switchServer(to: $0) }
+        // Only the servers the viewer sees; the menu's positions map back to the stored list.
+        let shown = viewModel.shownServerIndices
+        options.servers = shown.map { viewModel.store.servers[$0].shownName }
+        options.selectedServer = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
+        options.onSelectServer = { position in
+            if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
+        }
         options.isAnime = viewModel.selected?.isAnime == true
         if viewModel.selected?.type == .tv {
             options.nextEpisodeLabel = viewModel.nextEpisodeLabel
@@ -520,9 +524,12 @@ struct ServerSelector: View {
     @Environment(\.glassFidelity) private var fidelity
 
     init(viewModel: CatalogViewModel) {
-        names = viewModel.store.servers.map(\.name)
-        selectedIndex = viewModel.currentServerIndex
-        onSelect = { viewModel.switchServer(to: $0) }
+        let shown = viewModel.shownServerIndices
+        names = shown.map { viewModel.store.servers[$0].shownName }
+        selectedIndex = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
+        onSelect = { position in
+            if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
+        }
     }
 
     init(names: [String], selectedIndex: Int, onSelect: @escaping (Int) -> Void) {

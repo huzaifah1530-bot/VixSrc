@@ -9,6 +9,7 @@ import { Icon } from '@/components/Icon'
 import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
 import { openDownload } from '../downloads/DownloadDialog'
 import { useSettings } from '@/stores/settings'
+import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { captionAt, parseVtt, type Cue } from '@/lib/vtt'
 import { cx, formatTime } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
@@ -74,6 +75,7 @@ function sourceIsHls(source: { format?: string; url: string }): boolean {
 export function Player() {
   const p = usePlayer()
   const servers = useSettings(s => (p.kind === 'anime' ? s.animeServers : s.servers))
+  const debridVia = useDebridLink(s => s.via)
   const seekInterval = useSettings(s => s.seekInterval)
   const volume = useSettings(s => s.volume)
   const muted = useSettings(s => s.muted)
@@ -773,8 +775,8 @@ export function Player() {
         }))
     }] : []),
     {
-      id: 'server', icon: 'server', label: 'Server', value: servers[p.serverIndex]?.name,
-      sections: [{ title: p.kind === 'anime' ? 'Anime servers' : 'Servers', choices: servers.map((s, i) => ({ key: s.id, label: s.name, selected: i === p.serverIndex, onSelect: () => { save(); p.selectServer(i) } })) }]
+      id: 'server', icon: 'server', label: 'Server', value: p.kind === 'anime' ? servers[p.serverIndex]?.name : serverLabel(servers[p.serverIndex], debridVia),
+      sections: [{ title: p.kind === 'anime' ? 'Anime servers' : 'Servers', choices: (p.kind === 'anime' ? servers.map((_, i) => i) : shownServerIndices(servers, debridVia)).map(i => ({ key: servers[i].id, label: p.kind === 'anime' ? servers[i].name : serverLabel(servers[i], debridVia), selected: i === p.serverIndex, onSelect: () => { save(); p.selectServer(i) } })) }]
     },
     ...(native ? [
       { id: 'captions', icon: 'captions' as const, label: 'Captions', value: caption.kind === 'off' ? 'Off' : captionLabel, sections: captionSections },

@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { AnimeDetails, AnimeEpisode, ExternalSubtitle, MediaItem, ResolvedStream, ThirdPartyQuery } from '@shared/types'
 import { isTorrentio, useSettings } from './settings'
+import { serverLabel, shownServerIndices, useDebridLink } from './debridLink'
 import { useLibrary } from './library'
 import { toast } from './ui'
 import { animeSlug, runtimeMinutes, tmdb } from '@/lib/tmdb'
@@ -129,6 +130,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   /** Inline on the details page when it's open for this title; a viewer already in the full window stays there. */
+  /** A new title starts on a server the viewer can see: not the Torrentio server while nothing is linked. */
+  const shownStart = (index: number) => {
+    const shown = shownServerIndices(useSettings.getState().servers, useDebridLink.getState().via)
+    return shown.includes(index) ? index : (shown[0] ?? 0)
+  }
+
   const dockFor = (item: MediaItem) => {
     const s = get()
     if (s.open && !s.minimized && !s.docked) return false
@@ -218,7 +225,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!item) return
     const gen = ++generation
     const server = useSettings.getState().servers[serverIndex]
-    if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, server.name); return }
+    if (isTorrentio(server)) { await resolveTorrentio(gen, item, tv, serverLabel(server, useDebridLink.getState().via)); return }
     const url = embedFor(item, tv, serverIndex)
     if (!url) { set({ error: 'No servers configured. Add one in Settings.' }); return }
     loadThirdParty(gen, async () => {
@@ -226,7 +233,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!ids?.imdb_id) return null
       return item.type === 'tv' && tv ? { imdbId: ids.imdb_id, season: tv.season, episode: tv.episode } : { imdbId: ids.imdb_id }
     })
-    set({ resolving: true, status: `Finding a stream on ${useSettings.getState().servers[serverIndex]?.name}…`, embedUrl: null, sources: [] })
+    set({ resolving: true, status: `Finding a stream on ${serverLabel(useSettings.getState().servers[serverIndex], useDebridLink.getState().via)}…`, embedUrl: null, sources: [] })
     let sources: ResolvedStream[] = []
     try { sources = await window.vela.resolveStreams(url) } catch { /* fall back to embed */ }
     if (gen !== generation) return
@@ -285,7 +292,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const sameTitle = get().kind === 'tmdb' && get().item?.tmdbId === item.tmdbId && get().item?.type === item.type
       set({
         docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
-        serverIndex: serverIndex ?? (sameTitle ? get().serverIndex : 0),
+        serverIndex: shownStart(serverIndex ?? (sameTitle ? get().serverIndex : 0)),
         progressId, resumeAt: resumeFor(progressId)
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })

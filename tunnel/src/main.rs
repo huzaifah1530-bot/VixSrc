@@ -22,7 +22,8 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel key clear
   vela-tunnel version
   vela-tunnel sign <program.exe>    (on the PC it is built on) make a .velaupdate file the admin page can install
-  vela-tunnel keygen                (once, on that PC) make the key that signs updates  vela-tunnel admin password        set the password for the admin page (/admin on port 8000)
+  vela-tunnel keygen                (once, on that PC) make the key that signs updates
+  vela-tunnel admin password        set the password for the admin page (/admin on port 8000)
   vela-tunnel https set <name.duckdns.org> [--test]   get a free certificate (asks for your DuckDNS token)
   vela-tunnel https status
   vela-tunnel https remove
@@ -77,7 +78,7 @@ async fn run(wait_for_port: bool) -> Result<()> {
     let store = Store::open(dir.clone())?;
     let state: Arc<AppState> = AppState::new(store, vela_tunnel::upstream::from_environment())?;
     let listener = bind(wait_for_port).await?;
-    println!("Vela Tunnel is listening on port {PORT}. Settings are in {}.", dir.display());
+    println!("Vela Tunnel is listening on port {}. Settings are in {}.", port(), dir.display());
     if state.store.rd_key().is_none() {
         println!("No Real-Debrid key yet: run `vela-tunnel key set`.");
     }
@@ -94,7 +95,7 @@ async fn run(wait_for_port: bool) -> Result<()> {
 /// One call to the tunnel that's running on this PC.
 async fn call(method: &str, path: &str, body: Option<Value>) -> Result<Value> {
     let client = reqwest::Client::new();
-    let mut req = client.request(method.parse()?, format!("http://127.0.0.1:{PORT}{path}")).header("x-vela-admin", "1");
+    let mut req = client.request(method.parse()?, format!("http://127.0.0.1:{}{path}", port())).header("x-vela-admin", "1");
     if let Some(body) = body {
         req = req.json(&body);
     }
@@ -271,16 +272,16 @@ async fn bind(wait: bool) -> Result<tokio::net::TcpListener> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut told = false;
     loop {
-        match tokio::net::TcpListener::bind(("0.0.0.0", PORT)).await {
+        match tokio::net::TcpListener::bind(("0.0.0.0", port())).await {
             Ok(listener) => return Ok(listener),
             Err(_) if wait && std::time::Instant::now() < deadline => {
                 if !told {
-                    println!("Waiting for the old tunnel to let go of port {PORT}...");
+                    println!("Waiting for the old tunnel to let go of port {}...", port());
                     told = true;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(400)).await;
             }
-            Err(e) => return Err(e).with_context(|| format!("Port {PORT} is already in use. Is the tunnel already running?")),
+            Err(e) => return Err(e).with_context(|| format!("Port {} is already in use. Is the tunnel already running?", port())),
         }
     }
 }
@@ -341,4 +342,14 @@ fn sign_file(path: &str) -> Result<()> {
     println!("Signed version {}.{}.{}: {}", version.0, version.1, version.2, out.display());
     println!("Upload it in the admin page: Settings > Software update.");
     Ok(())
+}
+
+/// Port 8000. A debug build (tests only) can be moved elsewhere with VELA_TUNNEL_TEST_PORT, so tests never touch
+/// a real tunnel running on the same PC. A release build always uses 8000.
+fn port() -> u16 {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var("VELA_TUNNEL_TEST_PORT").ok().and_then(|v| v.parse().ok()) {
+        return p;
+    }
+    PORT
 }
