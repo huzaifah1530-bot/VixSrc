@@ -1,0 +1,35 @@
+name: Tunnel build
+
+# Builds and tests Vela Tunnel (tunnel/) and uploads the .exe as a workflow artifact.
+# It never creates a GitHub Release or a tag.
+
+on:
+  push:
+    paths:
+      - 'tunnel/**'
+      - '.github/workflows/tunnel-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: tunnel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tunnel
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vela-tunnel-windows
+          path: tunnel/target/release/vela-tunnel.exe
+          if-no-files-found: error

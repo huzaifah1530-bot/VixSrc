@@ -15,3 +15,6 @@ ios/**/*.ipa
 
 tools/caption-lab/lab/
 tools/caption-lab/.build/
+
+# Vela Tunnel (Rust)
+tunnel/target/
