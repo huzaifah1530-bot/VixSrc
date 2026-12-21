@@ -67,14 +67,19 @@ pub struct Span {
 
 impl Span {
     pub fn parse(range: &str) -> Span {
-        let (hours, bucket_minutes): (i64, i64) = match range {
-            "1h" => (1, 1),
-            "6h" => (6, 5),
-            "7d" => (24 * 7, 60),
-            "30d" => (24 * 30, 360),
-            _ => (24, 15), // 24h
+        // How far back, and how wide each bar is, in seconds. Bandwidth is sampled every 10 seconds, so no bar is
+        // narrower than that.
+        let (back, bucket): (i64, i64) = match range {
+            "5m" => (5 * 60, 10),
+            "10m" => (10 * 60, 20),
+            "30m" => (30 * 60, 60),
+            "1h" => (3600, 60),
+            "6h" => (6 * 3600, 5 * 60),
+            "7d" => (7 * 86_400, 3600),
+            "30d" => (30 * 86_400, 6 * 3600),
+            _ => (86_400, 15 * 60), // 24h
         };
-        Span { since: now_ms() - hours * 3_600_000, bucket: bucket_minutes * 60_000 }
+        Span { since: now_ms() - back * 1000, bucket: bucket * 1000 }
     }
 
     fn first(&self) -> i64 {
@@ -432,6 +437,20 @@ mod tests {
 
     fn device(id: &str) -> DeviceInfo {
         DeviceInfo { id: id.into(), name: Some("Sam’s iPhone".into()), model: Some("iPhone18,1".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn short_ranges() {
+        for (range, back_s, bucket_s) in [("5m", 300, 10), ("10m", 600, 20), ("30m", 1800, 60), ("1h", 3600, 60), ("24h", 86_400, 900), ("nonsense", 86_400, 900)] {
+            let span = Span::parse(range);
+            assert_eq!(span.bucket, bucket_s * 1000, "{range}");
+            let back = now_ms() - span.since;
+            assert!((back - back_s * 1000).abs() < 2000, "{range}: {back}");
+            // About 30 bars for each of the short ranges.
+            if range.ends_with('m') {
+                assert!(span.len() <= 32, "{range}: {}", span.len());
+            }
+        }
     }
 
     #[test]

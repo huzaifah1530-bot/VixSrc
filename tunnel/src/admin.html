@@ -128,7 +128,7 @@ function chart({ from, bucket, series, fmt, cap, height = 200, stacked = false }
   const span = n * bucket, short = span <= 2 * 86400000;
   for (let k = 0; k <= 5; k++) {
     const i = Math.round((n - 1) * k / 5), t = new Date(from + i * bucket);
-    const label = short ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const label = short ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(span <= 30 * 60000 ? { second: '2-digit' } : {}) }) : t.toLocaleDateString([], { month: 'short', day: 'numeric' });
     svg.append(Object.assign(h('svg:text', { x: x(i), y: H - 6, 'text-anchor': k === 0 ? 'start' : k === 5 ? 'end' : 'middle', fill: '#6b6b6b', 'font-size': 11 }), { textContent: label }));
   }
   series.forEach((s, si) => {
@@ -151,7 +151,7 @@ function chart({ from, bucket, series, fmt, cap, height = 200, stacked = false }
     const r = svg.getBoundingClientRect(); const px = (ev.clientX - r.left) / r.width * W;
     const i = Math.max(0, Math.min(n - 1, Math.round((px - pad.l) / (W - pad.l - pad.r) * (n - 1))));
     guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i)); guide.setAttribute('visibility', 'visible');
-    tip.replaceChildren(h('div', { class: 'muted' }, new Date(from + i * bucket).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })),
+    tip.replaceChildren(h('div', { class: 'muted' }, new Date(from + i * bucket).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(bucket < 60000 ? { second: '2-digit' } : {}) })),
       ...series.map((s, si) => h('div', {}, h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color || COLORS[si % COLORS.length]}` }), s.label + ': ' + fmt(s.values[i] ?? 0))));
     tip.style.display = 'block';
     const left = (x(i) / W) * r.width; tip.style.left = Math.min(left + 12, r.width - 170) + 'px'; tip.style.top = '6px';
@@ -198,7 +198,7 @@ function spark(values) {
 const kpi = (label, value, sub, values) => h('div', { class: 'card kpi' }, h('h2', {}, label), h('div', { class: 'v' }, value), h('div', { class: 's' }, sub || '\u00a0'), spark(values));
 function rangePicker() {
   return h('select', { onchange: e => { range = e.target.value; localStorage.setItem('vt-range', range); render(); } },
-    [['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']].map(([v, t]) => h('option', { value: v, selected: v === range }, t)));
+    [['5m', 'Last 5 minutes'], ['10m', 'Last 10 minutes'], ['30m', 'Last 30 minutes'], ['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']].map(([v, t]) => h('option', { value: v, selected: v === range }, t)));
 }
 function flash(text, kind = 'good') { const el = h('div', { class: 'banner ' + kind, style: 'position:fixed;right:18px;bottom:18px;z-index:30;max-width:420px' }, text); document.body.append(el); setTimeout(() => el.remove(), 4500); }
 function secretBox(title, nickname, password) {
@@ -483,8 +483,17 @@ async function boot() { try { await refreshState(); await render(); } catch (e) 
 window.addEventListener('hashchange', render);
 boot();
 // Live numbers: speeds every 2 s, charts and tables every 10 s. A page being typed into is left alone.
-setInterval(async () => { try { await refreshState(); } catch { /* signed out: the next refresh shows it */ } }, 2000);
-setInterval(() => { const a = document.activeElement; if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName) && a.closest('main')) return; if (document.querySelector('.modal')) return; if (!loggedOut) render(); }, 10000);
-</script>
+function busyHere() {
+  const a = document.activeElement;
+  if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName) && a.closest('main')) return true;
+  return !!document.querySelector('.modal') || !!document.querySelector('.chart:hover');
+}
+async function tick() {
+  if (document.visibilityState !== 'visible' || loggedOut) return;
+  try { await refreshState(); } catch { return; /* signed out: the next refresh shows it */ }
+  if (!busyHere()) await render();
+}
+setInterval(tick, 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });</script>
 </body>
 </html>
