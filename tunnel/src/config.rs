@@ -114,6 +114,11 @@ impl Store {
         base.join("VelaTunnel")
     }
 
+    /// The folder the settings, key and certificate are kept in.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     pub fn open(dir: PathBuf) -> Result<Store> {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join("config.json");

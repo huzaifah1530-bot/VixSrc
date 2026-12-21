@@ -31,21 +31,28 @@ enum VelaTunnel {
 
     // MARK: Address
 
-    /// What someone typed as the tunnel's address (`name.duckdns.org`, `1.2.3.4:8000`, `http://name.duckdns.org`)
-    /// as an origin like `http://name.duckdns.org:8000`. Nil when it isn't an address.
+    /// A bare IP address or home-network name: there's no certificate to check for those, so they stay on plain http.
+    private static func isHomeHost(_ host: String) -> Bool {
+        host.range(of: "^\\d{1,3}(\\.\\d{1,3}){3}$", options: .regularExpression) != nil || host.contains(":")
+            || host == "localhost" || !host.contains(".") || host.hasSuffix(".local") || host.hasSuffix(".lan") || host.hasSuffix(".home.arpa")
+    }
+
+    /// What someone typed as the tunnel's address (`name.duckdns.org`, `1.2.3.4:8000`, `https://name.duckdns.org`) as an
+    /// origin like `https://name.duckdns.org:8000`. A name without a scheme is https (the tunnel has a certificate for it
+    /// once HTTPS is set up there; type `http://` to use it without one). An IP address stays http. Nil when it isn't an address.
     static func origin(from raw: String) -> String? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 300 else { return nil }
-        let hasScheme = text.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://", options: .regularExpression) != nil
-        guard let parts = URLComponents(string: hasScheme ? text : "http://" + text),
-              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              var host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
-        host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let explicit = text.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://", options: .regularExpression) != nil
+        guard let parts = URLComponents(string: explicit ? text : "http://" + text),
+              let given = parts.scheme?.lowercased(), given == "http" || given == "https",
+              let rawHost = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         guard !host.isEmpty else { return nil }
+        let scheme = explicit ? given : (isHomeHost(host) ? "http" : "https")
         let shown = host.contains(":") ? "[\(host)]" : host
         return "\(scheme)://\(shown):\(parts.port ?? port)"
     }
-
     // MARK: Talking to the tunnel
 
     struct Info: Sendable {
@@ -108,7 +115,8 @@ enum VelaTunnel {
     }
 
     static func unreachable(_ address: String) -> UserFacingError {
-        UserFacingError("Couldn’t reach the tunnel at \(address). Is the laptop on, and is port 8000 forwarded to it?")
+        UserFacingError("Couldn’t reach the tunnel at \(address). Is the laptop on, and is port 8000 forwarded to it?"
+                        + (address.hasPrefix("https:") ? " If HTTPS isn’t set up on the tunnel yet, type http:// in front of the address." : ""))
     }
 
     /// For a request that failed: the tunnel-specific error, or nil when it was cancelled (or isn't tunnel traffic).

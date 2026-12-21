@@ -8,20 +8,30 @@ const test = (name: string, fn: () => void) => {
 }
 
 console.log('Address')
-test('adds http and port 8000 to a bare name', () => {
-  assert.equal(tunnelOrigin('home.duckdns.org'), 'http://home.duckdns.org:8000')
-  assert.equal(tunnelOrigin('  Home.DuckDNS.org  '), 'http://home.duckdns.org:8000')
+test('a bare name is https on port 8000', () => {
+  assert.equal(tunnelOrigin('home.duckdns.org'), 'https://home.duckdns.org:8000')
+  assert.equal(tunnelOrigin('  Home.DuckDNS.org  '), 'https://home.duckdns.org:8000')
 })
-test('keeps a port someone typed and the scheme if given', () => {
+test('an IP address or a home-network name stays http', () => {
+  assert.equal(tunnelOrigin('192.168.1.50'), 'http://192.168.1.50:8000')
   assert.equal(tunnelOrigin('1.2.3.4:8000'), 'http://1.2.3.4:8000')
+  assert.equal(tunnelOrigin('laptop'), 'http://laptop:8000')
+  assert.equal(tunnelOrigin('laptop.local'), 'http://laptop.local:8000')
+  assert.equal(tunnelOrigin('localhost'), 'http://localhost:8000')
+})
+test('keeps the scheme and port someone typed, even a default one', () => {
   assert.equal(tunnelOrigin('http://home.duckdns.org:8000/'), 'http://home.duckdns.org:8000')
   assert.equal(tunnelOrigin('https://home.duckdns.org:8000'), 'https://home.duckdns.org:8000')
+  assert.equal(tunnelOrigin('http://home.duckdns.org:80'), 'http://home.duckdns.org:80')
+  assert.equal(tunnelOrigin('https://home.duckdns.org:443'), 'https://home.duckdns.org:443')
+  assert.equal(tunnelOrigin('home.duckdns.org:9000'), 'https://home.duckdns.org:9000')
 })
 test('drops any path, query or trailing slash', () => {
-  assert.equal(tunnelOrigin('home.duckdns.org:8000/v1/hello?x=1'), 'http://home.duckdns.org:8000')
+  assert.equal(tunnelOrigin('home.duckdns.org:8000/v1/hello?x=1'), 'https://home.duckdns.org:8000')
 })
 test('accepts an IPv6 address', () => {
   assert.equal(tunnelOrigin('[::1]'), 'http://[::1]:8000')
+  assert.equal(tunnelOrigin('[::1]:9000'), 'http://[::1]:9000')
 })
 test('refuses what is not an address', () => {
   for (const bad of ['', '   ', 'ftp://home.duckdns.org', 'javascript:alert(1)', 'http://user:pw@home.duckdns.org', 'http://', 'a'.repeat(400)]) {

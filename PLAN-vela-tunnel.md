@@ -50,9 +50,23 @@ Rules both share: a file is unavailable when its average Mbps (size over TMDB ru
 - The window was run for real against the fake pair: a capped password streaming at 3.5 Mbps showed "1 stream 3.3 Mbps", and the client measured 3.27 Mbps.
 - Not tested: the desktop app's own screens (nobody opened the app), iOS (no compile yet), and anything against the real Torrentio or Real-Debrid.
 
+## HTTPS
+
+Built (`tls.rs`, `server.rs`). Needs nothing but your DuckDNS name and token, and no extra ports.
+
+- The tunnel gets a free Let's Encrypt certificate for a `name.duckdns.org` name by the **DNS check**: it writes a short code into the name's DuckDNS record (using the token) and Let's Encrypt reads it from DuckDNS's DNS servers. Nothing connects in to the laptop, so ports 80 and 443 are not needed. The laptop only makes outgoing HTTPS calls to DuckDNS and Let's Encrypt.
+- It renews itself 30 days before the certificate expires (checked twice a day). A certificate lasts 90 days. The PC that manages it does not need to be on.
+- **One port, both protocols.** The first byte of a connection tells HTTPS (a TLS handshake) from plain HTTP. Once a certificate exists, plain HTTP is only answered to this PC and the home network (private addresses). From anywhere else it gets a 403 that says to use https://. A password sent over plain HTTP before that reply was already readable, so the apps use https:// by default for a bare DuckDNS name; an IP address or home-network name stays http (a certificate can't match an IP).
+- The token, the certificate's private key and the Let's Encrypt account key are stored encrypted for the Windows user. The token is never put in a message or log.
+- Set up from the command line for now (the web page will do it later):
+  - `vela-tunnel https set vela-ss.duckdns.org --test` first (Let's Encrypt's practice server: the certificate isn't trusted, but nothing is used up)
+  - `vela-tunnel https set vela-ss.duckdns.org` for the real one
+  - `vela-tunnel https status`, `vela-tunnel https remove`
+- Tested: 17 unit tests and 15 end-to-end tests, including HTTPS and plain HTTP on one port, links that keep the scheme the client used, and no HTTPS when there is no certificate. Run against Let's Encrypt's practice server with a made-up token, it created an account, asked for a certificate and stopped at DuckDNS refusing the token, with a clear message. **Not yet tested: a real certificate**, which needs your DuckDNS token entered on the laptop.
+- Not done: updating the DuckDNS address (A record). Your router may already do it. The tunnel could, but on a VPN it would publish the wrong IP, so it's left off.
 ## Not built yet
 
-1. **HTTPS.** Deferred on request. The server speaks plain HTTP for now, so the password and what is playing are readable on the network. Plan: DuckDNS plus a Let's Encrypt certificate through the DNS challenge (no extra port), renewed automatically. The links the tunnel hands out use `http` in one place (`public_base` in `server.rs`) and clients accept `https` already.
+1. **Web page for managing the tunnel** instead of the egui window (the window is to be removed). It is served on port 8000 under `/admin`, with its own admin password, and answers only to this PC and the home network until HTTPS is on and "allow from anywhere" is switched on. It uses the admin calls that already exist.
 2. Start with Windows (a scheduled task or the Startup folder), and a tray icon. Closing the window stops the tunnel; `vela-tunnel serve` runs it without one.
 3. iOS compile and a device test (push to a `codex/**` branch; CI only uploads an artifact).
 

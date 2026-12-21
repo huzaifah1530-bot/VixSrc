@@ -96,7 +96,10 @@ async fn fake_upstream() -> String {
 }
 
 struct Rig {
+    /// How the tests reach the tunnel: https when the rig has a certificate.
     url: String,
+    /// The same port over plain http.
+    plain: String,
     fake: String,
     http: reqwest::Client,
     dir: std::path::PathBuf,
@@ -109,17 +112,31 @@ impl Drop for Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(false).await
+}
+
+/// `tls`: the tunnel has a certificate (a self-signed one made here), so the same port speaks https as well.
+async fn rig_with(tls: bool) -> Rig {
     let fake = fake_upstream().await;
     let dir = std::env::temp_dir().join(format!("vela-tunnel-e2e-{}", vela_tunnel::config::generate_password()));
     let store = Store::open(dir.clone()).unwrap();
     store.set_rd_key(KEY).unwrap();
     let state = AppState::new(store, Upstream::with_bases(&fake, &format!("{fake}/rest/1.0")));
+    if tls {
+        let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        state.https.install_pem(made.cert.pem().as_bytes(), made.signing_key.serialize_pem().as_bytes()).unwrap();
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let host = listener.local_addr().unwrap();
     tokio::spawn(server::serve(listener, state));
-    Rig { url, fake, http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap(), dir }
+    Rig {
+        url: format!("{}://{host}", if tls { "https" } else { "http" }),
+        plain: format!("http://{host}"),
+        fake,
+        http: reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).danger_accept_invalid_certs(true).build().unwrap(),
+        dir,
+    }
 }
-
 impl Rig {
     async fn admin(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         let mut req = self.http.request(method.parse().unwrap(), format!("{}{path}", self.url)).header("x-vela-admin", "1");
@@ -337,4 +354,42 @@ async fn bad_requests_are_refused() {
     assert_eq!(rig.http.get(at("series", "tt0111161:1.json")).send().await.unwrap().status(), 400);
     assert_eq!(rig.http.get(at("music", "tt0111161.json")).send().await.unwrap().status(), 400);
     assert_eq!(rig.http.get(at("movie", "not-a-title.json")).send().await.unwrap().status(), 400);
+}
+
+#[tokio::test]
+async fn https_and_plain_http_share_the_port() {
+    let rig = rig_with(true).await;
+    let pw = rig.add("Sam", None, false).await;
+    assert!(rig.url.starts_with("https://"));
+    assert_eq!(rig.get("/v1/hello", &pw).send().await.unwrap().status(), 200);
+    // The same port over plain http still answers this PC (and the home network).
+    let plain = reqwest::Client::new();
+    let res = plain.get(format!("{}/v1/hello", rig.plain)).bearer_auth(&pw).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+}
+
+#[tokio::test]
+async fn links_follow_the_scheme_the_client_used() {
+    let rig = rig_with(true).await;
+    let pw = rig.add("Sam", None, false).await;
+    // Over https: the links in the list lead back over https, and so does the redirect to the video.
+    let secure = rig.http.get(rig.list_url(&pw, "debridoptions=nodownloadlinks", "tt0111161")).send().await.unwrap().text().await.unwrap();
+    assert!(secure.contains(&format!("{}/resolve/realdebrid/{pw}/", rig.url)), "{secure}");
+    let path = rig.media_path(&pw).await; // fails unless the redirect stays on https://...
+    let seek = rig.http.get(format!("{}{path}", rig.url)).header(header::RANGE, "bytes=10-19").send().await.unwrap();
+    assert_eq!(seek.status(), 206);
+    // Over plain http: they stay plain.
+    let plain = reqwest::Client::new();
+    let list_url = rig.list_url(&pw, "debridoptions=nodownloadlinks", "tt0111161").replacen(&rig.url, &rig.plain, 1);
+    let text = plain.get(list_url).send().await.unwrap().text().await.unwrap();
+    assert!(text.contains(&format!("{}/resolve/realdebrid/{pw}/", rig.plain)), "{text}");
+}
+
+#[tokio::test]
+async fn without_a_certificate_https_is_not_offered() {
+    let rig = rig_with(false).await;
+    let https = rig.url.replacen("http://", "https://", 1);
+    assert!(rig.http.get(format!("{https}/v1/hello")).send().await.is_err());
+    // The failed attempt doesn't disturb the plain port.
+    assert_eq!(rig.http.get(format!("{}/", rig.url)).send().await.unwrap().status(), 200);
 }

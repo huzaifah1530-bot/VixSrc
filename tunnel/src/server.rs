@@ -10,10 +10,14 @@
 //! The Real-Debrid key is only ever used here. Clients never see it.
 use crate::config::{PasswordEntry, Store, now};
 use crate::limiter::Limiter;
+use crate::tls::{self, Https};
 use crate::token::{self, Claims};
 use crate::upstream::{Needs, Resolved, Upstream, UpstreamError, parse_config, rd_allowed, valid_title_id};
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path, RawQuery, State};
+use axum::extract::{ConnectInfo, Path, RawQuery, Request, State};
+use axum::middleware::{self, Next};
+use axum::extract::connect_info::IntoMakeServiceWithConnectInfo;
+use axum::Extension;
 use axum::http::Uri;
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -23,6 +27,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::json;
 use std::collections::HashMap;
+use tower::Service;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +45,25 @@ pub struct Stat {
     pub active: AtomicU32,
 }
 
+/// Whether a request arrived over HTTPS or plain HTTP (links the tunnel hands out must use the same).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scheme {
+    Http,
+    Https,
+}
+
+impl Scheme {
+    fn as_str(self) -> &'static str {
+        match self {
+            Scheme::Http => "http",
+            Scheme::Https => "https",
+        }
+    }
+}
+
 pub struct AppState {
+    /// HTTPS: the certificate and how it is kept up to date.
+    pub https: Arc<Https>,
     pub store: Store,
     pub up: Upstream,
     limiters: Mutex<HashMap<String, Arc<Limiter>>>,
@@ -74,7 +97,8 @@ impl IntoResponse for ApiError {
 
 impl AppState {
     pub fn new(store: Store, up: Upstream) -> Arc<AppState> {
-        Arc::new(AppState { store, up, limiters: Mutex::default(), stats: Mutex::default(), failures: Mutex::default() })
+        let https = Https::load(store.dir());
+        Arc::new(AppState { https, store, up, limiters: Mutex::default(), stats: Mutex::default(), failures: Mutex::default() })
     }
 
     /// The bucket shared by every stream of this password.
@@ -155,10 +179,66 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Serves the tunnel on one port. A connection that starts like a TLS handshake (its first byte is 0x16) is
+/// HTTPS, anything else is plain HTTP. Once there is a certificate, plain HTTP is only answered to this PC and
+/// the home network.
 pub async fn serve(listener: tokio::net::TcpListener, state: Arc<AppState>) -> std::io::Result<()> {
-    axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>()).await
+    tokio::spawn(state.https.clone().renewals());
+    let app = router(state.clone());
+    let secure = app.clone().layer(Extension(Scheme::Https)).into_make_service_with_connect_info::<SocketAddr>();
+    let plain = app
+        .layer(middleware::from_fn_with_state(state.clone(), plain_only_at_home))
+        .layer(Extension(Scheme::Http))
+        .into_make_service_with_connect_info::<SocketAddr>();
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            // Running out of file handles, a connection reset while queued: not the end of the server.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let (state, secure, plain) = (state.clone(), secure.clone(), plain.clone());
+        tokio::spawn(async move {
+            let mut first = [0u8; 1];
+            let seen = tokio::time::timeout(Duration::from_secs(10), stream.peek(&mut first)).await;
+            if !matches!(seen, Ok(Ok(1))) {
+                return;
+            }
+            if first[0] == 0x16 {
+                let Some(acceptor) = state.https.acceptor() else { return };
+                if let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await {
+                    answer(tls, peer, secure).await;
+                }
+            } else {
+                answer(stream, peer, plain).await;
+            }
+        });
+    }
 }
 
+type Make = IntoMakeServiceWithConnectInfo<Router, SocketAddr>;
+
+/// Answers the requests on one connection.
+async fn answer<Io>(io: Io, peer: SocketAddr, mut make: Make)
+where
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let Ok(service) = make.call(peer).await;
+    let hyper_service = hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| service.clone().call(request));
+    let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
+        .serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(io), hyper_service)
+        .await;
+}
+
+/// With HTTPS on, plain HTTP from outside the home network is refused: a password sent that way could be read.
+async fn plain_only_at_home(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
+    if s.https.enabled() && !tls::is_private(addr.ip()) {
+        return ApiError::new(StatusCode::FORBIDDEN, "https_required", "This tunnel only answers over https from outside your home network. Put https:// in front of the address.").into_response();
+    }
+    next.run(request).await
+}
 async fn root() -> Json<serde_json::Value> {
     Json(json!({ "app": "vela-tunnel", "version": env!("CARGO_PKG_VERSION") }))
 }
@@ -184,13 +264,20 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The address the client used to reach the tunnel, for links that must lead back to it.
-/// TODO(https): the scheme becomes `https` when the tunnel serves TLS.
-fn public_base(headers: &HeaderMap) -> Result<String, ApiError> {
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+/// The address a request was sent to: the `Host` header over HTTP/1.1, the `:authority` over HTTP/2 (which has no Host).
+pub fn request_host(headers: &HeaderMap, uri: &Uri) -> String {
+    headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(str::to_string)
+        .or_else(|| uri.authority().map(|a| a.to_string()))
+        .unwrap_or_default()
+}
+
+fn public_base(headers: &HeaderMap, uri: &Uri, scheme: Scheme) -> Result<String, ApiError> {
+    let host = request_host(headers, uri);
+    let host = host.as_str();
     if host.is_empty() || host.len() > 255 || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_host", "The request didn’t say which address it used."));
     }
-    Ok(format!("http://{host}"))
+    Ok(format!("{}://{host}", scheme.as_str()))
 }
 
 fn percent_decode(raw: &str) -> String {
@@ -216,7 +303,7 @@ fn downloads_refused() -> ApiError {
 }
 
 /// Torrentio's list. The password is in the address, where the Real-Debrid key would be.
-async fn streams(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Path((config, kind, id)): Path<(String, String, String)>) -> Result<Response, ApiError> {
+async fn streams(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Scheme>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: Uri, Path((config, kind, id)): Path<(String, String, String)>) -> Result<Response, ApiError> {
     let config = parse_config(&config);
     let entry = s.authenticate(config.password.as_deref(), addr.ip())?;
     let Some(id) = id.strip_suffix(".json") else {
@@ -231,12 +318,12 @@ async fn streams(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<
     }
     let key = s.rd_key()?;
     let password = config.password.unwrap_or_default();
-    let body = s.up.streams(&config.options, &kind, id, &key, &public_base(&headers)?, &password).await?;
+    let body = s.up.streams(&config.options, &kind, id, &key, &public_base(&headers, &uri, scheme)?, &password).await?;
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
 /// A list entry's link. Answers like Torrentio does: a redirect to the file, which here is on the tunnel.
-async fn resolve(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: Uri) -> Result<Response, ApiError> {
+async fn resolve(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Scheme>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, uri: Uri) -> Result<Response, ApiError> {
     // The raw path, so a file name's own %20 and the like reach Torrentio as they came.
     let raw = uri.path().strip_prefix("/resolve/realdebrid/").unwrap_or("");
     let (password, rest) = raw.split_once('/').unwrap_or((raw, ""));
@@ -246,7 +333,7 @@ async fn resolve(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<
         Resolved::Placeholder(location) => location,
         Resolved::File { url, filename } => {
             let token = token::sign(&s.store.media_secret(), &Claims { p: entry.id, u: url, exp: now() + MEDIA_LINK_SECS });
-            format!("{}/m/{token}/{filename}", public_base(&headers)?)
+            format!("{}/m/{token}/{filename}", public_base(&headers, &uri, scheme)?)
         }
     };
     Ok(Response::builder().status(StatusCode::FOUND).header(header::LOCATION, location).body(Body::empty()).expect("response"))

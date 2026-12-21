@@ -533,7 +533,7 @@ function RealDebrid({ onConnected }: { onConnected?: (connected: boolean) => voi
             </Field>
           ) : (
             <>
-              <Field label="Address" hint="Like home.duckdns.org. The tunnel always uses port 8000.">
+              <Field label="Address" hint="Like home.duckdns.org. It uses https and port 8000. Type http:// in front to go without https (an IP address does).">
                 <input className="text-input" value={address} placeholder="home.duckdns.org" spellCheck={false} autoComplete="off" onChange={e => setAddress(e.target.value)} />
               </Field>
               <Field label="Password">

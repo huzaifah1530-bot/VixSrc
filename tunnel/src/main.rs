@@ -18,6 +18,9 @@ const HELP: &str = "Vela Tunnel
   vela-tunnel pw remove <nickname>
   vela-tunnel key set               save the Real-Debrid API key (it is asked for, not typed here)
   vela-tunnel key clear
+  vela-tunnel https set <name.duckdns.org> [--test]   get a free certificate (asks for your DuckDNS token)
+  vela-tunnel https status
+  vela-tunnel https remove
 
 The pw and key commands talk to a tunnel that is already running on this PC.";
 
@@ -32,6 +35,14 @@ async fn main() -> Result<()> {
         }
         ["pw", rest @ ..] => passwords(rest).await,
         ["key", "set"] => key_set().await,
+        ["https", "set", name] => https_set(name, false).await,
+        ["https", "set", name, "--test"] => https_set(name, true).await,
+        ["https", "status"] => https_status().await,
+        ["https", "remove"] => {
+            call("DELETE", "/admin/https", None).await?;
+            println!("HTTPS is off and the certificate and DuckDNS token were forgotten.");
+            Ok(())
+        }
         ["key", "clear"] => {
             call("DELETE", "/admin/realdebrid", None).await?;
             println!("The Real-Debrid key was removed.");
@@ -174,5 +185,48 @@ async fn key_set() -> Result<()> {
     std::io::stdin().read_line(&mut line)?;
     let account = call("PUT", "/admin/realdebrid", Some(json!({ "key": line.trim() }))).await?;
     println!("Saved. Account: {}.", account["username"].as_str().unwrap_or("unknown"));
+    Ok(())
+}
+
+async fn https_set(name: &str, staging: bool) -> Result<()> {
+    println!("Paste your DuckDNS token (the long code at the top of duckdns.org when signed in), then press Enter:");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    call("PUT", "/admin/https", Some(json!({ "domain": name, "token": line.trim(), "staging": staging }))).await?;
+    println!("Asking Let's Encrypt for a certificate for {name}. This takes about a minute.");
+    if staging {
+        println!("(This is the practice server: its certificate is not trusted by anything.)");
+    }
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let state = call("GET", "/admin/state", None).await?;
+        match state["https"]["state"].as_str() {
+            Some("ready") => {
+                println!("Done. https://{name}:8000 now works.");
+                return Ok(());
+            }
+            Some("failed") => bail!("{}", state["https"]["error"].as_str().unwrap_or("The certificate request failed.")),
+            _ => {}
+        }
+    }
+    println!("Still working. Check `vela-tunnel https status` in a minute.");
+    Ok(())
+}
+
+async fn https_status() -> Result<()> {
+    let state = call("GET", "/admin/state", None).await?;
+    let https = &state["https"];
+    match https["state"].as_str() {
+        Some("ready") => {
+            let days = https["expires"].as_u64().map(|e| e.saturating_sub(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) / 86400);
+            println!("HTTPS is on for {}{}.", https["domain"].as_str().unwrap_or("?"), days.map(|d| format!(", the certificate is good for {d} more days")).unwrap_or_default());
+            if https["testCertificate"] == true {
+                println!("This is a practice certificate: nothing trusts it. Run `https set` again without --test.");
+            }
+        }
+        Some("issuing") => println!("Getting a certificate for {}...", https["domain"].as_str().unwrap_or("?")),
+        Some("failed") => println!("HTTPS failed: {}", https["error"].as_str().unwrap_or("unknown")),
+        _ => println!("HTTPS is off. Turn it on with: vela-tunnel https set <name.duckdns.org>"),
+    }
     Ok(())
 }

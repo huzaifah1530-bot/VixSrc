@@ -49,7 +49,7 @@ async function fetchHello(cfg: TunnelConfig): Promise<Hello> {
       headers: { Authorization: `Bearer ${cfg.password}`, 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(15_000)
     })
   } catch {
-    throw new Error(`Couldn’t reach the tunnel at ${cfg.address}. Is the laptop on, and is port 8000 forwarded to it?`)
+    throw new Error(`Couldn’t reach the tunnel at ${cfg.address}. Is the laptop on, and is port 8000 forwarded to it?${cfg.address.startsWith('https:') ? ' If HTTPS isn’t set up on the tunnel yet, type http:// in front of the address.' : ''}`)
   }
   if (!res.ok) throw new Error(await tunnelErrorMessage(res))
   const hello = await res.json().catch(() => null) as (Hello & { app?: string }) | null

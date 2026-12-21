@@ -27,6 +27,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/admin/passwords/{id}", patch(update_password).delete(remove_password))
         .route("/admin/passwords/{id}/reset", post(reset_password))
         .route("/admin/realdebrid", put(set_key).delete(clear_key))
+        .route("/admin/https", put(set_https).delete(clear_https))
         .layer(middleware::from_fn(guard))
 }
 
@@ -35,8 +36,9 @@ async fn guard(ConnectInfo(addr): ConnectInfo<SocketAddr>, request: Request, nex
     if !addr.ip().to_canonical().is_loopback() {
         return Err(refuse());
     }
-    let host = request.headers().get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let host_name = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    // Over HTTP/2 (https) the address is the request's authority, not a Host header.
+    let host = crate::server::request_host(request.headers(), request.uri());
+    let host_name = host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h);
     if !matches!(host_name, "localhost" | "127.0.0.1" | "[::1]") {
         return Err(refuse());
     }
@@ -60,7 +62,7 @@ fn describe(s: &AppState, entry: &PasswordEntry) -> Value {
 
 async fn state(State(s): State<Arc<AppState>>) -> Json<Value> {
     let passwords: Vec<Value> = s.store.list().iter().map(|p| describe(&s, p)).collect();
-    Json(json!({ "port": crate::server::PORT, "realDebridKeySaved": s.store.rd_key().is_some(), "passwords": passwords }))
+    Json(json!({ "port": crate::server::PORT, "realDebridKeySaved": s.store.rd_key().is_some(), "https": s.https.status_json(), "passwords": passwords }))
 }
 
 #[derive(Deserialize)]
@@ -125,5 +127,25 @@ async fn set_key(State(s): State<Arc<AppState>>, Json(body): Json<KeyBody>) -> R
 
 async fn clear_key(State(s): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     s.store.clear_rd_key().map_err(bad)?;
+    Ok(Json(json!({ "cleared": true })))
+}
+
+#[derive(Deserialize)]
+struct HttpsBody {
+    domain: String,
+    token: String,
+    /// Let's Encrypt's practice server (certificates nothing trusts), for trying without its limits.
+    #[serde(default)]
+    staging: bool,
+}
+
+/// Starts getting a certificate for a DuckDNS name. It takes about a minute: poll `/admin/state` for `https`.
+async fn set_https(State(s): State<Arc<AppState>>, Json(body): Json<HttpsBody>) -> Result<Json<Value>, ApiError> {
+    s.https.start(&body.domain, &body.token, body.staging).map_err(bad)?;
+    Ok(Json(s.https.status_json()))
+}
+
+async fn clear_https(State(s): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    s.https.disable().map_err(bad)?;
     Ok(Json(json!({ "cleared": true })))
 }

@@ -6,5 +6,6 @@ pub mod config;
 pub mod limiter;
 pub mod secure;
 pub mod server;
+pub mod tls;
 pub mod token;
 pub mod upstream;
