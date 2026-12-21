@@ -42,7 +42,8 @@ struct SettingsView: View {
     @State private var tunnelAddressText = ""
     @State private var tunnelPasswordText = ""
     /// What the tunnel says about the saved password: its nickname, cap and the Real-Debrid account behind it.
-    @State private var tunnelInfo: VelaTunnel.Info?    @State private var subdlKeyText = ""
+    @State private var tunnelInfo: VelaTunnel.Info?
+    @State private var subdlKeyText = ""
     @State private var subdlConnected = SubDL.key() != nil
     @State private var subdlBusy = false
 
