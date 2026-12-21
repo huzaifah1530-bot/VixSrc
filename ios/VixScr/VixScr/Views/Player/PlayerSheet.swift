@@ -157,7 +157,8 @@ struct PlayerSheet: View {
                 SourcePickerSheet(
                     entries: viewModel.sourceMenuEntries,
                     selectedIndex: viewModel.selectedNativeSourceIndex,
-                    onSelect: { viewModel.switchNativeSource(to: $0) }
+                    onSelect: { viewModel.switchNativeSource(to: $0) },
+                    unavailableMessage: viewModel.capMessage
                 )
             }
         }
@@ -280,10 +281,11 @@ struct PlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.sourceMenuEntries.map {
-            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing)
+            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing, unavailable: $0.unavailable)
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
         options.sourceLabel = "Source"
+        options.unavailableMessage = viewModel.capMessage
         options.onSelectSource = { viewModel.switchNativeSource(to: $0) }
         options.servers = viewModel.store.servers.map(\.name)
         options.selectedServer = viewModel.currentServerIndex
@@ -435,7 +437,10 @@ struct SourcePickerSheet: View {
     let entries: [SourceMenuEntry]
     let selectedIndex: Int
     let onSelect: (Int) -> Void
+    /// Why the "Unavailable" files can't be played (a Vela Tunnel password's cap).
+    var unavailableMessage: String?
     @Environment(\.dismiss) private var dismiss
+    @State private var showUnavailable = false
 
     /// The entries in their groups (they arrive ordered by group).
     private var groups: [SourceMenuGroup] {
@@ -458,6 +463,10 @@ struct SourcePickerSheet: View {
                         Section {
                             ForEach(group.rows) { entry in
                                 Button {
+                                    if entry.unavailable {
+                                        showUnavailable = true
+                                        return
+                                    }
                                     if entry.id != selectedIndex { onSelect(entry.id) }
                                     dismiss()
                                 } label: {
@@ -472,6 +481,7 @@ struct SourcePickerSheet: View {
                                     }
                                     .contentShape(Rectangle())
                                 }
+                                .opacity(entry.unavailable ? 0.45 : 1)
                                 .accessibilityAddTraits(entry.id == selectedIndex ? .isSelected : [])
                                 .id(entry.id)
                             }
@@ -484,6 +494,11 @@ struct SourcePickerSheet: View {
             }
             .navigationTitle("Source")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("Unavailable", isPresented: $showUnavailable) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }

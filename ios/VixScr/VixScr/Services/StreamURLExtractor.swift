@@ -27,6 +27,8 @@ struct StreamURLExtractor {
         /// Torrentio files only: whether Apple's player can take it (see `Torrentio.Source.appleCompatible`).
         /// nil for every other server's streams.
         var appleCompatible: Bool? = nil
+        /// Torrentio through a Vela Tunnel: the password's cap is below this file's bitrate, so it can't be played.
+        var capped = false
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.id == rhs.id && lhs.name == rhs.name && lhs.url == rhs.url &&

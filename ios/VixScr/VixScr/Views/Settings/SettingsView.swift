@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// How Real-Debrid is connected on the Servers page: with an API token, or through a Vela Tunnel.
+private enum DebridMode: Hashable { case token, tunnel }
+
 /// Settings tab. Uses a native grouped `Form` — the exact same control
 /// Apple's own Settings app, and most well-behaved iOS apps, build their
 /// preference screens from — instead of a custom sheet of glass cards.
@@ -33,7 +36,13 @@ struct SettingsView: View {
     @State private var debridAccount: RealDebrid.Account?
     @State private var debridError: String?
     @State private var debridBusy = false
-    @State private var subdlKeyText = ""
+    /// Real-Debrid is reached through a Vela Tunnel (a laptop at home) instead of a token.
+    @State private var debridViaTunnel = RealDebrid.isTunnel
+    @State private var debridMode: DebridMode = .token
+    @State private var tunnelAddressText = ""
+    @State private var tunnelPasswordText = ""
+    /// What the tunnel says about the saved password: its nickname, cap and the Real-Debrid account behind it.
+    @State private var tunnelInfo: VelaTunnel.Info?    @State private var subdlKeyText = ""
     @State private var subdlConnected = SubDL.key() != nil
     @State private var subdlBusy = false
 
@@ -309,52 +318,104 @@ struct SettingsView: View {
     private var realDebridSection: some View {
         Section {
             if debridConnected {
-                LabeledContent("Account", value: debridAccount?.username ?? "Connected")
+                if debridViaTunnel {
+                    LabeledContent("Vela Tunnel", value: tunnelInfo?.nickname ?? "Connected")
+                    if let username = debridAccount?.username {
+                        LabeledContent("Real-Debrid", value: username)
+                    }
+                } else {
+                    LabeledContent("Account", value: debridAccount?.username ?? "Connected")
+                }
                 if let expiration = debridAccount?.expiration {
                     LabeledContent("Premium until", value: expiration.formatted(date: .abbreviated, time: .omitted))
                 }
                 if debridAccount?.premium == false {
-                    Text("This account has no premium time, so Torrentio won’t find files.")
+                    Text("This account has no premium time, so Torrentio won\u{2019}t find files.")
                         .font(.footnote).foregroundStyle(.orange)
+                }
+                if debridViaTunnel, let tunnelInfo {
+                    if let cap = tunnelInfo.capMbps {
+                        Text(VelaTunnel.capMessage(cap)).font(.footnote).foregroundStyle(.orange)
+                    } else {
+                        Text("This password has no streaming limit.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !tunnelInfo.allowDownloads {
+                        Text("This password can\u{2019}t start downloads.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let problem = tunnelInfo.accountProblem {
+                        Text(problem).font(.footnote).foregroundStyle(.red)
+                    }
                 }
                 if let debridError {
                     Text(debridError).font(.footnote).foregroundStyle(.red)
                 }
                 Button("Disconnect", role: .destructive) {
                     RealDebrid.clearToken()
+                    showToast(debridViaTunnel ? "Vela Tunnel disconnected" : "Real-Debrid disconnected")
                     debridConnected = false
+                    debridViaTunnel = false
                     debridAccount = nil
+                    tunnelInfo = nil
                     debridError = nil
-                    showToast("Real-Debrid disconnected")
                 }
             } else {
-                SecureField("Real-Debrid API token", text: $debridTokenText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button(debridBusy ? "Checking…" : "Connect") {
-                    Task { await connectDebrid() }
+                Picker("Connect with", selection: $debridMode) {
+                    Text("API Token").tag(DebridMode.token)
+                    Text("Vela Tunnel").tag(DebridMode.tunnel)
                 }
-                .disabled(debridBusy || debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let tokenPage = URL(string: "https://real-debrid.com/apitoken") {
-                    Link("Get Your Token", destination: tokenPage)
+                .pickerStyle(.segmented)
+                if debridMode == .tunnel {
+                    TextField("Address (home.duckdns.org)", text: $tunnelAddressText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    SecureField("Tunnel password", text: $tunnelPasswordText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button(debridBusy ? "Checking\u{2026}" : "Connect") {
+                        Task { await connectTunnel() }
+                    }
+                    .disabled(debridBusy || tunnelAddressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || tunnelPasswordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    SecureField("Real-Debrid API token", text: $debridTokenText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button(debridBusy ? "Checking\u{2026}" : "Connect") {
+                        Task { await connectDebrid() }
+                    }
+                    .disabled(debridBusy || debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let tokenPage = URL(string: "https://real-debrid.com/apitoken") {
+                        Link("Get Your Token", destination: tokenPage)
+                    }
                 }
             }
         } header: {
             Text("Real-Debrid")
         } footer: {
-            Text("Used by the Torrentio server, which plays Real-Debrid’s files directly. Your token stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+            if debridViaTunnel || (!debridConnected && debridMode == .tunnel) {
+                Text("A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. The address and password stay in this iPhone\u{2019}s Keychain; they aren\u{2019}t synced or backed up. The tunnel always uses port 8000.")
+            } else {
+                Text("Used by the Torrentio server, which plays Real-Debrid\u{2019}s files directly. Your token stays in this iPhone\u{2019}s Keychain; it isn\u{2019}t synced or backed up.")
+            }
         }
         .task(id: debridConnected) {
             guard debridConnected, let token = RealDebrid.token() else { return }
             do {
-                debridAccount = try await RealDebrid.account(token: token)
+                if RealDebrid.isTunnel {
+                    let info = try await VelaTunnel.info(force: true)
+                    tunnelInfo = info
+                    debridViaTunnel = info != nil
+                    debridAccount = info?.account
+                } else {
+                    debridAccount = try await RealDebrid.account(token: token)
+                }
                 debridError = nil
             } catch {
                 debridError = error.localizedDescription
             }
         }
     }
-
     // MARK: Torrentio player
 
     @AppStorage(RemuxService.enabledKey) private var torrentioApplePlayer = false
@@ -429,6 +490,35 @@ struct SettingsView: View {
         }
     }
 
+    private func connectTunnel() async {
+        guard let address = VelaTunnel.origin(from: tunnelAddressText) else {
+            showToast("That doesn\u{2019}t look like an address")
+            return
+        }
+        let password = tunnelPasswordText.trimmingCharacters(in: .whitespacesAndNewlines)
+        debridBusy = true
+        defer { debridBusy = false }
+        do {
+            let info = try await VelaTunnel.hello(address: address, password: password)
+            guard RealDebrid.saveTunnel(address: address, password: password) else {
+                showToast("Couldn\u{2019}t save the tunnel")
+                return
+            }
+            VelaTunnel.remember(info)
+            tunnelInfo = info
+            debridAccount = info.account
+            debridError = nil
+            tunnelAddressText = ""
+            tunnelPasswordText = ""
+            debridViaTunnel = true
+            debridConnected = true
+            // A capped password is told so straight away: some files will be unavailable.
+            showToast(info.capMbps.map(VelaTunnel.capMessage) ?? "Vela Tunnel connected")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
     private func connectDebrid() async {
         let token = debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard RealDebrid.looksLikeToken(token) else {
@@ -446,6 +536,8 @@ struct SettingsView: View {
             debridAccount = account
             debridError = nil
             debridTokenText = ""
+            debridViaTunnel = false
+            tunnelInfo = nil
             debridConnected = true
             showToast("Real-Debrid connected")
         } catch {

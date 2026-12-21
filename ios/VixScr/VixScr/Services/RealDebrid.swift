@@ -10,6 +10,10 @@ struct UserFacingError: LocalizedError, Sendable {
 
 /// The Real-Debrid account used by the Torrentio server. The API token lives
 /// in this iPhone's Keychain only: it isn't synced, backed up or shown again.
+///
+/// Instead of a token, Vela can use a Vela Tunnel (see `VelaTunnel`): a laptop at home that Real-Debrid traffic goes
+/// through. Its address is kept next to the password, which is stored where the token would be, so `token()` is
+/// "the credential" either way and every call is made the same way. Only the addresses differ (`api`, `Torrentio.origin`).
 enum RealDebrid {
     struct Account: Sendable {
         let username: String?
@@ -17,35 +21,45 @@ enum RealDebrid {
         let expiration: Date?
     }
 
-    private static let api = "https://api.real-debrid.com/rest/1.0/"
+    /// Real-Debrid's API, or the same API on the tunnel.
+    private static var api: String {
+        tunnelAddress().map { $0 + "/rest/1.0/" } ?? "https://api.real-debrid.com/rest/1.0/"
+    }
     private static let service = "com.vixscr.app.realdebrid"
     private static let account = "token"
+    private static let tunnelAccount = "tunnel-address"
 
     // MARK: Keychain
 
-    static func token() -> String? {
+    /// The Real-Debrid token, or the tunnel's password when a tunnel is used.
+    static func token() -> String? { read(account) }
+
+    /// The tunnel's address (like `http://home.duckdns.org:8000`) when a tunnel is used instead of a token.
+    static func tunnelAddress() -> String? { read(tunnelAccount) }
+    static var isTunnel: Bool { tunnelAddress() != nil }
+
+    private static func read(_ name: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: name,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data, let token = String(data: data, encoding: .utf8), !token.isEmpty else { return nil }
-        return token
+              let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
+        return value
     }
 
-    @discardableResult
-    static func saveToken(_ token: String) -> Bool {
+    private static func write(_ value: String, as name: String) -> Bool {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account
+            kSecAttrAccount as String: name
         ]
         let update: [String: Any] = [
-            kSecValueData as String: Data(token.utf8),
+            kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let status = SecItemUpdate(base as CFDictionary, update as CFDictionary)
@@ -55,15 +69,36 @@ enum RealDebrid {
         return status == errSecSuccess
     }
 
-    static func clearToken() {
+    private static func delete(_ name: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account
+            kSecAttrAccount as String: name
         ]
         SecItemDelete(query as CFDictionary)
     }
 
+    /// Saves a Real-Debrid token. It replaces any tunnel: one way of reaching Real-Debrid at a time.
+    @discardableResult
+    static func saveToken(_ token: String) -> Bool {
+        delete(tunnelAccount)
+        VelaTunnel.forget()
+        return write(token, as: account)
+    }
+
+    /// Saves a tunnel's address and password, replacing any token.
+    @discardableResult
+    static func saveTunnel(address: String, password: String) -> Bool {
+        guard write(password, as: account), write(address, as: tunnelAccount) else { return false }
+        return true
+    }
+
+    /// Forgets the token, or the tunnel and its password.
+    static func clearToken() {
+        delete(account)
+        delete(tunnelAccount)
+        VelaTunnel.forget()
+    }
     static func looksLikeToken(_ token: String) -> Bool {
         token.range(of: "^[A-Za-z0-9]{20,100}$", options: .regularExpression) != nil
     }
@@ -89,8 +124,20 @@ enum RealDebrid {
             request.httpBody = Data(body.utf8)
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw VelaTunnel.unreachableError(for: error) ?? error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        // The tunnel's own refusals (wrong or turned-off password, downloads not allowed, no key saved) say why.
+        // Real-Debrid's own errors pass through the tunnel as they are and are handled below.
+        if !(200..<300).contains(status), isTunnel, let reason = VelaTunnel.message(in: data) {
+            VelaTunnel.forget()
+            throw UserFacingError(reason)
+        }
         switch status {
         case 200..<300: return data
         case 401: throw UserFacingError("Real-Debrid rejected this token.")
@@ -198,7 +245,7 @@ enum RealDebrid {
                        expiration: expiration)
     }
 
-    private static func parseDate(_ text: String) -> Date? {
+    static func parseDate(_ text: String) -> Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: text) { return date }
