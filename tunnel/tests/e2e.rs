@@ -423,6 +423,68 @@ async fn settle() {
 }
 
 #[tokio::test]
+async fn the_admin_page_sees_open_streams_every_second_and_any_stretch_of_time() {
+    let rig = rig().await;
+    let pw = rig.add("Sam", None, false).await;
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    let id = state["passwords"][0]["id"].as_str().unwrap().to_string();
+    let device = device_header("8F3A9C2E-1B7D-4E55-A0C1-5D2E9B7A41F0", "iPhone18,1");
+    assert_eq!(rig.get("/v1/hello", &pw).header("x-vela-device", &device).send().await.unwrap().status(), 200);
+    let list: Value = rig.http.get(rig.list_url(&pw, "debridoptions=nodownloadlinks", "tt0111161")).header("x-vela-device", &device).send().await.unwrap().json().await.unwrap();
+    let link = list["streams"][0]["url"].as_str().unwrap().to_string();
+    let res = rig.http.get(&link).header("x-vela-device", &device).send().await.unwrap();
+    let path = res.headers()[header::LOCATION].to_str().unwrap().replacen(&rig.url, "", 1);
+
+    // Nobody is streaming yet.
+    let (status, live) = rig.admin("GET", "/admin/live", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(live["openStreams"], 0, "{live}");
+
+    // Open a video and read only the first bytes, leaving the stream open: it is listed with its file and device.
+    let mut video = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap();
+    let first = video.chunk().await.unwrap().expect("a first chunk");
+    assert!(!first.is_empty());
+    let (_, live) = rig.admin("GET", "/admin/live", None).await;
+    assert_eq!(live["openStreams"], 1, "{live}");
+    let open = &live["streams"][0];
+    assert_eq!(open["pw"], id.as_str());
+    assert_eq!(open["device"], "8F3A9C2E-1B7D-4E55-A0C1-5D2E9B7A41F0");
+    assert!(open["file"].as_str().unwrap().len() > 2, "{open}");
+    assert!(open["firstByteMs"].is_number() && open["bytes"].as_u64().unwrap() > 0, "{open}");
+
+    // Reading the rest closes it, and it is no longer listed. Its timings are written down as numbers.
+    while video.chunk().await.unwrap().is_some() {}
+    drop(video);
+    settle().await;
+    let (_, live) = rig.admin("GET", "/admin/live", None).await;
+    assert_eq!(live["openStreams"], 0, "{live}");
+
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let (status, series) = rig.admin("GET", &format!("/admin/series?from={}&to={}&bucket=1000&split=true", now - 60_000, now + 2000), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let total = |key: &str| series[key].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).sum::<u64>();
+    assert!(total("requests") >= 4, "{series}");
+    assert_eq!(series["bucketMs"], 1000);
+    assert!(series["byPw"].is_object());
+
+    let (status, insights) = rig.admin("GET", &format!("/admin/insights?from={}&to={}&tz=0", now - 60_000, now + 2000), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(insights["latency"]["streams"], 1, "{insights}");
+    assert!(insights["files"][0]["bytes"].as_u64().unwrap() >= FILE_LEN as u64, "{insights}");
+
+    // The log can be narrowed to the video calls, and a search is text, not part of the query.
+    let (_, log) = rig.admin("GET", &format!("/admin/log?pw={id}&kind=media&limit=10"), None).await;
+    assert_eq!(log["rows"].as_array().unwrap().len(), 1, "{log}");
+    assert!(log["rows"][0]["firstByteMs"].is_number());
+    let (status, none) = rig.admin("GET", "/admin/log?q=%27%20OR%201%3D1%20--&limit=10", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(none["rows"].as_array().unwrap().is_empty(), "{none}");
+
+    // Like the rest of the admin calls, these need the local header.
+    let bare = rig.http.get(format!("{}/admin/live", rig.url)).send().await.unwrap();
+    assert_eq!(bare.status(), StatusCode::FORBIDDEN);
+}
+#[tokio::test]
 async fn every_call_is_written_down_with_who_made_it() {
     let rig = rig().await;
     let pw = rig.add("Sam", None, false).await;
