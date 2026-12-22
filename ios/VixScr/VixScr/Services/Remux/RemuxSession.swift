@@ -283,9 +283,11 @@ final class RemuxSession: @unchecked Sendable {
         av_dict_set(&options, "reconnect_streamed", "1", 0)
         av_dict_set(&options, "reconnect_on_network_error", "1", 0)
         av_dict_set(&options, "reconnect_delay_max", "5", 0)
-        av_dict_set(&options, "rw_timeout", "20000000", 0)
-        av_dict_set(&options, "probesize", "8000000", 0)
-        av_dict_set(&options, "analyzeduration", "6000000", 0)
+        // A connection that went quiet (the phone was locked, the network changed) is given up on after 10 s and
+        // opened again by the reconnect options above. Files that can't be read in this much fall back to mpv.
+        av_dict_set(&options, "rw_timeout", "10000000", 0)
+        av_dict_set(&options, "probesize", "3000000", 0)
+        av_dict_set(&options, "analyzeduration", "3000000", 0)
         defer { av_dict_free(&options) }
 
         var opened: UnsafeMutablePointer<AVFormatContext>? = nil
@@ -625,9 +627,14 @@ final class RemuxSession: @unchecked Sendable {
             guard !isClosed, let k = target else { return }
 
             let mustSeek = position != k
+            let readBefore = bytesRead()
+            let startedAt = DispatchTime.now().uptimeNanoseconds
             switch produce(k, seek: mustSeek) {
             case .completed:
                 position = k + 1
+                // Segments made one after another show how fast the file arrives (the first after a jump
+                // mostly shows how long it takes to connect).
+                if !mustSeek { noteThroughput(bytesBefore: readBefore, startedAt: startedAt) }
             case .endOfFile:
                 // The file ended: anything planned beyond this point can't be made.
                 let count = plan.segments.count
@@ -640,6 +647,41 @@ final class RemuxSession: @unchecked Sendable {
                 failWaiters(for: k)
             }
         }
+    }
+
+    private let statLock = NSLock()
+    private var bytesSnapshot: Int64 = 0
+
+    /// Bytes read from the network so far, as of the worker's last look (safe to read from any thread). The view
+    /// model uses it to tell a slow start from one that is going nowhere.
+    var downloadedBytes: Int64 {
+        statLock.lock()
+        defer { statLock.unlock() }
+        return bytesSnapshot
+    }
+
+    /// Worker only.
+    private func noteBytes() {
+        let now = bytesRead()
+        statLock.lock()
+        bytesSnapshot = now
+        statLock.unlock()
+    }
+
+    /// Bytes read from the network so far.
+    private func bytesRead() -> Int64 {
+        guard let input, let pb = input.pointee.pb else { return 0 }
+        return pb.pointee.bytes_read
+    }
+
+    /// Tells `Bandwidth` how fast the last segment's data arrived. Only time spent making segments counts: with the
+    /// look-ahead full the worker stops reading, and that says nothing about the connection.
+    private func noteThroughput(bytesBefore: Int64, startedAt: UInt64) {
+        guard !scanOnly else { return }
+        let bytes = bytesRead() - bytesBefore
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000_000
+        guard bytes >= 500_000, seconds >= 0.4 else { return }
+        Bandwidth.record(mbps: Double(bytes) * 8 / 1_000_000 / seconds)
     }
 
     /// Whether the segment being made should be dropped for something the player asked for, or the session closing.
@@ -725,6 +767,7 @@ final class RemuxSession: @unchecked Sendable {
             sinceCheck += 1
             if sinceCheck >= 24 {
                 sinceCheck = 0
+                noteBytes()
                 if shouldAbort(k) { outcome = .aborted; break readLoop }
             }
             if !closing, !heldVideo.isEmpty {

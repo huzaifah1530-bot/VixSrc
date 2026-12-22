@@ -1020,7 +1020,10 @@ private struct SkipButton: View {
 /// and a next-episode action. Everything is optional.
 struct PlayerOptions {
     struct Choice: Identifiable {
-        let id: Int
+        /// Unique in the list: a Torrentio file can be listed twice (as Recommended, and among all files).
+        let id: String
+        /// Where the stream this row plays sits in the player's list.
+        let index: Int
         let title: String
         /// Menu group, e.g. "Subtitled" / "Dubbed", or "Source".
         let section: String
@@ -1028,12 +1031,20 @@ struct PlayerOptions {
         var trailing: String? = nil
         /// A file the viewer's Vela Tunnel password is capped below: tapping it only shows `unavailableMessage`.
         var unavailable = false
+        /// Torrentio files: the whole row (resolution, description, indicators).
+        var entry: SourceMenuEntry? = nil
     }
 
     var sources: [Choice] = []
     var selectedSource = 0
+    /// The title is on Recommended: that row is the selected one, not the file it happens to play.
+    var recommendedSelected = false
     var sourceLabel = "Quality"
     var onSelectSource: (Int) -> Void = { _ in }
+    /// The Recommended row was picked (the argument is the file it plays).
+    var onSelectRecommended: (Int) -> Void = { _ in }
+    /// The page about one file (its position in the list), for the info button.
+    var sourceDetail: ((Int) -> SourceDetailModel?)?
     /// Why the "Unavailable" files can't be played (the password's cap).
     var unavailableMessage: String?
 

@@ -785,7 +785,8 @@ final class CatalogViewModel {
         }
     }
 
-    func switchNativeSource(to index: Int) {
+    /// `recommended`: the viewer picked the Recommended row, so this title stays on whatever is recommended.
+    func switchNativeSource(to index: Int, recommended: Bool = false) {
         guard nativeSources.indices.contains(index) else { return }
         // A file above the tunnel password's cap: say why instead of playing it.
         if nativeSources[index].capped {
@@ -794,7 +795,7 @@ final class CatalogViewModel {
         }
         PartySession.shared.personalReload()
         selectedNativeSourceIndex = index
-        rememberSource(nativeSources[index])
+        rememberSource(nativeSources[index], recommended: recommended)
         loadNativeSource(at: index)
     }
 
@@ -815,24 +816,39 @@ final class CatalogViewModel {
         return wanted
     }
 
+    /// Set while this title is on "Recommended": every episode plays what is recommended for the connection.
+    private(set) var recommendedMode = false
+
     private func rememberedSourceIndex() -> Int {
-        guard let key = sourcePreferenceKey, let server = activeServer,
-              let preference = SourcePreferences.load(key),
-              preference.server == SourcePreferences.serverKey(server.base) else { return 0 }
+        var preference: SourcePreference?
+        if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
+           saved.server == SourcePreferences.serverKey(server.base) {
+            preference = saved
+        }
+        // Torrentio's files go to what is recommended unless the viewer picked a particular file.
+        let isTorrentioList = nativeSources.contains { $0.appleCompatible != nil }
+        if isTorrentioList, preference == nil || preference?.recommended == true,
+           let top = SourceMenu.recommendedIndex(in: nativeSources, connection: Bandwidth.snapshot()) {
+            recommendedMode = preference?.recommended == true
+            return top
+        }
+        recommendedMode = false
+        guard let preference else { return 0 }
         return SourcePreferences.closest(in: nativeSources, to: preference) ?? 0
     }
 
     /// The source list as the player shows it: grouped and with bitrates (see `SourceMenu`). Kept until the
     /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
     var sourceMenuEntries: [SourceMenuEntry] {
-        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)"
+        let connection = Bandwidth.snapshot()
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)|\(connection.kind.rawValue)|\(connection.route.rawValue)|\(Int(connection.usable))"
         if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
         var remembered: SourcePreference?
         if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
            saved.server == SourcePreferences.serverKey(server.base) {
             remembered = saved
         }
-        let entries = SourceMenu.entries(for: nativeSources, remembered: remembered)
+        let entries = SourceMenu.entries(for: nativeSources, remembered: remembered, connection: connection)
         sourceMenuCache = (signature, entries)
         return entries
     }
@@ -840,11 +856,27 @@ final class CatalogViewModel {
     @ObservationIgnored private var sourceMenuRevision = 0
 
     /// The viewer chose `source`: remember it for this movie / show.
-    private func rememberSource(_ source: StreamURLExtractor.ResolvedStream) {
+    private func rememberSource(_ source: StreamURLExtractor.ResolvedStream, recommended: Bool = false) {
         sourceMenuRevision += 1
+        recommendedMode = recommended
         guard let key = sourcePreferenceKey, let server = activeServer else { return }
         SourcePreferences.save(SourcePreference(server: SourcePreferences.serverKey(server.base), name: source.name,
-                                                release: String(source.release.prefix(1000))), for: key)
+                                                release: String(source.release.prefix(1000)),
+                                                recommended: recommended ? true : nil), for: key)
+    }
+
+    /// Everything the full-screen page about one file shows.
+    func sourceDetail(for index: Int) -> SourceDetailModel? {
+        guard nativeSources.indices.contains(index) else { return nil }
+        let source = nativeSources[index]
+        let facts = SourceRating.parse(source.name)
+        return SourceDetailModel(
+            id: index, name: source.name, release: source.release, facts: facts, mbps: source.bitrateMbps,
+            quality: SourceRating.rateQuality(facts, mbps: source.bitrateMbps), speed: SourceRating.rateSpeed(source.bitrateMbps),
+            segments: SourceMenu.segmentsSupported(source), appleCompatible: source.appleCompatible,
+            usesAppleSetting: RemuxService.enabled, capped: source.capped, capMessage: capMessage,
+            connection: Bandwidth.snapshot(),
+            play: { [weak self] in self?.switchNativeSource(to: index) })
     }
 
     private func loadNativeSource(at index: Int) {
@@ -904,13 +936,37 @@ final class CatalogViewModel {
     /// mpv instead.
     private func watchRemuxStart(source: StreamURLExtractor.ResolvedStream, sessionID: String) {
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url,
-                  self.playerManager.isLoading || self.playerManager.duration <= 0 else { return }
-            RemuxLog.shared.add("Apple player hadn’t started after 20 s (loading: \(self.playerManager.isLoading), length: \(Int(self.playerManager.duration)) s); using mpv for this file")
-            self.remuxFallbackURLs.insert(source.url)
-            self.loadNativeSource(at: self.selectedNativeSourceIndex)
+            let began = Date()
+            var lastBytes = RemuxService.shared.downloadedBytes(sessionID) ?? 0
+            var lastGrowth = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url else { return }
+                // Started.
+                guard self.playerManager.isLoading || self.playerManager.duration <= 0 else { return }
+                let bytes = RemuxService.shared.downloadedBytes(sessionID) ?? lastBytes
+                if bytes > lastBytes {
+                    lastBytes = bytes
+                    lastGrowth = Date()
+                }
+                // A slow start is fine while the file keeps arriving: giving up takes 15 s of nothing (after the
+                // first 20 s), or a whole minute.
+                let elapsed = Int(Date().timeIntervalSince(began))
+                let quiet = Int(Date().timeIntervalSince(lastGrowth))
+                guard (elapsed >= 20 && quiet >= 15) || elapsed >= 60 else { continue }
+                RemuxLog.shared.add("Apple player hadn’t started after \(elapsed) s (nothing arrived for \(quiet) s, loading: \(self.playerManager.isLoading), length: \(Int(self.playerManager.duration)) s); using mpv for this file")
+                self.remuxFallbackURLs.insert(source.url)
+                self.loadNativeSource(at: self.selectedNativeSourceIndex)
+                return
+            }
         }
+    }
+
+    /// Opens the playing title again at the saved position (the app was away and its connection died, or playing
+    /// produced nothing).
+    private func reloadCurrentSource() {
+        guard nativeSources.indices.contains(selectedNativeSourceIndex) else { return }
+        loadNativeSource(at: selectedNativeSourceIndex)
     }
 
     /// Starts `source` in the player: through the local Apple-player stream when
@@ -964,6 +1020,10 @@ final class CatalogViewModel {
                 subtitle: nowPlayingEpisodeSubtitle,
                 artworkURL: selected?.posterURL
             )
+        }
+        // Torrentio files: if the app was away and the connection died, play opens the file again.
+        if remux != nil || source.usesMPV {
+            playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
         }
         // Subtitles: the file's own tracks (through the Apple player path), then the ones
         // side-loaded from SubDL / OpenSubtitles. `load` cleared the old ones.

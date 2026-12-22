@@ -157,7 +157,9 @@ struct PlayerSheet: View {
                 SourcePickerSheet(
                     entries: viewModel.sourceMenuEntries,
                     selectedIndex: viewModel.selectedNativeSourceIndex,
-                    onSelect: { viewModel.switchNativeSource(to: $0) },
+                    recommendedSelected: viewModel.recommendedMode,
+                    onSelect: { viewModel.switchNativeSource(to: $0, recommended: $1) },
+                    detail: { viewModel.sourceDetail(for: $0) },
                     unavailableMessage: viewModel.capMessage
                 )
             }
@@ -281,12 +283,16 @@ struct PlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.sourceMenuEntries.map {
-            PlayerOptions.Choice(id: $0.id, title: $0.title, section: $0.section, trailing: $0.trailing, unavailable: $0.unavailable)
+            PlayerOptions.Choice(id: $0.id, index: $0.index, title: $0.title, section: $0.section, trailing: $0.mbpsText,
+                                 unavailable: $0.unavailable, entry: $0.isPlain ? nil : $0)
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
+        options.recommendedSelected = viewModel.recommendedMode
         options.sourceLabel = "Source"
         options.unavailableMessage = viewModel.capMessage
         options.onSelectSource = { viewModel.switchNativeSource(to: $0) }
+        options.onSelectRecommended = { viewModel.switchNativeSource(to: $0, recommended: true) }
+        options.sourceDetail = { viewModel.sourceDetail(for: $0) }
         // Only the servers the viewer sees; the menu's positions map back to the stored list.
         let shown = viewModel.shownServerIndices
         options.servers = shown.map { viewModel.store.servers[$0].shownName }
@@ -440,11 +446,17 @@ struct NextEpisodeButton: View {
 struct SourcePickerSheet: View {
     let entries: [SourceMenuEntry]
     let selectedIndex: Int
-    let onSelect: (Int) -> Void
+    /// The title is on "Recommended": that row is the selected one, not the file it happens to play.
+    var recommendedSelected = false
+    /// The file to play and whether the Recommended row was the one picked.
+    let onSelect: (Int, Bool) -> Void
+    /// The page about one file, for the info button.
+    var detail: (Int) -> SourceDetailModel? = { _ in nil }
     /// Why the "Unavailable" files can't be played (a Vela Tunnel password's cap).
     var unavailableMessage: String?
     @Environment(\.dismiss) private var dismiss
     @State private var showUnavailable = false
+    @State private var shownDetail: SourceDetailModel?
 
     /// The entries in their groups (they arrive ordered by group).
     private var groups: [SourceMenuGroup] {
@@ -459,6 +471,11 @@ struct SourcePickerSheet: View {
         return result
     }
 
+    /// The Recommended row is selected when the title is on it; otherwise the rows of the playing file are.
+    private func isSelected(_ entry: SourceMenuEntry) -> Bool {
+        entry.isRecommendedRow ? recommendedSelected : (!recommendedSelected && entry.index == selectedIndex)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -466,35 +483,17 @@ struct SourcePickerSheet: View {
                     ForEach(groups) { group in
                         Section {
                             ForEach(group.rows) { entry in
-                                Button {
-                                    if entry.unavailable {
-                                        showUnavailable = true
-                                        return
-                                    }
-                                    if entry.id != selectedIndex { onSelect(entry.id) }
-                                    dismiss()
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .bold))
-                                            .foregroundStyle(.blue)
-                                            .opacity(entry.id == selectedIndex ? 1 : 0)
-                                            .frame(width: 20)
-                                        SourceRowLabel(title: entry.title, trailing: entry.trailing)
-                                            .foregroundStyle(.primary)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .opacity(entry.unavailable ? 0.45 : 1)
-                                .accessibilityAddTraits(entry.id == selectedIndex ? .isSelected : [])
-                                .id(entry.id)
+                                row(entry)
+                                    .id(entry.id)
                             }
                         } header: {
                             if groups.count > 1 { Text(group.title) }
                         }
                     }
                 }
-                .onAppear { proxy.scrollTo(selectedIndex, anchor: .center) }
+                .onAppear {
+                    if let target = entries.first(where: isSelected) { proxy.scrollTo(target.id, anchor: .center) }
+                }
             }
             .navigationTitle("Source")
             .navigationBarTitleDisplayMode(.inline)
@@ -502,6 +501,9 @@ struct SourcePickerSheet: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+            }
+            .fullScreenCover(item: $shownDetail) { model in
+                SourceDetailView(model: model, onPlayed: { dismiss() })
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -512,6 +514,37 @@ struct SourcePickerSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private func row(_ entry: SourceMenuEntry) -> some View {
+        let tap = {
+            if entry.unavailable {
+                showUnavailable = true
+                return
+            }
+            // The Recommended row counts as a change when the title wasn't on it, even for the file already playing.
+            let changes = entry.isRecommendedRow ? !recommendedSelected : (recommendedSelected || entry.index != selectedIndex)
+            if changes { onSelect(entry.index, entry.isRecommendedRow) }
+            dismiss()
+        }
+        if entry.isPlain {
+            Button(action: tap) {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.blue)
+                        .opacity(isSelected(entry) ? 1 : 0)
+                        .frame(width: 20)
+                    SourceRowLabel(title: entry.title, trailing: entry.mbpsText)
+                        .foregroundStyle(.primary)
+                }
+                .contentShape(Rectangle())
+            }
+            .opacity(entry.unavailable ? 0.45 : 1)
+            .accessibilityAddTraits(isSelected(entry) ? .isSelected : [])
+        } else {
+            SourceListRow(entry: entry, selected: isSelected(entry), onTap: tap, onInfo: { shownDetail = detail(entry.index) })
+        }
     }
 }
 

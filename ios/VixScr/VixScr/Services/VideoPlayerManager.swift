@@ -31,6 +31,9 @@ final class VideoPlayerManager {
     private(set) var mpvVideoSize: CGSize = .zero
     @ObservationIgnored private var mpvGeneration = 0
     @ObservationIgnored private var mpvTickTask: Task<Void, Never>?
+    /// mpv's download speed, summed over a few seconds of readings for `Bandwidth` (see `sampleMPVThroughput`).
+    @ObservationIgnored private var mpvSpeedSum = 0.0
+    @ObservationIgnored private var mpvSpeedCount = 0
     @ObservationIgnored private var mpvEnded = false
 
     /// A file plays through mpv rather than AVPlayer.
@@ -230,6 +233,8 @@ final class VideoPlayerManager {
         // Pause only this device; in a watch party, leaving the app must not
         // pause everyone (we re-sync on return).
         rawPause()
+        playWatchTask?.cancel()
+        backgroundedAt = Date()
         // mpv draws with Metal, which isn't allowed in the background.
         mpv?.setVideoEnabled(false)
         // Transcription cannot keep running for a paused item, and leaving it
@@ -253,6 +258,19 @@ final class VideoPlayerManager {
 
     private func handleEnterForeground() {
         try? AVAudioSession.sharedInstance().setActive(true)
+        // Away for a while: the connection to the file is probably dead, so the next play opens it again.
+        if let left = backgroundedAt {
+            backgroundedAt = nil
+            if onReloadRequested != nil, Date().timeIntervalSince(left) > Self.staleAfter { streamMayBeStale = true }
+        }
+        // iOS can take the local server away while the app is in the background.
+        if onReloadRequested != nil, currentURL?.host == "127.0.0.1" {
+            Task { @MainActor [weak self] in
+                guard await !LocalHLSServer.shared.isAnswering(), let self, self.onReloadRequested != nil else { return }
+                RemuxLog.shared.add("the local server was gone after the app was away")
+                self.streamMayBeStale = true
+            }
+        }
         mpv?.setVideoEnabled(true)
         // The frame mpv was showing is stale after the screen was off or the app was away; draw it again.
         mpv?.redraw(after: 0.3)
@@ -608,6 +626,8 @@ final class VideoPlayerManager {
         setupAudioSession()
 
         mpvGeneration += 1
+        mpvSpeedSum = 0
+        mpvSpeedCount = 0
         let generation = mpvGeneration
         let view = MPVVideoView()
         let engine = MPVEngine(layer: view.metalLayer) { [weak self] event in
@@ -637,8 +657,21 @@ final class VideoPlayerManager {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, self.mpvGeneration == generation else { return }
                 if let t = self.mpv?.timePosition { self.tick(t) }
+                self.sampleMPVThroughput()
             }
         }
+    }
+
+    /// Tells `Bandwidth` how fast mpv's file arrives, every five seconds or so. Only readings taken while mpv is
+    /// filling its buffer count: with plenty buffered ahead it stops reading, which says nothing about the connection.
+    private func sampleMPVThroughput() {
+        guard let status = mpv?.cacheStatus, status.ahead < 25, status.speed > 0 else { return }
+        mpvSpeedSum += status.speed
+        mpvSpeedCount += 1
+        guard mpvSpeedCount >= 20 else { return }
+        Bandwidth.record(mbps: mpvSpeedSum / Double(mpvSpeedCount) * 8 / 1_000_000)
+        mpvSpeedSum = 0
+        mpvSpeedCount = 0
     }
 
     private func handleMPV(_ event: MPVEvent, generation: Int) {
@@ -1194,6 +1227,8 @@ final class VideoPlayerManager {
 
     func play() {
         if let gate = partyGate, !gate(.play) { return }
+        if streamMayBeStale, requestReload("the app was away") { return }
+        armPlayWatchdog()
         if let player {
             player.play()
         } else if let mpv {
@@ -1736,6 +1771,50 @@ final class VideoPlayerManager {
     /// file in mpv instead.
     @ObservationIgnored var onLocalStreamFailed: (() -> Void)?
 
+    /// Called when the file has to be opened again: the app was away long enough for its connection to die, or
+    /// pressing play produced nothing. The view model reloads the title at the position that was saved.
+    @ObservationIgnored var onReloadRequested: (() -> Void)?
+    @ObservationIgnored private var backgroundedAt: Date?
+    /// The app was away long enough that the connection to the file is probably dead.
+    @ObservationIgnored private var streamMayBeStale = false
+    @ObservationIgnored private var lastReload = Date.distantPast
+    @ObservationIgnored private var playWatchTask: Task<Void, Never>?
+    /// Away this long (seconds) and the connection to Real-Debrid or the tunnel is usually gone.
+    private static let staleAfter: TimeInterval = 45
+
+    /// Opens the file again at the saved position, unless it just was.
+    @discardableResult
+    private func requestReload(_ reason: String) -> Bool {
+        guard let reload = onReloadRequested, Date().timeIntervalSince(lastReload) > 10 else { return false }
+        lastReload = Date()
+        streamMayBeStale = false
+        playWatchTask?.cancel()
+        RemuxLog.shared.add("opening the file again: \(reason)")
+        isLoading = true
+        isPlaying = true
+        reload()
+        return true
+    }
+
+    /// After play was pressed: if nothing moves for a while, open the file again. A stream that is just slow shows
+    /// as waiting and is given longer.
+    private func armPlayWatchdog() {
+        guard onReloadRequested != nil else { return }
+        playWatchTask?.cancel()
+        let from = livePosition
+        playWatchTask = Task { @MainActor [weak self] in
+            for (seconds, onlyIfNotWaiting) in [(6.0, true), (24.0, false)] {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.isPlaying else { return }
+                if onlyIfNotWaiting, self.isWaiting { continue }
+                if abs(self.livePosition - from) < 0.25 {
+                    self.requestReload("playing made no progress for \(Int(seconds)) s")
+                    return
+                }
+            }
+        }
+    }
+
     /// What the server answered, for a file the Apple player was handed (shows in the Player log).
     private func logLocalStreamFailure(item: AVPlayerItem?, error: Error?) {
         guard currentURL?.host == "127.0.0.1" else { return }
@@ -1749,6 +1828,9 @@ final class VideoPlayerManager {
 
     func cleanup() {
         onLocalStreamFailed = nil
+        onReloadRequested = nil
+        playWatchTask?.cancel()
+        streamMayBeStale = false
         if let hook = onCleanup {
             onCleanup = nil
             hook()

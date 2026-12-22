@@ -32,7 +32,9 @@ import { CaptionOffsetControl } from '../titlesettings/CaptionOffsetControl'
 import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
 import { useRecorderRequest } from '../titlesettings/recorderRequest'
 import { useDockLayout } from './useDockLayout'
-import { torrentioSections } from './sourceMenu'
+import { SourceDetails, torrentioSections } from './sourceMenu'
+import { BandwidthMeter, currentNetwork } from '@/lib/bandwidth'
+import { currentConnection } from '@/lib/recommend'
 import { serverKey } from '@shared/sync'
 
 type Caption =
@@ -89,6 +91,10 @@ export function Player() {
   const video = useRef<HTMLVideoElement>(null)
   const hls = useRef<Hls | null>(null)
   const started = useRef(false)
+  /** Watches how fast a Torrentio file arrives, for the recommended pick (lib/bandwidth.ts). */
+  const meter = useRef<BandwidthMeter | null>(null)
+  /** The file whose full-screen details page is open. */
+  const [detailsIndex, setDetailsIndex] = useState<number | null>(null)
 
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -208,6 +214,7 @@ export function Player() {
     // A Real-Debrid link is still being fetched; the store reloads once it's in.
     if (!v || !source || sourcePending(source)) return
     started.current = false
+    meter.current = source.debrid && source.mbps ? new BandwidthMeter(source.mbps, currentNetwork(), useDebridLink.getState().via === 'tunnel' ? 'tunnel' : 'direct') : null
     setTime(0); setDuration(0); setBuffered(0); setWaiting(true); setHlsTracks([])
     hls.current?.destroy(); hls.current = null
 
@@ -768,7 +775,10 @@ export function Player() {
     ...(p.sources.length > 1 ? [{
       id: 'quality', icon: 'quality' as const, label: p.kind === 'anime' ? 'Quality' : 'Source', value: qualityLabel,
       sections: p.sources.some(s => s.debrid)
-        ? torrentioSections(p.sources, rememberedSource, p.sourceIndex, p.rejected, i => { save(); p.selectSource(i) }, p.capMbps)
+        ? torrentioSections({
+          sources: p.sources, remembered: rememberedSource, selected: p.sourceIndex, rejected: p.rejected, connection: currentConnection(), capMbps: p.capMbps,
+          choose: (i, recommended) => { save(); p.selectSource(i, recommended) }, info: setDetailsIndex
+        })
         : (['sub', 'dub', 'other'] as const).filter(g => grouped[g].length > 0).map(g => ({
           title: g === 'other' ? undefined : g === 'sub' ? 'Subtitled' : 'Dubbed',
           choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
@@ -848,6 +858,7 @@ export function Player() {
           onPause={() => { setPlaying(false); save() }}
           onWaiting={() => setWaiting(true)}
           onPlaying={() => setWaiting(false)}
+          onProgress={e => meter.current?.sample(e.currentTarget)}
           onLoadedMetadata={e => {
             const v = e.currentTarget
             setDuration(v.duration || 0)
@@ -929,6 +940,10 @@ export function Player() {
             ) : <button className="btn btn-primary" onClick={p.reload}>Try again</button>}
           </div>
         </div>
+      )}
+      {detailsIndex !== null && !minimized && p.sources[detailsIndex] && (
+        <SourceDetails stream={p.sources[detailsIndex]} connection={currentConnection()} onClose={() => setDetailsIndex(null)}
+          onPlay={() => { const i = detailsIndex; setDetailsIndex(null); save(); p.selectSource(i, false) }} />
       )}
       {!minimized && <PartyPanel />}
       {zoom.indicator && !minimized && <div key={zoom.indicator.includes('×') ? 'zoom' : zoom.indicator} className="zoom-badge glass-strong" role="status">{zoom.indicator}</div>}

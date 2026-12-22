@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
+import { fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
 
@@ -108,7 +109,34 @@ function soundCases() {
   })
 }
 
-const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases() })
+// ── Source ratings ───────────────────────────────────────────────────
+/** The source list's ratings, connection estimate and recommended order (src/shared/sourceRating.ts). */
+function ratingCases() {
+  const names = [
+    '4K HDR · BluRay · HEVC · DDP · 12.4 GB · Multi-language', '4K · WEB-DL · HEVC · AAC · 9 GB', '1080p · BluRay · H.264 · AAC · 8 GB',
+    '1080p · WEB-DL · HEVC · DDP · 2 GB', '1080p · HDTV · H.264 · 3 GB', '1080p · DVDRip · AV1', '720p · WEB-DL · H.264 · AAC · 1 GB',
+    '720p · BluRay · H.264', '480p · BluRay · H.264 · 700 MB', 'Unknown quality', '1080p · WEB · H.264 · Opus · 4.5 GB'
+  ]
+  const bitrates: (number | null)[] = [null, 0.5, 2, 3.5, 4, 4.01, 6, 8, 9, 15, 15.5, 24, 40]
+  const quality = names.flatMap(name => bitrates.map(mbps => {
+    const r = rateQuality(parseSourceName(name), mbps)
+    return { name, mbps, level: r.level, estimated: r.estimated }
+  }))
+  const parsed = names.map(name => ({ name, facts: parseSourceName(name) }))
+  const speed = bitrates.map(mbps => ({ mbps, level: rateSpeed(mbps) }))
+  const networks: Network[] = ['wifi', 'cellular', 'lowdata']
+  const usable = networks.flatMap(network => [null, 3, 10, 100].map(measured => ({ network, measured, usable: usableMbps(network, measured) })))
+  const fits = [[null, 1], [4, 6], [4.1, 6], [5.3, 8], [5.4, 8], [0, 1]].map(([mbps, u]) => ({ mbps, usable: u, fits: fitsConnection(mbps, u) }))
+  const files = [
+    { name: '4K · BluRay · HEVC · AAC · 20 GB', mbps: 24, preferred: true }, { name: '4K HDR · WEB-DL · HEVC · AAC', mbps: 12 },
+    { name: '1080p · BluRay · H.264 · AAC · 8 GB', mbps: 9 }, { name: '1080p · WEB-DL · HEVC · DDP · 2 GB', mbps: 3.5 },
+    { name: '1080p · WEB-DL · H.264 · AAC', mbps: 3.5, preferred: true }, { name: '720p · WEB-DL · H.264 · 1 GB', mbps: 2 },
+    { name: '1080p · WEB-DL · H.264 · 4 GB', mbps: 5, capped: true }, { name: '1080p · WEB · H.264', mbps: null }
+  ]
+  const order = [1, 4, 6, 10, 25, 100, 1000].map(u => ({ usable: u, order: recommendedOrder(files, u) }))
+  return { parsed, quality, speed, usable, fits, files, order }
+}
+const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases() })
 
 if (process.argv.includes('--write')) {
   writeFileSync(FILE, text)

@@ -139,6 +139,8 @@ export interface SourcePreference {
   server: string
   name: string
   release?: string
+  /** Always play what's recommended for this connection, not one particular file. `name` and `release` stay as the file that was playing. */
+  recommended?: boolean
 }
 
 /** A file the Download page can choose: Torrentio's, including ones Real-Debrid doesn't have yet. */

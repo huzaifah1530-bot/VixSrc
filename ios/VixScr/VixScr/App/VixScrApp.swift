@@ -23,6 +23,8 @@ struct VelaApp: App {
 
     init() {
         let store = AppStore()
+        // The source list's recommended file depends on the network type, so start watching it now.
+        ConnectionMonitor.shared.start()
         DeviceLink.shared.attach(store: store)
         _store = State(initialValue: store)
         _animeViewModel = State(initialValue: AnimeViewModel(store: store))

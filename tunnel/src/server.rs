@@ -478,14 +478,29 @@ struct OpenStream {
     started: Instant,
     started_at: i64,
     bytes: AtomicU64,
+    /// How long Real-Debrid took to start answering this request.
+    first_byte_ms: u64,
+    /// Time spent waiting for Real-Debrid's next chunk, and for the client to take the previous one. Together with
+    /// the first answer they say where a slow stream loses its time.
+    upstream_wait_ms: AtomicU64,
+    client_wait_ms: AtomicU64,
+    /// When the last chunk was handed to the client, in milliseconds since `started`.
+    last_yield_ms: AtomicU64,
 }
 
 impl Drop for OpenStream {
     fn drop(&mut self) {
         self.stat.active.fetch_sub(1, Ordering::Relaxed);
+        let seconds = |ms: u64| ms as f64 / 1000.0;
+        // The admin page's "Latest activity" shows this, so a slow start can be told apart: Real-Debrid slow to answer,
+        // Real-Debrid slow to send, or the client slow to take what was sent.
+        let detail = format!(
+            "{} · Real-Debrid answered in {} ms, waited {:.1}s on Real-Debrid and {:.1}s on the client",
+            self.detail, self.first_byte_ms, seconds(self.upstream_wait_ms.load(Ordering::Relaxed)), seconds(self.client_wait_ms.load(Ordering::Relaxed)),
+        );
         self.analytics.request(Logged {
             ts: self.started_at, pw: self.pw.clone(), device: self.device.take(), ip: self.ip.clone(), kind: "media",
-            detail: Some(self.detail.clone()), status: self.status, bytes: self.bytes.load(Ordering::Relaxed), ms: self.started.elapsed().as_millis() as u64,
+            detail: Some(detail), status: self.status, bytes: self.bytes.load(Ordering::Relaxed), ms: self.started.elapsed().as_millis() as u64,
         });
     }
 }
@@ -510,6 +525,7 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
         .ok_or_else(|| fail(ApiError::new(StatusCode::FORBIDDEN, "password_disabled", "This password has been turned off.")))?;
     let head = *method == Method::HEAD;
     let upstream = s.up.open_media(&claims.u, head, headers).await.map_err(|e| fail(e.into()))?;
+    let answered_in = started.elapsed();
     let status = upstream.status();
     if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
         return Err(fail(ApiError::new(StatusCode::GONE, "link_expired", "Real-Debrid no longer has this link. Open the title again.")));
@@ -538,13 +554,22 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     let guard = OpenStream {
         stat: stat.clone(), analytics: s.analytics.clone(), pw: entry.id.clone(), device, ip: ip.to_string(), detail: name,
         status: status.as_u16(), started, started_at, bytes: AtomicU64::new(0),
+        first_byte_ms: answered_in.as_millis() as u64, upstream_wait_ms: AtomicU64::new(0), client_wait_ms: AtomicU64::new(0), last_yield_ms: AtomicU64::new(0),
     };
     let state = s.clone();
     let id = entry.id.clone();
     let stream = futures_util::stream::unfold((Box::pin(upstream.bytes_stream()), guard), move |(mut chunks, guard)| {
         let (limiter, stat, state, id) = (limiter.clone(), stat.clone(), state.clone(), id.clone());
         async move {
+            // Time since the last chunk went out is the client taking it (the body is only polled when it can write).
+            let since_start = guard.started.elapsed().as_millis() as u64;
+            let last = guard.last_yield_ms.load(Ordering::Relaxed);
+            if last > 0 {
+                guard.client_wait_ms.fetch_add(since_start.saturating_sub(last), Ordering::Relaxed);
+            }
+            let asked = Instant::now();
             let chunk = chunks.next().await?;
+            guard.upstream_wait_ms.fetch_add(asked.elapsed().as_millis() as u64, Ordering::Relaxed);
             // A password turned off or deleted mid-stream ends its streams at the next chunk.
             if state.store.get(&id).is_none_or(|e| !e.enabled) {
                 return None;
@@ -554,6 +579,7 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
                 stat.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                 guard.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             }
+            guard.last_yield_ms.store((guard.started.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
             Some((chunk, (chunks, guard)))
         }
     });

@@ -140,8 +140,8 @@ export function docFromState(prev: SyncDoc | null, now = Date.now()): SyncDoc {
     title: String(o.title ?? ''), start: o.start ?? null, end: o.end ?? null
   }])), p.introOverrides, r => [r.title, r.start ?? null, r.end ?? null])
   doc.sourcePrefs = keyed<SourcePrefRec>(Object.fromEntries(Object.entries(s.sourcePrefs ?? {}).map(([k, x]) => [k, {
-    server: x.server, name: x.name, release: x.release ?? ''
-  }])), p.sourcePrefs, r => [r.server, r.name, r.release ?? ''])
+    server: x.server, name: x.name, release: x.release ?? '', ...(x.recommended ? { recommended: true } : {})
+  }])), p.sourcePrefs, r => [r.server, r.name, r.release ?? '', !!r.recommended])
   doc.downloads = keyed<DownloadRec>(Object.fromEntries(Object.entries(s.downloads ?? {}).map(([k, x]) => [k, {
     type: x.type, tmdbId: x.tmdbId, title: x.title, poster: x.poster, name: x.name,
     ...(x.season !== undefined ? { season: x.season } : {}), ...(x.episodes?.length ? { episodes: x.episodes } : {})
@@ -163,7 +163,7 @@ function applyToStores(doc: SyncDoc) {
   patch.introOverrides = Object.fromEntries(alive(doc.introOverrides ?? []).map(r => [r.key, { title: r.title, start: r.start ?? null, end: r.end ?? null }]))
   // Oldest first, so the newest survive the cap.
   patch.sourcePrefs = Object.fromEntries(alive(doc.sourcePrefs ?? []).sort((a, b) => a.at - b.at).slice(-MAX_SOURCE_PREFS)
-    .map(r => [r.key, { server: r.server, name: r.name, ...(r.release ? { release: r.release } : {}) }]))
+    .map(r => [r.key, { server: r.server, name: r.name, ...(r.release ? { release: r.release } : {}), ...(r.recommended ? { recommended: true } : {}) }]))
   patch.downloads = Object.fromEntries(alive(doc.downloads ?? []).sort((a, b) => a.at - b.at).slice(-MAX_DOWNLOADS)
     .map(r => [r.key, {
       type: r.type, tmdbId: r.tmdbId, title: r.title, poster: r.poster, name: r.name,

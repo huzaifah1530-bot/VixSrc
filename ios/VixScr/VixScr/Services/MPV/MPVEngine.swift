@@ -84,7 +84,9 @@ final class MPVEngine: @unchecked Sendable {
             ("alang", "en,eng,en-US,en-GB"),
             ("user-agent", StreamURLExtractor.userAgent),
             ("cache", "yes"), ("demuxer-max-bytes", "150MiB"), ("demuxer-max-back-bytes", "50MiB"),
-            ("network-timeout", "30"),
+            // A connection that died while the app was away is opened again instead of waited on for half a minute.
+            ("network-timeout", "15"),
+            ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
             ("input-default-bindings", "no"), ("input-vo-keyboard", "no"), ("ytdl", "no"),
             ("audio-fallback-to-null", "yes")
         ]
@@ -173,6 +175,20 @@ final class MPVEngine: @unchecked Sendable {
             var value = 0.0
             guard mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0, value.isFinite else { return nil }
             return value
+        } ?? nil
+    }
+
+    /// How fast data is arriving from the network and how much video is buffered ahead of the playhead.
+    /// `speed` is bytes a second over mpv's own short window; it reads 0 while the cache is not being filled.
+    var cacheStatus: (speed: Double, ahead: Double)? {
+        withHandle { h -> (speed: Double, ahead: Double)? in
+            var ahead = 0.0
+            guard mpv_get_property(h, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &ahead) >= 0, ahead.isFinite else { return nil }
+            var whole: Int64 = 0
+            if mpv_get_property(h, "cache-speed", MPV_FORMAT_INT64, &whole) >= 0 { return (Double(whole), ahead) }
+            var fractional = 0.0
+            if mpv_get_property(h, "cache-speed", MPV_FORMAT_DOUBLE, &fractional) >= 0, fractional.isFinite { return (fractional, ahead) }
+            return nil
         } ?? nil
     }
 

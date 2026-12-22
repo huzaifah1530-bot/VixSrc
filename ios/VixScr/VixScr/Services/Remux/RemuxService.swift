@@ -73,6 +73,11 @@ final class RemuxService: @unchecked Sendable {
         return sessions[id]?.session
     }
 
+    /// Bytes the session has read from the network so far, or nil when it is closed.
+    func downloadedBytes(_ id: String) -> Int64? {
+        session(id: id)?.downloadedBytes
+    }
+
     func close(_ id: String) {
         lock.lock()
         let entry = sessions.removeValue(forKey: id)

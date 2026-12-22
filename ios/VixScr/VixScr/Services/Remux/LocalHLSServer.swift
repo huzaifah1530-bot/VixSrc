@@ -134,6 +134,13 @@ final class LocalHLSServer: @unchecked Sendable {
         return true
     }
 
+    /// Whether the server is running and answers a request of its own. iOS can take a listener away while the app is
+    /// in the background without telling anyone; a player asking a port that no longer answers just sits there.
+    func isAnswering() async -> Bool {
+        guard let port = runningPort() else { return false }
+        return await answers(on: port)
+    }
+
     private func dropRunning() {
         lock.lock()
         let box = listenerBox

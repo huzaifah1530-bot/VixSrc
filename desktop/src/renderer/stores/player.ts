@@ -9,6 +9,7 @@ import { useLibrary } from './library'
 import { toast } from './ui'
 import { animeSlug, runtimeMinutes, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
+import { recommendedIndex } from '@/lib/recommend'
 import { capMessage, exceedsCap } from '@shared/tunnel'
 import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 import { titleSettingsOf } from './titleSettings'
@@ -64,7 +65,8 @@ interface PlayerState {
   playTmdb: (item: MediaItem, tv?: TvContext | null, serverIndex?: number) => void
   playAnime: (item: MediaItem, details: AnimeDetails, episode: AnimeEpisode, serverIndex?: number, slugs?: Record<number, string>) => void
   selectServer: (index: number) => void
-  selectSource: (index: number) => void
+  /** `recommended`: the Recommended row was picked, so the title stays on whatever is recommended. */
+  selectSource: (index: number, recommended?: boolean) => void
   rejectCurrent: (reason?: string) => void
   adoptSniffed: (url: string, referer?: string) => void
   reload: () => void
@@ -103,18 +105,24 @@ export const NOT_CACHED = 'Real-Debrid doesn’t have this yet. Download it, or 
 const sourcePrefKey = (item: MediaItem) => `${item.type}:${item.tmdbId}`
 
 export const usePlayer = create<PlayerState>((set, get) => {
-  /** The source closest to the one last chosen for this title on this server, else the top one. */
+  /**
+   * Torrentio files: what's recommended for this connection when the title is set to that (or nothing was chosen
+   * yet), else the file closest to the one last chosen for this title on this server. Other lists start on the top one.
+   */
   const preferredIndex = (sources: ResolvedStream[]) => {
     const { item, kind, serverIndex } = get()
     const server = useSettings.getState().servers[serverIndex]
     const pref = item ? useSettings.getState().sourcePrefs?.[sourcePrefKey(item)] : undefined
-    const wanted = !item || kind !== 'tmdb' || !server || pref?.server !== serverKey(server.base) ? 0 : Math.max(0, closestSource(sources, pref))
+    const mine = !!pref && !!server && pref.server === serverKey(server.base) ? pref : undefined
+    const recommended = kind === 'tmdb' && sources.some(s => s.debrid) && (!mine || mine.recommended) ? recommendedIndex(sources) : -1
+    const wanted = recommended >= 0 ? recommended
+      : !item || kind !== 'tmdb' || !server || !mine ? 0 : Math.max(0, closestSource(sources, mine))
     // A file the tunnel password's cap rules out is never picked for the viewer.
     return sources[wanted]?.capped ? Math.max(0, sources.findIndex(s => !s.capped)) : wanted
   }
 
-  /** The viewer chose `source`: remember it for this movie / show. */
-  const rememberSource = (source: ResolvedStream) => {
+  /** The viewer chose `source`: remember it for this movie / show (`recommended`: they chose the Recommended row). */
+  const rememberSource = (source: ResolvedStream, recommended = false) => {
     const { item, kind, serverIndex } = get()
     const server = useSettings.getState().servers[serverIndex]
     if (!item || kind !== 'tmdb' || !server) return
@@ -122,7 +130,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const prefs = { ...useSettings.getState().sourcePrefs }
     delete prefs[key]
     // The server's address, not its id: ids differ between devices before they first sync.
-    prefs[key] = { server: serverKey(server.base), name: source.name, ...(source.release ? { release: source.release.slice(0, 1000) } : {}) }
+    prefs[key] = { server: serverKey(server.base), name: source.name, ...(source.release ? { release: source.release.slice(0, 1000) } : {}), ...(recommended ? { recommended: true } : {}) }
     // Oldest first in insertion order: keep the most recent ones.
     const keys = Object.keys(prefs)
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_SOURCE_PREFS))) delete prefs[k]
@@ -338,14 +346,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
     },
 
-    selectSource: index => {
+    selectSource: (index, recommended = false) => {
       const s = get().sources[index]
       if (!s) return
       const cap = get().capMbps
       if (s.capped && cap !== null) { toast(capMessage(cap)); return }
       if (s.audio) preferredAudio = s.audio
       if (s.quality) preferredQuality = s.quality
-      rememberSource(s)
+      rememberSource(s, recommended)
       set({ resumeAt: resumeFor(get().progressId) })
       loadSource(index)
     },

@@ -225,7 +225,8 @@ async function overview() {
     h('div', { class: 'grid kpis' },
       kpi('Requests', fmtNum(s.totals.requests), fmtNum(s.totals.denied) + ' refused', s.series.requests),
       kpi('Data sent', fmtBytes(s.totals.bytes), 'in this period', s.series.bytes),
-      kpi('Streaming now', String(live), live ? fmtMbps(liveSpeed) : 'nobody', s.series.streams),
+      // The line is the bandwidth over the period (the number under the count is the speed right now), not the stream count.
+      kpi('Streaming now', String(live), live ? fmtMbps(liveSpeed) : 'nobody', s.series.bytes.map(v => mbps(v, b))),
       kpi('Devices', fmtNum(s.totals.devices), 'seen in this period'),
       kpi('IP addresses', fmtNum(s.totals.ips), 'seen in this period')),
     h('div', { class: 'sec' }, 'Traffic', h('span', { class: 'n' }, '4 panels')),

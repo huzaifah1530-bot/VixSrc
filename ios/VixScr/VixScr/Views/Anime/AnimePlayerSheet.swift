@@ -139,7 +139,7 @@ struct AnimePlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.nativeSources.enumerated().map {
-            PlayerOptions.Choice(id: $0.offset, title: $0.element.quality ?? $0.element.name,
+            PlayerOptions.Choice(id: String($0.offset), index: $0.offset, title: $0.element.quality ?? $0.element.name,
                                  section: $0.element.audio == "Dub" ? "Dubbed" : "Subtitled")
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
