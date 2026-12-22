@@ -938,7 +938,7 @@ final class CatalogViewModel {
     /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
     var sourceMenuEntries: [SourceMenuEntry] {
         let connection = Bandwidth.snapshot()
-        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)|\(connection.kind.rawValue)|\(connection.route.rawValue)|\(Int(connection.usable))"
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)|\(connection.kind.rawValue)|\(connection.route.rawValue)|\(Int(connection.usable))|\(connection.hdrDisplay)"
         if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
         var remembered: SourcePreference?
         if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
@@ -1118,6 +1118,7 @@ final class CatalogViewModel {
                 artworkURL: selected?.posterURL
             )
         }
+        scheduleBandwidthProbe(for: source)
         // Torrentio files: if the app was away and the connection died, play opens the file again.
         if remux != nil || source.usesMPV {
             playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
@@ -1132,6 +1133,22 @@ final class CatalogViewModel {
         configureIntroSkip(progressID: progressID)
     }
 
+    /// Measures the connection a few seconds after a Torrentio file starts, with a short test download of that file
+    /// (see `Bandwidth`). The source list then picks the best file the connection carries, from the next title on.
+    @ObservationIgnored private var bandwidthProbeTask: Task<Void, Never>?
+    private func scheduleBandwidthProbe(for source: StreamURLExtractor.ResolvedStream) {
+        bandwidthProbeTask?.cancel()
+        bandwidthProbeTask = nil
+        guard source.usesMPV, source.url.scheme?.hasPrefix("http") == true else { return }
+        let url = source.url
+        let headers = source.requestHeaders
+        bandwidthProbeTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            // Still the file that is playing.
+            guard !Task.isCancelled, let self, self.currentNativeVideoURL == url else { return }
+            await Bandwidth.measureIfStale(url: url, headers: headers)
+        }
+    }
     /// TheIntroDB lookup for TMDB TV episodes (TMDB id + TMDB numbering).
     private func configureIntroSkip(progressID: String) {
         let store = store

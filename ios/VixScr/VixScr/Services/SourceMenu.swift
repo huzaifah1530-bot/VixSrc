@@ -70,7 +70,7 @@ enum SourceMenu {
 
     /// Indexes of `sources`, most recommended first; files over a tunnel password's cap are left out.
     static func recommendedOrder(_ sources: [StreamURLExtractor.ResolvedStream], connection: Bandwidth.Snapshot) -> [Int] {
-        SourceRating.recommendedOrder(rankInputs(sources), usable: connection.usable)
+        SourceRating.recommendedOrder(rankInputs(sources), usable: connection.usable, kind: connection.kind, hdrDisplay: connection.hdrDisplay)
     }
 
     /// The file recommended for this connection, if any file can be played.

@@ -33,7 +33,7 @@ import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDial
 import { useRecorderRequest } from '../titlesettings/recorderRequest'
 import { useDockLayout } from './useDockLayout'
 import { SourceDetails, torrentioSections } from './sourceMenu'
-import { BandwidthMeter, currentNetwork } from '@/lib/bandwidth'
+import { measureIfStale } from '@/lib/bandwidth'
 import { currentConnection } from '@/lib/recommend'
 import { serverKey } from '@shared/sync'
 
@@ -91,8 +91,8 @@ export function Player() {
   const video = useRef<HTMLVideoElement>(null)
   const hls = useRef<Hls | null>(null)
   const started = useRef(false)
-  /** Watches how fast a Torrentio file arrives, for the recommended pick (lib/bandwidth.ts). */
-  const meter = useRef<BandwidthMeter | null>(null)
+  /** The pending speed test for the Torrentio file that is playing (lib/bandwidth.ts). */
+  const speedTest = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** The file whose full-screen details page is open. */
   const [detailsIndex, setDetailsIndex] = useState<number | null>(null)
 
@@ -214,7 +214,7 @@ export function Player() {
     // A Real-Debrid link is still being fetched; the store reloads once it's in.
     if (!v || !source || sourcePending(source)) return
     started.current = false
-    meter.current = source.debrid && source.mbps ? new BandwidthMeter(source.mbps, currentNetwork(), useDebridLink.getState().via === 'tunnel' ? 'tunnel' : 'direct') : null
+    if (speedTest.current) { clearTimeout(speedTest.current); speedTest.current = null }
     setTime(0); setDuration(0); setBuffered(0); setWaiting(true); setHlsTracks([])
     hls.current?.destroy(); hls.current = null
 
@@ -858,7 +858,6 @@ export function Player() {
           onPause={() => { setPlaying(false); save() }}
           onWaiting={() => setWaiting(true)}
           onPlaying={() => setWaiting(false)}
-          onProgress={e => meter.current?.sample(e.currentTarget)}
           onLoadedMetadata={e => {
             const v = e.currentTarget
             setDuration(v.duration || 0)
@@ -868,7 +867,18 @@ export function Player() {
           onDurationChange={e => setDuration(e.currentTarget.duration || 0)}
           onTimeUpdate={e => {
             const v = e.currentTarget
-            if (!started.current && v.currentTime > 0.2) started.current = true
+            if (!started.current && v.currentTime > 0.2) {
+              started.current = true
+              // Once it is playing (so the test doesn't slow the start), find out what the connection can carry: a short
+              // test download of this file, if it wasn't measured lately. It decides which file is recommended next time.
+              const playing = source
+              if (playing?.debrid && !speedTest.current) {
+                speedTest.current = setTimeout(() => {
+                  speedTest.current = null
+                  if (usePlayer.getState().sources[usePlayer.getState().sourceIndex]?.id === playing.id) void measureIfStale(playing.id, useDebridLink.getState().via === 'tunnel' ? 'tunnel' : 'direct')
+                }, 6000)
+              }
+            }
             setTime(v.currentTime)
             if (caption.kind === 'hls') {
               const lines: string[] = []

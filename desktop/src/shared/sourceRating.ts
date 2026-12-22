@@ -87,23 +87,38 @@ export function rateSpeed(mbps: number | null | undefined): Level | null {
   return mbps <= 4 ? 4 : mbps <= 8 ? 3 : mbps <= 15 ? 2 : 1
 }
 
-/** What a connection is assumed to give before anything has been measured. */
+export type Route = 'direct' | 'tunnel'
+
+/** What a connection is assumed to give, in Mbps, before it has been measured. */
 export const DEFAULT_MBPS: Record<Network, number> = { wifi: 50, cellular: 10, lowdata: 4 }
+/** Through a Vela Tunnel the limit is the upload speed at home, which is often modest: assume less until it is measured. */
+export const TUNNEL_DEFAULT_MBPS = 20
 /** The share of the connection one stream may count on: mobile data and Low Data Mode swing more than Wi-Fi. */
 export const SHARE: Record<Network, number> = { wifi: 0.8, cellular: 0.6, lowdata: 0.6 }
 /** A file's average bitrate understates its busy scenes. */
 export const PEAK_FACTOR = 1.5
+/** The most average bitrate worth recommending where data costs something: a 25 Mbps file is over 11 GB an hour. */
+export const DATA_CAP_MBPS: Record<Network, number> = { wifi: Infinity, cellular: 6, lowdata: 3 }
 
-/** Mbps of file bitrate (peak included) the connection can carry. `measured` is what playback saw, if anything. */
-export function usableMbps(network: Network, measured?: number | null): number {
-  const base = measured && Number.isFinite(measured) && measured > 0 ? measured : DEFAULT_MBPS[network]
+export function defaultMbps(network: Network, route: Route = 'direct'): number {
+  return route === 'tunnel' ? Math.min(DEFAULT_MBPS[network], TUNNEL_DEFAULT_MBPS) : DEFAULT_MBPS[network]
+}
+
+/** Mbps of file bitrate (busy scenes included) the connection can carry. `measured` is what a test download saw, if anything. */
+export function usableMbps(network: Network, measured?: number | null, route: Route = 'direct'): number {
+  const base = measured && Number.isFinite(measured) && measured > 0 ? measured : defaultMbps(network, route)
   return base * SHARE[network]
 }
 
-/** Whether a file with this average bitrate is expected to play without stalling. Unknown bitrates are given the benefit of the doubt. */
-export function fitsConnection(mbps: number | null | undefined, usable: number): boolean {
+/** The biggest average bitrate that is recommended: what the connection carries smoothly, and no more than data is worth spending on. */
+export function budgetMbps(network: Network, usable: number): number {
+  return Math.min(usable / PEAK_FACTOR, DATA_CAP_MBPS[network])
+}
+
+/** Whether a file with this average bitrate is within the budget. Unknown bitrates are given the benefit of the doubt. */
+export function fitsConnection(mbps: number | null | undefined, usable: number, network: Network = 'wifi'): boolean {
   if (mbps === null || mbps === undefined || !Number.isFinite(mbps) || mbps <= 0) return true
-  return mbps * PEAK_FACTOR <= usable
+  return mbps <= budgetMbps(network, usable)
 }
 
 export interface RankInput {
@@ -115,22 +130,48 @@ export interface RankInput {
   preferred?: boolean
 }
 
+/** What the choice depends on besides the files. */
+export interface RankContext {
+  network: Network
+  /** The screen can show HDR properly. On one that can't, HDR looks washed out. */
+  hdrDisplay: boolean
+}
+
+const HEIGHT_STEPS = [480, 720, 1080, 2160]
+
+/** The resolution a file counts as: HDR on a screen that can't show it looks washed out, so it counts one step lower. */
+export function effectiveHeight(facts: SourceFacts, hdrDisplay: boolean): number {
+  if (!facts.hdr || hdrDisplay) return facts.height
+  const step = HEIGHT_STEPS.indexOf(facts.height)
+  return step > 0 ? HEIGHT_STEPS[step - 1] : facts.height
+}
+
 /**
- * Indexes of `items`, most recommended first (capped files left out). Files that fit the connection come first,
- * the biggest picture first (4K above 1080p and so on), then the better-rated one, then the one that suits the
- * player, then the lighter file. Files that don't fit follow, the nearest to fitting first.
+ * Indexes of `items`, most recommended first (capped files left out): the best picture that stays within the
+ * connection's budget. Files that are within it come first, the biggest picture first (4K above 1080p and so on, with
+ * HDR on a screen without HDR counted a step lower), then the better rated, then the one that suits the player, then
+ * the lighter file. AV1 goes last: many devices decode it in software. Files over the budget follow, the lightest first.
  */
-export function recommendedOrder(items: RankInput[], usable: number): number[] {
+export function recommendedOrder(items: RankInput[], usable: number, ctx: RankContext = { network: 'wifi', hdrDisplay: true }): number[] {
   const rows = items.map((item, index) => {
     const facts = parseSourceName(item.name)
-    return { index, item, facts, quality: rateQuality(facts, item.mbps).level, fits: fitsConnection(item.mbps, usable), mbps: item.mbps && item.mbps > 0 && Number.isFinite(item.mbps) ? item.mbps : Infinity }
+    return {
+      index, item, facts,
+      quality: rateQuality(facts, item.mbps).level,
+      fits: fitsConnection(item.mbps, usable, ctx.network),
+      height: effectiveHeight(facts, ctx.hdrDisplay),
+      washedOut: facts.hdr && !ctx.hdrDisplay,
+      avoid: facts.codec === 'AV1',
+      mbps: item.mbps && item.mbps > 0 && Number.isFinite(item.mbps) ? item.mbps : Infinity,
+    }
   }).filter(r => !r.item.capped)
   rows.sort((a, b) => {
+    if (a.avoid !== b.avoid) return a.avoid ? 1 : -1
     if (a.fits !== b.fits) return a.fits ? -1 : 1
     if (!a.fits) return a.mbps - b.mbps || a.index - b.index
-    return b.facts.height - a.facts.height
+    return b.height - a.height
       || b.quality - a.quality
-      || Number(a.facts.hdr) - Number(b.facts.hdr)
+      || Number(a.washedOut) - Number(b.washedOut)
       || Number(!!b.item.preferred) - Number(!!a.item.preferred)
       || a.mbps - b.mbps
       || a.index - b.index

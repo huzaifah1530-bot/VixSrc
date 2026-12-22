@@ -13,6 +13,7 @@ import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/re
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
+import { measureThroughput } from '../net/throughput'
 
 const BASE = 'https://torrentio.strem.fun'
 // Remuxes are huge and carry TrueHD/DTS; Dolby Vision-only, 3D and cam
@@ -92,7 +93,7 @@ export async function setTunnelConnection(address: unknown, password: unknown): 
   const status = await saveTunnel(address, password)
   token = null
   if (existsSync(tokenPath())) unlinkSync(tokenPath())
-  links.clear()
+  forgetLinks()
   return status
 }
 
@@ -104,14 +105,14 @@ export async function setDebridToken(raw: unknown): Promise<DebridStatus> {
   writeFileSync(tokenPath(), safeStorage.encryptString(key))
   token = key
   clearTunnel() // one way of reaching Real-Debrid at a time
-  links.clear()
+  forgetLinks()
   return { ...status, via: 'key' }
 }
 
 export function clearDebridToken(): void {
   token = null
   clearTunnel()
-  links.clear()
+  forgetLinks()
   if (existsSync(tokenPath())) unlinkSync(tokenPath())
 }
 
@@ -120,6 +121,9 @@ interface TorrentioStream { name?: string; title?: string; url?: string; behavio
 
 /** Opaque source id → Torrentio /resolve/ URL. Replaced on every lookup. */
 const links = new Map<string, { link: string; format: ResolvedStream['format']; release: string }>()
+/** The Real-Debrid (or tunnel) file each id was last resolved to, for the speed test. */
+const resolvedFiles = new Map<string, string>()
+function forgetLinks() { links.clear(); resolvedFiles.clear() }
 
 // Third-party subtitles (SubDL, OpenSubtitles) for this lookup, listed best match for the playing file first.
 let thirdParty: ThirdPartyCandidates = { open: [], subdl: [] }
@@ -231,7 +235,7 @@ export async function torrentioStreams(imdbId: unknown, season: unknown, episode
   const json = (await res.json().catch(() => ({}))) as { streams?: TorrentioStream[] }
   thirdParty = await subs
 
-  links.clear()
+  forgetLinks()
   const seen = new Set<string>()
   const all = (json.streams ?? [])
     .map((st, i) => ({ st, d: describe(st, i) }))
@@ -325,6 +329,7 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
   // converts just the audio into a local HLS stream.
   focusFile(target.href)
+  resolvedFiles.set(String(id), target.href)
   const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
   if (!ffmpegDir()) return { url: target.href, format: entry.format, subtitles: external }
   let plan: PlaybackPlan
@@ -350,3 +355,13 @@ export function directFileFor(url: string): string | null {
 
 /** The player moved off Torrentio: stop any local conversion. */
 export function torrentioRelease(): void { lastDirect = null; closeRemux() }
+
+/**
+ * A short test download of the file that was resolved for `id` (a few megabytes from the middle of it), to find out
+ * what the connection to Real-Debrid, or through the tunnel, can carry. Mbps, or null when it couldn't be done.
+ */
+export async function torrentioProbe(id: unknown): Promise<number | null> {
+  const file = typeof id === 'string' ? resolvedFiles.get(id) : undefined
+  if (!file) return null
+  return measureThroughput(file, { headers: { 'User-Agent': DESKTOP_UA } })
+}

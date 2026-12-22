@@ -107,18 +107,27 @@ struct SourceDetailView: View {
                     heading("Speed")
                     if let speed = model.speed, let mbps = model.mbps {
                         Text(SourceRating.speedWords[speed - 1]).bold() + Text(" (\(speed) of 4). \(speedText)")
-                        let fits = SourceRating.fits(mbps, usable: model.connection.usable)
-                        let basis = model.connection.measured.map { "from \(mbpsText($0)) measured while playing" }
-                            ?? "a typical figure: nothing has been measured yet"
+                        let fits = SourceRating.fits(mbps, usable: model.connection.usable, kind: model.connection.kind)
+                        let basis = model.connection.measured.map { "a test download measured about \(mbpsText($0))" }
+                            ?? "nothing has been measured yet, so a typical figure is assumed"
+                        let dataNote = model.connection.kind == .wifi ? "" : " (mobile data is also kept to files worth the data)"
                         Text("Averages \(mbpsText(mbps)); busy scenes can reach about \(mbpsText(mbps * SourceRating.peakFactor)). "
-                             + "Your connection (\(networkName)\(model.connection.route == .tunnel ? ", through your tunnel" : "")) is counted on for about "
-                             + "\(mbpsText(model.connection.usable)), \(basis). "
-                             + (fits ? "This file fits." : "This file is above that, so it may stall."))
+                             + "On \(networkName)\(model.connection.route == .tunnel ? " through your tunnel" : ""), \(basis), "
+                             + "which carries files up to about \(mbpsText(model.connection.budget))\(dataNote). "
+                             + (fits ? "This file is within that." : "This file is above that, so it may stall."))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Text("The bitrate isn\u{2019}t known for this file (the title\u{2019}s length is needed to work it out), so it can\u{2019}t be rated for speed.")
                     }
 
+                    if model.facts.hdr, !model.connection.hdrDisplay {
+                        Text("HDR looks washed out on a screen that isn\u{2019}t showing HDR, so this file is ranked a resolution step lower than its label says.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if model.facts.codec == "AV1" {
+                        Text("AV1 needs a lot of work to decode on many devices, so it is only recommended when nothing else is there.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     heading("Player")
                     Text(playerText)
                     Text(segmentsText).font(.footnote).foregroundStyle(.secondary)

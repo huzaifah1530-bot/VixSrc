@@ -1,20 +1,26 @@
-// What this computer's connection has been seen to deliver while a Torrentio file played, kept apart for each
-// network type and for the tunnel and a direct Real-Debrid link (a tunnel can't be faster than the home upload
-// behind it). The source list uses it to pick the recommended file; until something has played, it assumes a
-// default for the network type (shared/sourceRating.ts). Stays on this computer.
+// What this computer's connection to Real-Debrid (or to the Vela Tunnel) has been measured to carry, kept apart for
+// each network type and for the tunnel and a direct link (a tunnel can't be faster than the home upload behind it).
+// The source list uses it to pick the recommended file; until something has been measured it assumes a typical
+// figure for the network type (shared/sourceRating.ts). Stays on this computer.
+//
+// It is measured with a short test download of the file that is playing (main/net/throughput.ts), not read off the
+// player: while a video plays the player only tops up what was watched, so its buffer grows at the video's own bitrate
+// whatever the connection could do.
 import { create } from 'zustand'
-import type { Network } from '@shared/sourceRating'
+import type { Network, Route } from '@shared/sourceRating'
 
-export type Route = 'tunnel' | 'direct'
+export type { Route } from '@shared/sourceRating'
 interface Entry { mbps: number; at: number }
 
-const STORAGE_KEY = 'vela_bandwidth'
+const STORAGE_KEY = 'vela_bandwidth_v2'
 /** A measurement this old no longer says much about the connection. */
 const MAX_AGE_MS = 30 * 24 * 3600_000
-/** How much of a new sample goes into the running figure. */
-const WEIGHT = 0.3
-/** Samples outside this range are noise (a stalled read, a cached chunk). */
-const MIN_MBPS = 0.3
+/** How long a measurement is trusted before the next test download. */
+export const REMEASURE_AFTER_MS = 10 * 60_000
+/** How much of a new measurement goes into the running figure: a connection changes, so recent counts for a lot. */
+const WEIGHT = 0.5
+/** Figures outside this range are noise. */
+const MIN_MBPS = 0.1
 const MAX_MBPS = 2000
 
 const keyFor = (network: Network, route: Route) => `${network}|${route}`
@@ -30,6 +36,8 @@ interface BandwidthState {
   entries: Record<string, Entry>
   /** The running figure for this network and route, or null when there is none (or it's old). */
   measured: (network: Network, route: Route) => number | null
+  /** How long ago it was measured, or Infinity. */
+  ageMs: (network: Network, route: Route) => number
   record: (network: Network, route: Route, mbps: number) => void
 }
 
@@ -38,6 +46,10 @@ export const useBandwidth = create<BandwidthState>((set, get) => ({
   measured: (network, route) => {
     const e = get().entries[keyFor(network, route)]
     return e && Date.now() - e.at < MAX_AGE_MS ? e.mbps : null
+  },
+  ageMs: (network, route) => {
+    const e = get().entries[keyFor(network, route)]
+    return e ? Date.now() - e.at : Infinity
   },
   record: (network, route, mbps) => {
     if (!Number.isFinite(mbps) || mbps < MIN_MBPS || mbps > MAX_MBPS) return
@@ -59,36 +71,22 @@ export function currentNetwork(): Network {
   return 'wifi'
 }
 
+/** Whether the screen shows HDR properly (an HDR display with HDR switched on). On a normal screen HDR looks washed out. */
+export function hdrDisplay(): boolean {
+  try { return window.matchMedia('(dynamic-range: high)').matches } catch { return false }
+}
+
+let measuring = false
 /**
- * Watches one playback and records how fast the file arrives. Every few seconds it compares how far the buffer
- * grew with the file's average bitrate. Only seconds when the player is actually downloading count: with a
- * well-filled buffer the browser stops reading, and that says nothing about the connection.
+ * Measures the connection with a short test download of the file that is playing, unless it was measured lately for
+ * this network and route. Does nothing if a measurement is already running.
  */
-export class BandwidthMeter {
-  private lastEnd = -1
-  private lastAt = 0
-
-  constructor(private fileMbps: number, private network: Network, private route: Route) {}
-
-  /** Call from the video's `progress` event. */
-  sample(video: HTMLVideoElement) {
-    const now = performance.now()
-    let end = -1
-    for (let i = 0; i < video.buffered.length; i++) {
-      if (video.buffered.start(i) <= video.currentTime + 0.5 && video.buffered.end(i) >= video.currentTime) end = video.buffered.end(i)
-    }
-    const ahead = end - video.currentTime
-    // No data at the playhead, or a full buffer: nothing to learn.
-    if (end < 0 || ahead > 25) { this.lastEnd = -1; return }
-    // First look, or the playhead jumped: start again from here.
-    if (this.lastEnd < 0 || end < this.lastEnd - 0.5) { this.lastEnd = end; this.lastAt = now; return }
-    const seconds = (now - this.lastAt) / 1000
-    const gained = end - this.lastEnd
-    if (seconds < 4) return
-    this.lastEnd = end
-    this.lastAt = now
-    // Nothing arrived: the server may have been busy making the next piece, which says little about the connection.
-    if (gained <= 0) return
-    useBandwidth.getState().record(this.network, this.route, (gained * this.fileMbps) / seconds)
-  }
+export async function measureIfStale(sourceId: string, route: Route): Promise<void> {
+  const network = currentNetwork()
+  if (measuring || useBandwidth.getState().ageMs(network, route) < REMEASURE_AFTER_MS) return
+  measuring = true
+  try {
+    const mbps = await window.vela.torrentio.probe(sourceId)
+    if (mbps) useBandwidth.getState().record(network, route, mbps)
+  } catch { /* nothing measured this time */ } finally { measuring = false }
 }

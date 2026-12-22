@@ -143,12 +143,12 @@ export function torrentioSections(input: SourceListInput): MenuSection[] {
     disabled: rejected.includes(sources[i].url), muted: !!sources[i].capped, onSelect: () => choose(i, recommended), info: () => info(i)
   })
   const sections: MenuSection[] = []
-  const order = recommendedIndexes(sources, connection.usable)
+  const order = recommendedIndexes(sources, connection)
   const top = order[0]
   if (top !== undefined) {
     sections.push({
       title: 'Recommended',
-      note: `For ${connection.network === 'wifi' ? 'Wi\u2011Fi' : connection.network === 'cellular' ? 'mobile data' : 'Low Data Mode'}${connection.measured ? ` (about ${formatMbps(connection.measured)} measured)` : ''}. Pick it and every episode uses what's recommended.`,
+      note: `For ${connection.network === 'wifi' ? 'Wi\u2011Fi' : connection.network === 'cellular' ? 'mobile data' : 'Low Data Mode'}${connection.route === 'tunnel' ? ' through your tunnel' : ''}: ${connection.measured ? `about ${formatMbps(connection.measured)} measured` : 'not measured yet'}, so files up to ${formatMbps(connection.budget)} are considered. Pick it and every episode uses what's recommended.`,
       choices: [make('recommended', top, stickyRecommended, true)]
     })
   }
@@ -189,7 +189,7 @@ export function SourceDetails({ stream, connection, onPlay, onClose }: {
   const quality = rateQuality(facts, stream.mbps)
   const speed = rateSpeed(stream.mbps)
   const peak = stream.mbps ? stream.mbps * PEAK_FACTOR : null
-  const fits = fitsConnection(stream.mbps, connection.usable)
+  const fits = fitsConnection(stream.mbps, connection.usable, connection.network)
   const converted = /\b(DDP|DD\+|E-?AC-?3|AC-?3|DTS|TrueHD|Atmos)\b/i.test(stream.name)
   return (
     <div className="source-details glass-strong" role="dialog" aria-modal="true" aria-label={`Details of ${facts.resolution} file`}>
@@ -222,10 +222,10 @@ export function SourceDetails({ stream, connection, onPlay, onClose }: {
           <>
             <p><strong>{SPEED_WORDS[speed - 1]}</strong> ({speed} of 4). {SPEED_TEXT[speed]}</p>
             <p className="muted">
-              Averages {formatMbps(stream.mbps!)}; busy scenes can reach about {formatMbps(peak!)}. Your connection ({networkName(connection.network)}
-              {connection.route === 'tunnel' ? ', through your tunnel' : ''}) is counted on for about {formatMbps(connection.usable)}
-              {connection.measured ? `, from ${formatMbps(connection.measured)} measured while playing` : ' (a typical figure: nothing has been measured yet)'}.
-              {' '}{fits ? 'This file fits.' : 'This file is above that, so it may stall.'}
+              Averages {formatMbps(stream.mbps!)}; busy scenes can reach about {formatMbps(peak!)}. On {networkName(connection.network)}
+              {connection.route === 'tunnel' ? ' through your tunnel' : ''}, {connection.measured ? `a test download measured about ${formatMbps(connection.measured)}` : 'nothing has been measured yet, so a typical figure is assumed'},
+              which carries files up to about {formatMbps(connection.budget)}{connection.network !== 'wifi' ? ' (mobile data is also kept to files worth the data)' : ''}.
+              {' '}{fits ? 'This file is within that.' : 'This file is above that, so it may stall.'}
             </p>
           </>
         ) : <p>The bitrate isn&rsquo;t known for this file (the title&rsquo;s length is needed to work it out), so it can&rsquo;t be rated for speed.</p>}
@@ -233,6 +233,8 @@ export function SourceDetails({ stream, connection, onPlay, onClose }: {
         <h3>File</h3>
         <p className="muted source-details-release">{stream.release || stream.name}</p>
         <p className="muted">{converted ? `The ${facts.audio} sound isn\u2019t something this player decodes, so it is converted to AAC while it plays.` : 'Sound plays as it is in the file.'}</p>
+        {facts.hdr && !connection.hdrDisplay && <p className="muted">HDR looks washed out on a screen that isn&rsquo;t showing HDR, so this file is ranked a resolution step lower than its label says.</p>}
+        {facts.codec === 'AV1' && <p className="muted">AV1 needs a lot of work to decode on many devices, so it is only recommended when nothing else is there.</p>}
         {facts.multiLanguage && <p className="muted">Several languages: the first track may not be English.</p>}
         {stream.capped && <p className="source-details-warning">This file is above your tunnel password&rsquo;s streaming limit, so it can&rsquo;t be played.</p>}
       </div>

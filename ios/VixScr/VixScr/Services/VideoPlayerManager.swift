@@ -31,9 +31,6 @@ final class VideoPlayerManager {
     private(set) var mpvVideoSize: CGSize = .zero
     @ObservationIgnored private var mpvGeneration = 0
     @ObservationIgnored private var mpvTickTask: Task<Void, Never>?
-    /// mpv's download speed, summed over a few seconds of readings for `Bandwidth` (see `sampleMPVThroughput`).
-    @ObservationIgnored private var mpvSpeedSum = 0.0
-    @ObservationIgnored private var mpvSpeedCount = 0
     @ObservationIgnored private var mpvEnded = false
 
     /// A file plays through mpv rather than AVPlayer.
@@ -626,8 +623,6 @@ final class VideoPlayerManager {
         setupAudioSession()
 
         mpvGeneration += 1
-        mpvSpeedSum = 0
-        mpvSpeedCount = 0
         let generation = mpvGeneration
         let view = MPVVideoView()
         let engine = MPVEngine(layer: view.metalLayer) { [weak self] event in
@@ -657,21 +652,8 @@ final class VideoPlayerManager {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, self.mpvGeneration == generation else { return }
                 if let t = self.mpv?.timePosition { self.tick(t) }
-                self.sampleMPVThroughput()
             }
         }
-    }
-
-    /// Tells `Bandwidth` how fast mpv's file arrives, every five seconds or so. Only readings taken while mpv is
-    /// filling its buffer count: with plenty buffered ahead it stops reading, which says nothing about the connection.
-    private func sampleMPVThroughput() {
-        guard let status = mpv?.cacheStatus, status.ahead < 25, status.speed > 0 else { return }
-        mpvSpeedSum += status.speed
-        mpvSpeedCount += 1
-        guard mpvSpeedCount >= 20 else { return }
-        Bandwidth.record(mbps: mpvSpeedSum / Double(mpvSpeedCount) * 8 / 1_000_000)
-        mpvSpeedSum = 0
-        mpvSpeedCount = 0
     }
 
     private func handleMPV(_ event: MPVEvent, generation: Int) {

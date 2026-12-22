@@ -9,6 +9,8 @@ import Foundation
 ///   Usable        Mbps the viewer can count on, from the network type and what playback has measured
 ///   Recommended   the file that fits the usable speed and looks best
 
+/// How the file reaches the phone: through the user's Vela Tunnel, or straight from Real-Debrid.
+enum StreamRoute: String, Sendable { case tunnel, direct }
 /// What the device is on. `lowData` is Low Data Mode or a constrained network.
 enum ConnectionKind: String, Sendable, Codable {
     case wifi, cellular, lowData = "lowdata"
@@ -58,19 +60,30 @@ enum SourceRating {
     /// HEVC and AV1 keep the same picture at a lower bitrate, so their bitrate counts for more.
     private static let codecFactor: [String: Double] = ["H.264": 1, "HEVC": 1.4, "AV1": 1.7]
 
-    /// What a connection is assumed to give before anything has been measured.
-    static func defaultMbps(_ kind: ConnectionKind) -> Double {
+    /// What a connection is assumed to give before anything has been measured. Through a Vela Tunnel the limit is the
+    /// upload speed at home, which is often modest, so less is assumed there.
+    static func defaultMbps(_ kind: ConnectionKind, route: StreamRoute = .direct) -> Double {
+        let base: Double
         switch kind {
-        case .wifi: return 50
-        case .cellular: return 10
-        case .lowData: return 4
+        case .wifi: base = 50
+        case .cellular: base = 10
+        case .lowData: base = 4
         }
+        return route == .tunnel ? min(base, tunnelDefaultMbps) : base
     }
+    static let tunnelDefaultMbps = 20.0
     /// The share of the connection one stream may count on: mobile data and Low Data Mode swing more than Wi-Fi.
     static func share(_ kind: ConnectionKind) -> Double { kind == .wifi ? 0.8 : 0.6 }
     /// A file's average bitrate understates its busy scenes.
     static let peakFactor = 1.5
-
+    /// The most average bitrate worth recommending where data costs something: a 25 Mbps file is over 11 GB an hour.
+    static func dataCap(_ kind: ConnectionKind) -> Double {
+        switch kind {
+        case .wifi: return .infinity
+        case .cellular: return 6
+        case .lowData: return 3
+        }
+    }
     private static func matches(_ pattern: String, _ text: String) -> Bool {
         text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
@@ -124,44 +137,83 @@ enum SourceRating {
         return mbps <= 4 ? 4 : mbps <= 8 ? 3 : mbps <= 15 ? 2 : 1
     }
 
-    /// Mbps of file bitrate (peak included) the connection can carry. `measured` is what playback saw, if anything.
-    static func usableMbps(_ kind: ConnectionKind, measured: Double? = nil) -> Double {
-        (known(measured) ?? defaultMbps(kind)) * share(kind)
+    /// Mbps of file bitrate (busy scenes included) the connection can carry. `measured` is what a test download saw, if anything.
+    static func usableMbps(_ kind: ConnectionKind, measured: Double? = nil, route: StreamRoute = .direct) -> Double {
+        (known(measured) ?? defaultMbps(kind, route: route)) * share(kind)
     }
-
-    /// Whether a file with this average bitrate is expected to play without stalling. Unknown bitrates get the benefit of the doubt.
-    static func fits(_ mbps: Double?, usable: Double) -> Bool {
+    /// The biggest average bitrate that is recommended: what the connection carries smoothly, and no more than data is worth spending on.
+    static func budget(_ kind: ConnectionKind, usable: Double) -> Double {
+        min(usable / peakFactor, dataCap(kind))
+    }
+    /// Whether a file with this average bitrate is within the budget. Unknown bitrates get the benefit of the doubt.
+    static func fits(_ mbps: Double?, usable: Double, kind: ConnectionKind) -> Bool {
         guard let mbps = known(mbps) else { return true }
-        return mbps * peakFactor <= usable
+        return mbps <= budget(kind, usable: usable)
     }
-
-    /// Indexes of `items`, most recommended first (capped files left out). Files that fit the connection come first,
-    /// the biggest picture first (4K above 1080p and so on), then the better-rated one, then the one that suits the
-    /// player, then the lighter file. Files that don't fit follow, the nearest to fitting first.
-    static func recommendedOrder(_ items: [RankInput], usable: Double) -> [Int] {
+    private static let heightSteps = [480, 720, 1080, 2160]
+    /// The resolution a file counts as: HDR on a screen that can't show it looks washed out, so it counts one step lower.
+    static func effectiveHeight(_ facts: SourceFacts, hdrDisplay: Bool) -> Int {
+        guard facts.hdr, !hdrDisplay, let step = heightSteps.firstIndex(of: facts.height), step > 0 else { return facts.height }
+        return heightSteps[step - 1]
+    }
+    /// Indexes of `items`, most recommended first (capped files left out): the best picture that stays within the
+    /// connection's budget. Files within it come first, the biggest picture first (4K above 1080p and so on, with HDR
+    /// on a screen without HDR counted a step lower), then the better rated, then the one that suits the player, then
+    /// the lighter file. AV1 goes last: many devices decode it in software. Files over the budget follow, the lightest first.
+    static func recommendedOrder(_ items: [RankInput], usable: Double, kind: ConnectionKind, hdrDisplay: Bool) -> [Int] {
         struct Row {
             let index: Int
-            let facts: SourceFacts
             let quality: Int
             let fits: Bool
+            let height: Int
+            let washedOut: Bool
+            let avoid: Bool
             let mbps: Double
             let preferred: Bool
         }
         let rows = items.enumerated().compactMap { index, item -> Row? in
             guard !item.capped else { return nil }
             let facts = parse(item.name)
-            return Row(index: index, facts: facts, quality: rateQuality(facts, mbps: item.mbps).level,
-                       fits: fits(item.mbps, usable: usable), mbps: known(item.mbps) ?? .infinity, preferred: item.preferred)
+            return Row(index: index, quality: rateQuality(facts, mbps: item.mbps).level,
+                       fits: fits(item.mbps, usable: usable, kind: kind),
+                       height: effectiveHeight(facts, hdrDisplay: hdrDisplay),
+                       washedOut: facts.hdr && !hdrDisplay, avoid: facts.codec == "AV1",
+                       mbps: known(item.mbps) ?? .infinity, preferred: item.preferred)
         }
         return rows.sorted { a, b in
+            if a.avoid != b.avoid { return !a.avoid }
             if a.fits != b.fits { return a.fits }
             if !a.fits { return a.mbps != b.mbps ? a.mbps < b.mbps : a.index < b.index }
-            if a.facts.height != b.facts.height { return a.facts.height > b.facts.height }
+            if a.height != b.height { return a.height > b.height }
             if a.quality != b.quality { return a.quality > b.quality }
-            if a.facts.hdr != b.facts.hdr { return !a.facts.hdr }
+            if a.washedOut != b.washedOut { return !a.washedOut }
             if a.preferred != b.preferred { return a.preferred }
             if a.mbps != b.mbps { return a.mbps < b.mbps }
             return a.index < b.index
         }.map(\.index)
+    }
+    /// Bytes received so far, `ms` after the request was made. One entry for each piece of data that arrived.
+    struct ThroughputSample: Equatable, Sendable {
+        var ms: Double
+        var bytes: Double
+    }
+    /// Time given to the connection to get up to speed, which is left out of the figure.
+    static let rampMs = 500.0
+    /// A download that finished faster than this is counted as if it had taken this long (it was at least that fast).
+    static let minSpanMs = 200.0
+    static let maxMeasuredMbps = 2000.0
+    /// The speed the connection kept up, in Mbps, or nil when too little arrived to say. The first piece (and the first
+    /// half second after it) is left out, since it only shows how long the server took to answer and the ramp-up. A
+    /// download that came in under 1.5 seconds counts from its first piece.
+    static func sustainedMbps(_ samples: [ThroughputSample]) -> Double? {
+        guard samples.count >= 2, let first = samples.first, let last = samples.last else { return nil }
+        var from = first
+        if last.ms - first.ms >= 3 * rampMs {
+            from = samples.first { $0.ms >= first.ms + rampMs } ?? first
+        }
+        let bytes = last.bytes - from.bytes
+        guard bytes > 0 else { return nil }
+        let ms = max(last.ms - from.ms, minSpanMs)
+        return min(maxMeasuredMbps, bytes * 8 / 1_000_000 / (ms / 1000))
     }
 }

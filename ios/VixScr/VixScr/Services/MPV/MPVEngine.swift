@@ -178,20 +178,6 @@ final class MPVEngine: @unchecked Sendable {
         } ?? nil
     }
 
-    /// How fast data is arriving from the network and how much video is buffered ahead of the playhead.
-    /// `speed` is bytes a second over mpv's own short window; it reads 0 while the cache is not being filled.
-    var cacheStatus: (speed: Double, ahead: Double)? {
-        withHandle { h -> (speed: Double, ahead: Double)? in
-            var ahead = 0.0
-            guard mpv_get_property(h, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &ahead) >= 0, ahead.isFinite else { return nil }
-            var whole: Int64 = 0
-            if mpv_get_property(h, "cache-speed", MPV_FORMAT_INT64, &whole) >= 0 { return (Double(whole), ahead) }
-            var fractional = 0.0
-            if mpv_get_property(h, "cache-speed", MPV_FORMAT_DOUBLE, &fractional) >= 0, fractional.isFinite { return (fractional, ahead) }
-            return nil
-        } ?? nil
-    }
-
     var tracks: [MPVTrack] {
         withHandle { h -> [MPVTrack] in
             var count: Int64 = 0

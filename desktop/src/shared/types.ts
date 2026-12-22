@@ -304,6 +304,8 @@ export interface VelaApi {
      * Chromium can play it, else a local HLS stream (FFmpeg converts the audio).
      */
     resolve(id: string): Promise<TorrentioPlayable>
+  /** A short test download of the file resolved for this id: the Mbps the connection kept up, or null. */
+  probe(id: string): Promise<number | null>
     /** Stops the local HLS stream, if any. */
     release(): void
     /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */

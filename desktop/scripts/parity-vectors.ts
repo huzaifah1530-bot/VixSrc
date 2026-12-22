@@ -13,7 +13,8 @@ import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
 import { airedSeasons, isFutureDate, isOut } from '../src/shared/released'
 import { pickRecommended, seedsFrom, watchedKeys, type RecCandidate } from '../src/shared/recommended'
-import { fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network } from '../src/shared/sourceRating'
+import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network, type Route } from '../src/shared/sourceRating'
+import { sustainedMbps } from '../src/shared/throughput'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
 
@@ -127,16 +128,36 @@ function ratingCases() {
   const parsed = names.map(name => ({ name, facts: parseSourceName(name) }))
   const speed = bitrates.map(mbps => ({ mbps, level: rateSpeed(mbps) }))
   const networks: Network[] = ['wifi', 'cellular', 'lowdata']
-  const usable = networks.flatMap(network => [null, 3, 10, 100].map(measured => ({ network, measured, usable: usableMbps(network, measured) })))
-  const fits = [[null, 1], [4, 6], [4.1, 6], [5.3, 8], [5.4, 8], [0, 1]].map(([mbps, u]) => ({ mbps, usable: u, fits: fitsConnection(mbps, u) }))
+  const routes: Route[] = ['direct', 'tunnel']
+  const usable = networks.flatMap(network => routes.flatMap(route => [null, 3, 10, 100].map(measured => {
+    const u = usableMbps(network, measured, route)
+    return { network, route, measured, usable: u, budget: budgetMbps(network, u) }
+  })))
+  const fitCases: [number | null, number][] = [[null, 1], [4, 6], [4.1, 6], [5.3, 8], [5.4, 8], [0, 1], [6, 20], [6.1, 20], [3, 20], [3.1, 20], [40, 100]]
+  const fits = networks.flatMap(network => fitCases.map(([mbps, u]) => ({ mbps, usable: u, network, fits: fitsConnection(mbps, u, network) })))
   const files = [
     { name: '4K · BluRay · HEVC · AAC · 20 GB', mbps: 24, preferred: true }, { name: '4K HDR · WEB-DL · HEVC · AAC', mbps: 12 },
     { name: '1080p · BluRay · H.264 · AAC · 8 GB', mbps: 9 }, { name: '1080p · WEB-DL · HEVC · DDP · 2 GB', mbps: 3.5 },
     { name: '1080p · WEB-DL · H.264 · AAC', mbps: 3.5, preferred: true }, { name: '720p · WEB-DL · H.264 · 1 GB', mbps: 2 },
-    { name: '1080p · WEB-DL · H.264 · 4 GB', mbps: 5, capped: true }, { name: '1080p · WEB · H.264', mbps: null }
+    { name: '1080p · WEB-DL · H.264 · 4 GB', mbps: 5, capped: true }, { name: '1080p · WEB · H.264', mbps: null },
   ]
-  const order = [1, 4, 6, 10, 25, 100, 1000].map(u => ({ usable: u, order: recommendedOrder(files, u) }))
-  return { parsed, quality, speed, usable, fits, files, order }
+  const more = [
+    { name: '1080p · WEB-DL · HEVC · HDR · 6 GB', mbps: 7 }, { name: '4K · WEB-DL · AV1 · 7 GB', mbps: 8 },
+    { name: '4K HDR · BluRay · HEVC · 30 GB', mbps: 30 }, { name: '720p · WEB-DL · HEVC HDR', mbps: 2.5 }
+  ]
+  const all = [...files, ...more]
+  const order = networks.flatMap(network => [false, true].flatMap(hdrDisplay => [1, 4, 6, 10, 25, 100, 1000].map(u => ({
+    network, hdrDisplay, usable: u, order: recommendedOrder(all, u, { network, hdrDisplay })
+  }))))
+  const sampleSets: { ms: number; bytes: number }[][] = [
+    [], [{ ms: 100, bytes: 1000 }], [{ ms: 100, bytes: 0 }, { ms: 100, bytes: 0 }],
+    [{ ms: 50, bytes: 100000 }, { ms: 250, bytes: 1000000 }],
+    [{ ms: 100, bytes: 65536 }, { ms: 400, bytes: 1000000 }, { ms: 800, bytes: 2000000 }, { ms: 1200, bytes: 3000000 }, { ms: 1800, bytes: 4000000 }, { ms: 2500, bytes: 5000000 }],
+    [{ ms: 200, bytes: 100000 }, { ms: 700, bytes: 900000 }, { ms: 1400, bytes: 1800000 }, { ms: 2000, bytes: 2400000 }],
+    [{ ms: 10, bytes: 1000 }, { ms: 20, bytes: 8000000 }], [{ ms: 100, bytes: 5 }, { ms: 5000, bytes: 3000000 }, { ms: 9000, bytes: 3000010 }]
+  ]
+  const sustained = sampleSets.map(samples => ({ samples, mbps: sustainedMbps(samples) }))
+  return { parsed, quality, speed, usable, fits, files: all, order, sustained }
 }
 // ── What is out yet ──────────────────────────────────────────────────
 /** Which titles, seasons and episodes are hidden as "not out yet" (src/shared/released.ts), on a fixed day. */

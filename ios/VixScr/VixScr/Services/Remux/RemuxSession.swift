@@ -627,14 +627,9 @@ final class RemuxSession: @unchecked Sendable {
             guard !isClosed, let k = target else { return }
 
             let mustSeek = position != k
-            let readBefore = bytesRead()
-            let startedAt = DispatchTime.now().uptimeNanoseconds
             switch produce(k, seek: mustSeek) {
             case .completed:
                 position = k + 1
-                // Segments made one after another show how fast the file arrives (the first after a jump
-                // mostly shows how long it takes to connect).
-                if !mustSeek { noteThroughput(bytesBefore: readBefore, startedAt: startedAt) }
             case .endOfFile:
                 // The file ended: anything planned beyond this point can't be made.
                 let count = plan.segments.count
@@ -672,16 +667,6 @@ final class RemuxSession: @unchecked Sendable {
     private func bytesRead() -> Int64 {
         guard let input, let pb = input.pointee.pb else { return 0 }
         return pb.pointee.bytes_read
-    }
-
-    /// Tells `Bandwidth` how fast the last segment's data arrived. Only time spent making segments counts: with the
-    /// look-ahead full the worker stops reading, and that says nothing about the connection.
-    private func noteThroughput(bytesBefore: Int64, startedAt: UInt64) {
-        guard !scanOnly else { return }
-        let bytes = bytesRead() - bytesBefore
-        let seconds = Double(DispatchTime.now().uptimeNanoseconds - startedAt) / 1_000_000_000
-        guard bytes >= 500_000, seconds >= 0.4 else { return }
-        Bandwidth.record(mbps: Double(bytes) * 8 / 1_000_000 / seconds)
     }
 
     /// Whether the segment being made should be dropped for something the player asked for, or the session closing.
