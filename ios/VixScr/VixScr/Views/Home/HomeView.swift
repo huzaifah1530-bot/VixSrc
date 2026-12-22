@@ -61,6 +61,10 @@ struct HomeView: View {
                 await viewModel?.loadHome()
             }
         }
+        // The Recommended row is worked out again when what was watched or saved changes, and once the home rows are in.
+        .task(id: viewModel?.recommendedSignature) {
+            await viewModel?.refreshRecommended()
+        }
         // Settings now lives in its own tab rather than a sheet presented
         // from Home, so Home can no longer trigger a reload right after
         // the credential is saved. Watch the store directly instead: any

@@ -1,6 +1,7 @@
 import type { MediaItem, MediaRow, MediaType } from '@shared/types'
 import { useSettings } from '@/stores/settings'
 import { isOut } from '@shared/released'
+import { FALLBACK_WEIGHT, pickRecommended, seedsFrom, watchedKeys, type RecCandidate, type RecList, type Seed } from '@shared/recommended'
 
 export interface RawTmdbItem {
   id: number
@@ -112,4 +113,55 @@ export async function searchTmdb(query: string, hideAnime: boolean): Promise<Med
     return (t === n ? 3 : t.startsWith(n) ? 2 : t.includes(n) ? 1 : 0) * 1e6 + i.popularity
   }
   return year ? items : items.sort((a, b) => score(b) - score(a))
+}
+
+// ── "Recommended for you" ────────────────────────────────────────────
+/** What TMDB recommended for one seed, kept for a while so the home screen doesn't ask again every time it is shown. */
+const recommendationCache = new Map<string, { at: number; items: MediaItem[] }>()
+const RECOMMENDATION_TTL_MS = 12 * 3600_000
+
+async function recommendationsFor(seed: Seed): Promise<MediaItem[]> {
+  const hit = recommendationCache.get(seed.key)
+  if (hit && Date.now() - hit.at < RECOMMENDATION_TTL_MS) return hit.items
+  const [type, id] = seed.key.split(':') as [MediaType, string]
+  try {
+    const page = await tmdb<{ results: RawTmdbItem[] }>(`/${type}/${id}/recommendations`, { page: 1 })
+    // Not out yet, or with no picture to show, doesn't make the row.
+    const items = dedupe(page.results.filter(r => isOut(r)).map(r => normalize(r, type))).filter(i => !!i.posterPath)
+    recommendationCache.set(seed.key, { at: Date.now(), items })
+    return items
+  } catch {
+    return [] // not remembered: the next look asks again
+  }
+}
+
+export interface RecommendedInput {
+  /** Recently watched, newest first. */
+  recents: MediaItem[]
+  favorites: MediaItem[]
+  /** Ids of everything with watch progress ("movie:1", "tv:2:1:3"). */
+  progressIds: string[]
+  /** Trending titles, to fill the row if the recommendations come to fewer than ten. */
+  fallback: MediaItem[]
+  hideAnime: boolean
+}
+
+const keyOf = (i: Pick<MediaItem, 'type' | 'tmdbId'>) => `${i.type}:${i.tmdbId}`
+const candidate = (i: MediaItem): MediaItem & RecCandidate => Object.assign(i, { key: keyOf(i) })
+
+/** Ten titles, movies and shows mixed, from what was recently watched and favourited and not already in either. */
+export async function loadRecommended(input: RecommendedInput): Promise<MediaItem[]> {
+  const ownable = (i: MediaItem) => !isAnimeCatalog(i) && !i.anime
+  const seeds = seedsFrom(input.recents.filter(ownable).map(keyOf), input.favorites.filter(ownable).map(keyOf))
+  if (!seeds.length) return []
+  // Nothing already watched or saved is recommended again.
+  const exclude = new Set<string>([...input.recents.map(keyOf), ...input.favorites.map(keyOf), ...watchedKeys(input.progressIds), ...seeds.map(s => s.key)])
+  const fetched = await Promise.all(seeds.map(async seed => ({ seed, items: await recommendationsFor(seed) })))
+  const shown = (i: MediaItem) => !input.hideAnime || !i.anime
+  const lists: RecList<MediaItem & RecCandidate>[] = [
+    ...fetched.map(({ seed, items }) => ({ weight: seed.weight, items: items.filter(shown).map(i => candidate({ ...i })) })),
+    { weight: FALLBACK_WEIGHT, items: input.fallback.filter(shown).map(i => candidate({ ...i })) },
+  ]
+  // The row's items are plain titles: the ranking's helper field is dropped.
+  return pickRecommended(lists, exclude).map(({ key: _key, ...item }) => item as MediaItem)
 }

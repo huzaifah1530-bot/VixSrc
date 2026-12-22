@@ -141,8 +141,12 @@ final class CatalogViewModel {
     var filteredHomeRows: [MediaRow] {
         var rows = homeRows
         let recents = store.homeRecents
-        if !recents.isEmpty, searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-            rows = [MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents)] + rows
+        if searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+            // Continue watching first, then what is recommended, then the usual rows.
+            if let recommendedRow { rows = [recommendedRow] + rows }
+            if !recents.isEmpty {
+                rows = [MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents)] + rows
+            }
         }
         return applyContentFilter(rows).filter { !$0.items.isEmpty }
     }
@@ -189,6 +193,99 @@ final class CatalogViewModel {
             if seen.insert(item.id).inserted { out.append(item) }
         }
         return out
+    }
+
+    // MARK: - Recommended for you
+
+    /// Ten titles, movies and shows mixed, from what was recently watched and favourited and not already in either.
+    /// Shown under Continue watching; nil while there is nothing to base it on.
+    private(set) var recommendedRow: MediaRow?
+    /// What TMDB recommended for one seed, kept for a while so the home screen doesn't ask again every time it is shown.
+    @ObservationIgnored private var recommendationCache: [String: (at: Date, items: [MediaItem])] = [:]
+    private static let recommendationTTL: TimeInterval = 12 * 3600
+
+    /// What decides the row. When it changes (something watched or saved, the home rows arriving) the row is worked
+    /// out again; playing something doesn't change it.
+    var recommendedSignature: String {
+        let recents = store.homeRecents.map(\.id).joined(separator: ",")
+        let favorites = store.favorites.map(\.id).joined(separator: ",")
+        let watched = Recommended.watchedKeys(progressIDs: store.watchProgress.map(\.id)).sorted().joined(separator: ",")
+        return [recents, favorites, watched, homeLoaded ? "loaded" : "loading"].joined(separator: "|")
+    }
+
+    @MainActor
+    func refreshRecommended() async {
+        let credential = store.credential
+        guard homeLoaded, !credential.trimmingCharacters(in: .whitespaces).isEmpty else {
+            recommendedRow = nil
+            return
+        }
+        let seeds = Recommended.seeds(
+            recents: store.homeRecents.map(\.id),
+            favorites: store.favorites.filter { !$0.isAnimeCatalog && !$0.isAnime }.map(\.id))
+        guard !seeds.isEmpty else {
+            recommendedRow = nil
+            return
+        }
+        // Nothing already watched or saved is recommended again.
+        var exclude = Recommended.watchedKeys(progressIDs: store.watchProgress.map(\.id))
+        exclude.formUnion(store.recents.map(\.id))
+        exclude.formUnion(store.favorites.map(\.id))
+        exclude.formUnion(seeds.map(\.key))
+        // Trending is the first home row: it fills the gaps when there aren't ten recommendations.
+        let fallback = (homeRows.first?.items ?? []).filter { !$0.isAnime }
+
+        var fetched: [String: [MediaItem]] = [:]
+        var missing: [Recommended.Seed] = []
+        for seed in seeds {
+            if let hit = recommendationCache[seed.key], Date().timeIntervalSince(hit.at) < Self.recommendationTTL {
+                fetched[seed.key] = hit.items
+            } else {
+                missing.append(seed)
+            }
+        }
+        if !missing.isEmpty {
+            let client = client
+            let results = await withTaskGroup(of: (String, [MediaItem]?).self) { group -> [(String, [MediaItem]?)] in
+                for seed in missing {
+                    group.addTask {
+                        let parts = seed.key.split(separator: ":")
+                        guard parts.count == 2, let type = MediaItem.MediaType(rawValue: String(parts[0])) else { return (seed.key, []) }
+                        guard let raw = try? await client.list("/\(type.rawValue)/\(parts[1])/recommendations",
+                                                               credential: credential, query: ["page": "1"]) else {
+                            return (seed.key, nil)   // not remembered: the next look asks again
+                        }
+                        // Not out yet (left out by `normalized`), or with no picture to show, doesn't make the row.
+                        return (seed.key, raw.compactMap { $0.normalized(forcedType: type) }.filter { $0.posterPath != nil })
+                    }
+                }
+                var all: [(String, [MediaItem]?)] = []
+                for await result in group { all.append(result) }
+                return all
+            }
+            for (key, items) in results {
+                fetched[key] = items ?? []
+                if let items { recommendationCache[key] = (Date(), items) }
+            }
+        }
+        guard !Task.isCancelled else { return }
+
+        func candidate(_ item: MediaItem) -> Recommended.Candidate {
+            Recommended.Candidate(key: item.id, type: item.type.rawValue, popularity: item.popularity)
+        }
+        var byKey: [String: MediaItem] = [:]
+        var lists: [Recommended.List] = []
+        for seed in seeds {
+            let items = (fetched[seed.key] ?? []).filter { !$0.isAnime }
+            for item in items where byKey[item.id] == nil { byKey[item.id] = item }
+            lists.append(Recommended.List(weight: seed.weight, items: items.map(candidate)))
+        }
+        for item in fallback where byKey[item.id] == nil { byKey[item.id] = item }
+        lists.append(Recommended.List(weight: Recommended.fallbackWeight, items: fallback.map(candidate)))
+
+        let items = Recommended.pick(lists, exclude: exclude).compactMap { byKey[$0.key] }
+        recommendedRow = items.isEmpty ? nil
+            : MediaRow(title: "Recommended for you", subtitle: "Based on what you have watched and saved", items: items)
     }
 
     // MARK: - Home loading

@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
 import { airedSeasons, isFutureDate, isOut } from '../src/shared/released'
+import { pickRecommended, seedsFrom, watchedKeys, type RecCandidate } from '../src/shared/recommended'
 import { fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
@@ -162,7 +163,39 @@ function releasedCases() {
         .map(x => [x.season_number, x.episode_count]),
     })),
   }
-}const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases() })
+}// ── Recommended for you ──────────────────────────────────────────────
+/** The home row's seeds, watched titles and ten picks (src/shared/recommended.ts). */
+function recommendedCases() {
+  const k = (type: 'movie' | 'tv', id: number) => `${type}:${id}`
+  const seedInputs = [
+    { recents: [k('movie', 1), k('tv', 2)], favorites: [k('movie', 3), k('tv', 4)] },
+    { recents: [k('movie', 1), k('tv', 2)], favorites: [k('tv', 2)] },
+    { recents: Array.from({ length: 20 }, (_, i) => k(i % 2 ? 'tv' : 'movie', i)), favorites: Array.from({ length: 12 }, (_, i) => k('movie', 100 + i)) },
+    { recents: [], favorites: [] },
+  ]
+  const seeds = seedInputs.map(x => ({ ...x, seeds: seedsFrom(x.recents, x.favorites) }))
+  const progress = ['movie:10', 'tv:20:1:2', 'tv:20:3:4', 'junk', 'tv', 'person:5:1', 'movie:', 'tv:7:1:1']
+  const watched = { progress, keys: [...watchedKeys(progress)].sort() }
+
+  const item = (type: 'movie' | 'tv', id: number, popularity: number): RecCandidate => ({ key: k(type, id), type, popularity })
+  const hand: { lists: { weight: number; items: RecCandidate[] }[]; exclude: string[]; limit: number }[] = [
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 2, 10), item('tv', 3, 10), item('tv', 4, 10)] }], exclude: [k('movie', 1), k('tv', 3)], limit: 10 },
+    { lists: [{ weight: 2, items: [item('tv', 1, 10), item('movie', 2, 10), item('tv', 3, 10), item('movie', 4, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 2, 10), item('movie', 3, 10), item('movie', 4, 10), item('tv', 5, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 9, 10)] }, { weight: 1.5, items: [item('movie', 2, 10), item('movie', 9, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 1, items: [item('movie', 1, 5)] }, { weight: 1, items: [item('movie', 2, 50)] }, { weight: 1, items: [item('movie', 3, 50)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 1), item('movie', 1, 1), item('tv', 2, 1)] }], exclude: [], limit: 10 },
+    { lists: [], exclude: [], limit: 10 },
+  ]
+  // A busy one: eight seeds with twenty suggestions each out of sixty titles, and a history to leave out.
+  const random = rng(77)
+  const titles = Array.from({ length: 60 }, (_, i) => item(random() < 0.5 ? 'movie' : 'tv', i, Math.round(random() * 100)))
+  const lists = seeds[2].seeds.map(s => ({ weight: s.weight, items: Array.from({ length: 20 }, () => titles[Math.floor(random() * titles.length)]) }))
+  lists.push({ weight: 0.05, items: titles.slice(40) })
+  const busy = { lists, exclude: titles.filter(() => random() < 0.15).map(t => t.key), limit: 10 }
+  const picks = [...hand, busy].map(c => ({ ...c, picked: pickRecommended(c.lists, new Set(c.exclude), c.limit).map(i => i.key) }))
+  return { seeds, watched, picks }
+}const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases(), recommended: recommendedCases() })
 
 if (process.argv.includes('--write')) {
   writeFileSync(FILE, text)

@@ -3,7 +3,8 @@ import { create } from 'zustand'
 import type { MediaItem, MediaRow } from '@shared/types'
 import { Grid, Row, SkeletonRows, Spinner, StatusCard } from '@/components/Media'
 import { Hero } from './Hero'
-import { loadHomeRows, searchTmdb } from '@/lib/tmdb'
+import { loadHomeRows, loadRecommended, searchTmdb } from '@/lib/tmdb'
+import { watchedKeys } from '@shared/recommended'
 import { homeRecents, useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
 import { useNav, useRefresh, useSearch } from '@/stores/ui'
@@ -47,8 +48,29 @@ export function useDebouncedSearch(query: string, run: (q: string) => Promise<Me
   return { results, busy }
 }
 
+/** The "Recommended for you" row. It is worked out again when what was watched or saved changes, never on every screen draw. */
+function useRecommended(rows: MediaRow[]): MediaItem[] {
+  const recents = useLibrary(s => s.recents)
+  const favorites = useLibrary(s => s.favorites)
+  const progress = useLibrary(s => s.watchProgress)
+  const animeEnabled = useSettings(s => s.animeEnabled)
+  const [items, setItems] = useState<MediaItem[]>([])
+  // Trending is the first row: it fills the gaps when there aren't ten recommendations.
+  const fallback = rows[0]?.items ?? []
+  const signature = [homeRecents(recents).map(i => i.type + i.tmdbId).join(','), favorites.map(i => i.type + i.tmdbId).join(','), [...watchedKeys(progress.map(p => p.id))].join(','), animeEnabled, fallback.length].join('|')
+  useEffect(() => {
+    let live = true
+    loadRecommended({ recents: homeRecents(recents), favorites, progressIds: progress.map(p => p.id), fallback, hideAnime: animeEnabled })
+      .then(r => { if (live) setItems(r) }).catch(() => { if (live) setItems([]) })
+    return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature])
+  return items
+}
+
 export function HomePage() {
   const { rows, loading, error, load } = useCatalog()
+  const recommended = useRecommended(rows)
   const filter = useSettings(s => s.contentFilter)
   const animeEnabled = useSettings(s => s.animeEnabled)
   const credential = useSettings(s => s.credential)
@@ -66,10 +88,12 @@ export function HomePage() {
 
   const shown = useMemo(() => {
     const cw = homeRecents(recents).filter(i => !animeEnabled || !i.anime)
-    const all = cw.length ? [{ title: 'Continue watching', subtitle: 'Pick up where you left off', items: cw }, ...rows] : rows
+    const cwRow = cw.length ? [{ title: 'Continue watching', subtitle: 'Pick up where you left off', items: cw }] : []
+    const recRow = recommended.length ? [{ title: 'Recommended for you', subtitle: 'Based on what you have watched and saved', items: recommended }] : []
+    const all = [...cwRow, ...recRow, ...rows]
     if (filter === 'all') return all
     return all.map(r => ({ ...r, items: r.items.filter(i => i.type === filter) })).filter(r => r.items.length)
-  }, [rows, recents, filter, animeEnabled])
+  }, [rows, recents, recommended, filter, animeEnabled])
 
   if (query.trim().length >= 2) {
     return (
