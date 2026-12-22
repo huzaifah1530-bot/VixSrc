@@ -4,7 +4,7 @@ import type { MediaItem, MediaRow } from '@shared/types'
 import { Grid, Row, SkeletonRows, Spinner, StatusCard } from '@/components/Media'
 import { Hero } from './Hero'
 import { loadHomeRows, loadRecommended, searchTmdb } from '@/lib/tmdb'
-import { watchedKeys } from '@shared/recommended'
+import { watchedTitles } from '@shared/recommended'
 import { homeRecents, useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
 import { useNav, useRefresh, useSearch } from '@/stores/ui'
@@ -57,10 +57,11 @@ function useRecommended(rows: MediaRow[]): MediaItem[] {
   const [items, setItems] = useState<MediaItem[]>([])
   // Trending is the first row: it fills the gaps when there aren't ten recommendations.
   const fallback = rows[0]?.items ?? []
-  const signature = [homeRecents(recents).map(i => i.type + i.tmdbId).join(','), favorites.map(i => i.type + i.tmdbId).join(','), [...watchedKeys(progress.map(p => p.id))].join(','), animeEnabled, fallback.length].join('|')
+  const records = progress.map(p => ({ id: p.id, position: p.position, duration: p.duration, completed: p.completed, at: Date.parse(p.lastWatchedAt) }))
+  const signature = [homeRecents(recents).map(i => i.type + i.tmdbId).join(','), favorites.map(i => i.type + i.tmdbId).join(','), watchedTitles(records).map(w => w.key + ':' + w.strength.toFixed(2)).join(','), animeEnabled, fallback.length].join('|')
   useEffect(() => {
     let live = true
-    loadRecommended({ recents: homeRecents(recents), favorites, progressIds: progress.map(p => p.id), fallback, hideAnime: animeEnabled })
+    loadRecommended({ recents: homeRecents(recents), favorites, progress: records, fallback, hideAnime: animeEnabled })
       .then(r => { if (live) setItems(r) }).catch(() => { if (live) setItems([]) })
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps

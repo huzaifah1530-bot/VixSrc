@@ -12,7 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
 import { airedSeasons, isFutureDate, isOut } from '../src/shared/released'
-import { pickRecommended, seedsFrom, watchedKeys, type RecCandidate } from '../src/shared/recommended'
+import { pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate } from '../src/shared/recommended'
 import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network, type Route } from '../src/shared/sourceRating'
 import { sustainedMbps } from '../src/shared/throughput'
 
@@ -188,16 +188,37 @@ function releasedCases() {
 /** The home row's seeds, watched titles and ten picks (src/shared/recommended.ts). */
 function recommendedCases() {
   const k = (type: 'movie' | 'tv', id: number) => `${type}:${id}`
+  const w = (key: string, strength: number, at = 0) => ({ key, strength, at })
   const seedInputs = [
-    { recents: [k('movie', 1), k('tv', 2)], favorites: [k('movie', 3), k('tv', 4)] },
-    { recents: [k('movie', 1), k('tv', 2)], favorites: [k('tv', 2)] },
-    { recents: Array.from({ length: 20 }, (_, i) => k(i % 2 ? 'tv' : 'movie', i)), favorites: Array.from({ length: 12 }, (_, i) => k('movie', 100 + i)) },
-    { recents: [], favorites: [] },
+    { watched: [w(k('movie', 1), 1), w(k('tv', 2), 1)], favorites: [k('movie', 3), k('tv', 4)] },
+    { watched: [w(k('movie', 1), 1), w(k('tv', 2), 1)], favorites: [k('tv', 2)] },
+    { watched: Array.from({ length: 20 }, (_, i) => w(k(i % 2 ? 'tv' : 'movie', i), 1)), favorites: Array.from({ length: 12 }, (_, i) => k('movie', 100 + i)) },
+    { watched: [w(k('movie', 1), 0.25), w(k('tv', 2), 1.5), w(k('movie', 5), 0.05)], favorites: [k('movie', 5)] },
+    { watched: [], favorites: [] },
   ]
-  const seeds = seedInputs.map(x => ({ ...x, seeds: seedsFrom(x.recents, x.favorites) }))
-  const progress = ['movie:10', 'tv:20:1:2', 'tv:20:3:4', 'junk', 'tv', 'person:5:1', 'movie:', 'tv:7:1:1']
-  const watched = { progress, keys: [...watchedKeys(progress)].sort() }
-
+  const seeds = seedInputs.map(x => ({ ...x, seeds: seedsFrom(x.watched, x.favorites) }))
+  const rec = (id: string, minutes: number, at: number, duration = 7200, completed = false) => ({ id, position: minutes * 60, duration, completed, at })
+  const watchedInputs = [
+    {
+      records: [rec('movie:10', 90, 5), rec('tv:20:1:2', 30, 9), rec('tv:20:3:4', 30, 3), rec('junk', 90, 1), rec('tv', 90, 1), rec('person:5:1', 90, 1), rec('movie:', 90, 1), rec('tv:7:1:1', 0.9, 8)],
+      anime: [] as string[],
+    },
+    {
+      records: [rec('movie:1', 5, 1), rec('movie:2', 20, 2), rec('movie:3', 60, 3), rec('movie:4', 1, 4), rec('movie:5', 0.99, 5), rec('movie:6', 8, 6, 480, true)],
+      anime: [] as string[],
+    },
+    {
+      records: [rec('tv:1:1:1', 10, 1, 1440), rec('tv:2:1:1', 10, 2, 1440), rec('tv:2:1:2', 12, 3, 1440), rec('tv:3:1:1', 20, 4), rec('tv:3:1:2', 15, 5), rec('tv:3:1:3', 20, 6)],
+      anime: ['tv:1', 'tv:2'],
+    },
+    {
+      // The same episode twice counts once, by the most of it that was watched; a lighter second look doesn't move it up.
+      records: [rec('tv:9:1:1', 20, 1), rec('tv:9:1:1', 20, 2), rec('tv:9:1:1', 3, 3), rec('movie:8', 30, 2)],
+      anime: [] as string[],
+    },
+    { records: [], anime: [] as string[] },
+  ]
+  const watched = watchedInputs.map(x => ({ ...x, titles: watchedTitles(x.records, new Set(x.anime)), keys: [...watchedKeys(x.records)].sort() }))
   const item = (type: 'movie' | 'tv', id: number, popularity: number): RecCandidate => ({ key: k(type, id), type, popularity })
   const hand: { lists: { weight: number; items: RecCandidate[] }[]; exclude: string[]; limit: number }[] = [
     { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 2, 10), item('tv', 3, 10), item('tv', 4, 10)] }], exclude: [k('movie', 1), k('tv', 3)], limit: 10 },

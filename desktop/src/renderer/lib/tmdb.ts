@@ -1,7 +1,7 @@
 import type { MediaItem, MediaRow, MediaType } from '@shared/types'
 import { useSettings } from '@/stores/settings'
 import { isOut } from '@shared/released'
-import { FALLBACK_WEIGHT, pickRecommended, seedsFrom, watchedKeys, type RecCandidate, type RecList, type Seed } from '@shared/recommended'
+import { FALLBACK_WEIGHT, pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate, type RecList, type Seed, type WatchRecord } from '@shared/recommended'
 
 export interface RawTmdbItem {
   id: number
@@ -136,11 +136,11 @@ async function recommendationsFor(seed: Seed): Promise<MediaItem[]> {
 }
 
 export interface RecommendedInput {
-  /** Recently watched, newest first. */
+  /** Titles recently opened: only used to tell which are anime. What was watched comes from progress. */
   recents: MediaItem[]
   favorites: MediaItem[]
-  /** Ids of everything with watch progress ("movie:1", "tv:2:1:3"). */
-  progressIds: string[]
+  /** Every saved watch position ("movie:1", "tv:2:1:3"). */
+  progress: WatchRecord[]
   /** Trending titles, to fill the row if the recommendations come to fewer than ten. */
   fallback: MediaItem[]
   hideAnime: boolean
@@ -149,13 +149,16 @@ export interface RecommendedInput {
 const keyOf = (i: Pick<MediaItem, 'type' | 'tmdbId'>) => `${i.type}:${i.tmdbId}`
 const candidate = (i: MediaItem): MediaItem & RecCandidate => Object.assign(i, { key: keyOf(i) })
 
-/** Ten titles, movies and shows mixed, from what was recently watched and favourited and not already in either. */
+/** Ten titles, movies and shows mixed, from what was really watched and favourited and not already in either. */
 export async function loadRecommended(input: RecommendedInput): Promise<MediaItem[]> {
   const ownable = (i: MediaItem) => !isAnimeCatalog(i) && !i.anime
-  const seeds = seedsFrom(input.recents.filter(ownable).map(keyOf), input.favorites.filter(ownable).map(keyOf))
+  const anime = new Set([...input.recents, ...input.favorites].filter(i => !ownable(i)).map(keyOf))
+  // What was really watched (not just opened) is what the row is built from.
+  const watched = watchedTitles(input.progress, anime).filter(w => !anime.has(w.key))
+  const seeds = seedsFrom(watched, input.favorites.filter(ownable).map(keyOf))
   if (!seeds.length) return []
-  // Nothing already watched or saved is recommended again.
-  const exclude = new Set<string>([...input.recents.map(keyOf), ...input.favorites.map(keyOf), ...watchedKeys(input.progressIds), ...seeds.map(s => s.key)])
+  // Nothing already watched or saved is recommended again. A title only opened, or watched for a minute, can still come up.
+  const exclude = new Set<string>([...input.favorites.map(keyOf), ...watchedKeys(input.progress), ...seeds.map(s => s.key)])
   const fetched = await Promise.all(seeds.map(async seed => ({ seed, items: await recommendationsFor(seed) })))
   const shown = (i: MediaItem) => !input.hideAnime || !i.anime
   const lists: RecList<MediaItem & RecCandidate>[] = [

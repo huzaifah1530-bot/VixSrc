@@ -1,6 +1,9 @@
 // npm run test:recommended - the home screen's "Recommended for you" row (src/shared/recommended.ts).
 import assert from 'node:assert/strict'
-import { FALLBACK_WEIGHT, pickRecommended, seedsFrom, watchedKeys, type RecCandidate, type RecList } from '../src/shared/recommended'
+import {
+  FALLBACK_WEIGHT, pickRecommended, seedsFrom, watchedKeys, watchedTitles, MAX_STRENGTH,
+  type RecCandidate, type RecList, type WatchRecord, type WatchedTitle
+} from '../src/shared/recommended'
 
 let passed = 0
 const test = (name: string, fn: () => void) => {
@@ -11,29 +14,73 @@ const t = (id: number, popularity = 10): RecCandidate => ({ key: `tv:${id}`, typ
 const keys = (items: RecCandidate[]) => items.map(i => i.key)
 const none = new Set<string>()
 
+const MIN = 60
+const rec = (id: string, minutes: number, at: number, duration = 120 * 60, completed = false): WatchRecord =>
+  ({ id, position: minutes * 60, duration, completed, at })
+const wt = (key: string, strength = 1, at = 0): WatchedTitle => ({ key, strength, at })
 console.log('Seeds')
-test('recently watched counts for more than favourites, newest first', () => {
-  const seeds = seedsFrom(['movie:1', 'tv:2'], ['movie:3', 'tv:4'])
+test('what was watched counts for more than favourites, most recent first', () => {
+  const seeds = seedsFrom([wt('movie:1'), wt('tv:2')], ['movie:3', 'tv:4'])
   assert.deepEqual(seeds.map(s => s.key), ['movie:1', 'tv:2', 'movie:3', 'tv:4'])
   assert.ok(seeds[0].weight > seeds[1].weight && seeds[1].weight > seeds[2].weight)
 })
-test('a title in both lists counts for both and so comes first', () => {
-  const seeds = seedsFrom(['movie:1', 'tv:2'], ['tv:2'])
+test('a full watch counts twice a favourite, half a watch counts like one', () => {
+  assert.equal(seedsFrom([wt('movie:1', 1)], [])[0].weight, 2)
+  assert.equal(seedsFrom([wt('movie:1', 0.5)], [])[0].weight, 1)
+  assert.equal(seedsFrom([], ['movie:1'])[0].weight, 1)
+})
+test('a title in both counts for both and so comes first', () => {
+  const seeds = seedsFrom([wt('movie:1'), wt('tv:2')], ['tv:2'])
   assert.equal(seeds[0].key, 'tv:2')
   assert.ok(seeds[0].weight > seeds[1].weight)
 })
 test('only the heaviest few are used', () => {
-  const recents = Array.from({ length: 20 }, (_, i) => `movie:${i}`)
-  assert.equal(seedsFrom(recents, []).length, 8)
-  assert.equal(seedsFrom(recents, [], 3).length, 3)
+  const watched = Array.from({ length: 20 }, (_, i) => wt(`movie:${i}`))
+  assert.equal(seedsFrom(watched, []).length, 8)
+  assert.equal(seedsFrom(watched, [], 3).length, 3)
 })
 test('no history, no seeds', () => assert.deepEqual(seedsFrom([], []), []))
-
 console.log('Watched')
-test('every title with progress counts as watched, whatever the episode', () => {
-  assert.deepEqual([...watchedKeys(['movie:10', 'tv:20:1:2', 'tv:20:3:4', 'junk', 'tv', 'person:5:1'])].sort(), ['movie:10', 'tv:20'])
+test('every title with real progress counts as watched, whatever the episode', () => {
+  const records = [rec('movie:10', 90, 1), rec('tv:20:1:2', 30, 2), rec('tv:20:3:4', 30, 3), rec('junk', 90, 4), rec('tv', 90, 5), rec('person:5:1', 90, 6)]
+  assert.deepEqual([...watchedKeys(records)].sort(), ['movie:10', 'tv:20'])
 })
-
+test('a click and a look (under a minute) is not watching', () => {
+  assert.deepEqual(watchedTitles([rec('movie:1', 0.9, 1), rec('tv:2:1:1', 0, 2)]), [])
+  assert.equal(watchedKeys([rec('movie:1', 0.9, 1)]).size, 0)
+})
+test('the first minutes count for little, 20 minutes for all', () => {
+  const at = (minutes: number) => watchedTitles([rec('movie:1', minutes, 1)])[0]?.strength
+  assert.equal(at(1), 1 / 20)
+  assert.equal(at(5), 0.25)
+  assert.equal(at(10), 0.5)
+  assert.equal(at(20), 1)
+  assert.equal(at(100), 1)
+})
+test('anime needs half as long: 10 minutes counts in full', () => {
+  const records = [rec('tv:5:1:1', 10, 1, 24 * 60)]
+  assert.equal(watchedTitles(records)[0].strength, 0.5)
+  assert.equal(watchedTitles(records, new Set(['tv:5']))[0].strength, 1)
+})
+test('a finished film or episode counts in full, even a short one', () => {
+  assert.equal(watchedTitles([rec('movie:1', 8, 1, 8 * 60, true)])[0].strength, 1)
+})
+test('episodes add up, to a limit', () => {
+  const two = watchedTitles([rec('tv:1:1:1', 20, 1), rec('tv:1:1:2', 10, 2)])
+  assert.equal(two[0].strength, 1.5)
+  const many = watchedTitles(Array.from({ length: 8 }, (_, i) => rec(`tv:1:1:${i + 1}`, 40, i + 1)))
+  assert.equal(many[0].strength, MAX_STRENGTH)
+})
+test('most recently watched first, whichever episode it was', () => {
+  const list = watchedTitles([rec('movie:1', 90, 10), rec('tv:2:1:1', 30, 30), rec('tv:2:1:2', 30, 5), rec('movie:3', 90, 20)])
+  assert.deepEqual(list.map(w => w.key), ['tv:2', 'movie:3', 'movie:1'])
+})
+test('playing something again adds nothing: an episode counts once', () => {
+  const again = [rec('tv:1:1:1', 20, 1), rec('tv:1:1:1', 20, 2), rec('tv:1:1:1', 3, 3)]
+  const list = watchedTitles(again)
+  assert.equal(list[0].strength, 1)
+  assert.equal(list[0].at, 1) // and a lighter second look doesn't move it up the list
+})
 console.log('The row')
 test('a title in your history is never recommended', () => {
   const lists: RecList<RecCandidate>[] = [{ weight: 2, items: [m(1), m(2), t(3), t(4)] }]

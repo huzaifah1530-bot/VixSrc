@@ -209,8 +209,15 @@ final class CatalogViewModel {
     var recommendedSignature: String {
         let recents = store.homeRecents.map(\.id).joined(separator: ",")
         let favorites = store.favorites.map(\.id).joined(separator: ",")
-        let watched = Recommended.watchedKeys(progressIDs: store.watchProgress.map(\.id)).sorted().joined(separator: ",")
+        let watched = Recommended.watchedTitles(watchRecords()).map { "\($0.key):\(String(format: "%.2f", $0.strength))" }.joined(separator: ",")
         return [recents, favorites, watched, homeLoaded ? "loaded" : "loading"].joined(separator: "|")
+    }
+    /// Every saved watch position, as the ranking reads them.
+    private func watchRecords() -> [Recommended.WatchRecord] {
+        store.watchProgress.map {
+            Recommended.WatchRecord(id: $0.id, position: $0.position, duration: $0.duration, completed: $0.completed,
+                                    at: $0.lastWatchedAt.timeIntervalSince1970 * 1000)
+        }
     }
 
     @MainActor
@@ -220,16 +227,19 @@ final class CatalogViewModel {
             recommendedRow = nil
             return
         }
+        // What was really watched (not just opened) is what the row is built from.
+        let records = watchRecords()
+        let anime = Set((store.recents + store.favorites).filter { $0.isAnimeCatalog || $0.isAnime }.map(\.id))
+        let watched = Recommended.watchedTitles(records, anime: anime).filter { !anime.contains($0.key) }
         let seeds = Recommended.seeds(
-            recents: store.homeRecents.map(\.id),
+            watched: watched,
             favorites: store.favorites.filter { !$0.isAnimeCatalog && !$0.isAnime }.map(\.id))
         guard !seeds.isEmpty else {
             recommendedRow = nil
             return
         }
-        // Nothing already watched or saved is recommended again.
-        var exclude = Recommended.watchedKeys(progressIDs: store.watchProgress.map(\.id))
-        exclude.formUnion(store.recents.map(\.id))
+        // Nothing already watched or saved is recommended again. A title only opened, or watched for a minute, can still come up.
+        var exclude = Recommended.watchedKeys(records)
         exclude.formUnion(store.favorites.map(\.id))
         exclude.formUnion(seeds.map(\.key))
         // Trending is the first home row: it fills the gaps when there aren't ten recommendations.
