@@ -86,7 +86,10 @@ actor TMDBClient {
 
     func season(tvId: String, seasonNumber: Int, credential: String) async throws -> SeasonDetails {
         let data = try await request("/tv/\(tvId)/season/\(seasonNumber)", credential: credential)
-        guard let decoded = try? JSONDecoder().decode(SeasonDetails.self, from: data) else { throw TMDBError.decoding }
+        guard var decoded = try? JSONDecoder().decode(SeasonDetails.self, from: data) else { throw TMDBError.decoding }
+        // Episodes with an air date still to come aren't out, so they aren't listed.
+        let today = Released.today()
+        decoded.episodes = decoded.episodes?.filter { !Released.isFuture($0.airDate, today: today) }
         return decoded
     }
 

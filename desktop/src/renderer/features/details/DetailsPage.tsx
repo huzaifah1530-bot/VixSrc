@@ -3,6 +3,7 @@ import type { MediaItem } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { MenuButton, MenuItem, Spinner } from '@/components/Media'
 import { imageUrl, tmdb, type CastMember, type TvDetails, type TvEpisode } from '@/lib/tmdb'
+import { airedEpisodes } from '@shared/released'
 import { progressFraction, useIsFavorite, useLibrary } from '@/stores/library'
 import { usePlayer } from '@/stores/player'
 import { toast } from '@/stores/ui'
@@ -53,7 +54,7 @@ export function DetailsPage({ item }: { item: MediaItem }) {
     let live = true
     setEpisodes(null)
     tmdb<{ episodes: TvEpisode[] }>(`/tv/${item.tmdbId}/season/${season}`)
-      .then(r => live && setEpisodes(r.episodes ?? []))
+      .then(r => live && setEpisodes(airedEpisodes(r.episodes ?? [])))
       .catch(() => live && setEpisodes([]))
     return () => { live = false }
   }, [item.tmdbId, item.type, season])

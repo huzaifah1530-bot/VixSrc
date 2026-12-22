@@ -35,6 +35,8 @@ struct TMDBRawItem: Codable {
     }
 
     func normalized(forcedType: MediaItem.MediaType? = nil) -> MediaItem? {
+        // Titles that aren't out yet are left out of every list: there is nothing to play.
+        guard Released.isOut(release: releaseDate, firstAir: firstAirDate) else { return nil }
         let type: MediaItem.MediaType
         if let forcedType {
             type = forcedType

@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
+import { airedSeasons, isFutureDate, isOut } from '../src/shared/released'
 import { fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
@@ -136,7 +137,32 @@ function ratingCases() {
   const order = [1, 4, 6, 10, 25, 100, 1000].map(u => ({ usable: u, order: recommendedOrder(files, u) }))
   return { parsed, quality, speed, usable, fits, files, order }
 }
-const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases() })
+// ── What is out yet ──────────────────────────────────────────────────
+/** Which titles, seasons and episodes are hidden as "not out yet" (src/shared/released.ts), on a fixed day. */
+function releasedCases() {
+  const today = '2026-06-15'
+  const dates: (string | null)[] = ['2026-06-16', '2026-06-15', '2026-06-14', '2027-01-01', '', null, '2027', '2026-6-15', 'abcd-ef-gh', '2026-06-15T00:00']
+  const titles: [string | null, string | null][] = [['2026-12-25', null], [null, '2026-07-01'], ['2020-01-01', null], ['', '2026-07-01'], ['', '2020-01-01'], [null, null], ['2026-06-15', null], ['2026-06-16', '2020-01-01']]
+  const season = (number: number, count: number, air: string | null) => ({ number, count, air })
+  const shows: { seasons: ReturnType<typeof season>[]; last: { season: number; episode: number } | null }[] = [
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 8, '2026-09-01')], last: null },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 } },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, null), season(3, 10, null)], last: { season: 2, episode: 10 } },
+    { seasons: [season(0, 3, null), season(1, 10, '2024-01-01')], last: { season: 0, episode: 1 } },
+    { seasons: [season(1, 22, null), season(2, 22, '1999-01-01')], last: null },
+    { seasons: [season(1, 4, '2026-06-15'), season(2, 4, '2026-06-16')], last: { season: 1, episode: 9 } },
+  ]
+  return {
+    today,
+    future: dates.map(date => ({ date, future: isFutureDate(date, today) })),
+    out: titles.map(([release, first]) => ({ release, first, out: isOut({ release_date: release, first_air_date: first }, today) })),
+    seasons: shows.map(s => ({
+      ...s,
+      aired: airedSeasons(s.seasons.map(x => ({ season_number: x.number, episode_count: x.count, air_date: x.air })), s.last ? { season_number: s.last.season, episode_number: s.last.episode } : null, today)
+        .map(x => [x.season_number, x.episode_count]),
+    })),
+  }
+}const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases() })
 
 if (process.argv.includes('--write')) {
   writeFileSync(FILE, text)

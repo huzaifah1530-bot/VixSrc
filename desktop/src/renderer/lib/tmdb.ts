@@ -1,5 +1,6 @@
 import type { MediaItem, MediaRow, MediaType } from '@shared/types'
 import { useSettings } from '@/stores/settings'
+import { isOut } from '@shared/released'
 
 export interface RawTmdbItem {
   id: number
@@ -18,8 +19,8 @@ export interface RawTmdbItem {
   origin_country?: string[]
 }
 
-export interface TvSeason { season_number: number; name: string; episode_count: number; poster_path?: string | null }
-export interface TvDetails { id: number; name: string; seasons: TvSeason[]; number_of_seasons: number; genres?: { id: number; name: string }[] }
+export interface TvSeason { season_number: number; name: string; episode_count: number; poster_path?: string | null; air_date?: string | null }
+export interface TvDetails { id: number; name: string; seasons: TvSeason[]; number_of_seasons: number; genres?: { id: number; name: string }[]; last_episode_to_air?: { season_number: number; episode_number: number } | null }
 export interface TvEpisode { episode_number: number; season_number: number; name: string; overview: string; still_path?: string | null; runtime?: number | null; air_date?: string }
 export interface CastMember { id: number; name: string; character?: string; profile_path?: string | null }
 
@@ -87,7 +88,8 @@ export async function loadHomeRows(hideAnime: boolean): Promise<MediaRow[]> {
     tmdb<Page>('/movie/top_rated', { page: 1 }),
     tmdb<Page>('/tv/top_rated', { page: 1 })
   ])
-  const map = (p: Page, t?: MediaType) => dedupe(p.results.map(r => normalize(r, t))).filter(i => !hideAnime || !i.anime)
+  // Titles that aren't out yet are left out: there is nothing to play.
+  const map = (p: Page, t?: MediaType) => dedupe(p.results.filter(r => isOut(r)).map(r => normalize(r, t))).filter(i => !hideAnime || !i.anime)
   return [
     { title: 'Trending this week', subtitle: 'Live from TMDB trending', items: map(trending) },
     { title: 'Popular movies', subtitle: 'Current TMDB movie results', items: map(mp, 'movie') },
@@ -101,7 +103,7 @@ export async function searchTmdb(query: string, hideAnime: boolean): Promise<Med
   const year = /\b(19|20)\d{2}\b/.exec(query)?.[0]
   const q = year ? query.replace(year, '').trim() : query
   const res = await tmdb<{ results: RawTmdbItem[] }>('/search/multi', { query: q || query, include_adult: 'false' })
-  let items = dedupe(res.results.map(r => normalize(r))).filter(i => !hideAnime || !i.anime)
+  let items = dedupe(res.results.filter(r => isOut(r)).map(r => normalize(r))).filter(i => !hideAnime || !i.anime)
   if (year) items = [...items.filter(i => i.year === year), ...items.filter(i => i.year !== year)]
   // Light re-rank: exact / prefix title matches first, then popularity.
   const n = q.toLowerCase()

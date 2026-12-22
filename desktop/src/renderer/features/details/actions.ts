@@ -1,10 +1,12 @@
 import type { MediaItem } from '@shared/types'
 import { tmdb, type TvDetails } from '@/lib/tmdb'
+import { airedSeasons } from '@shared/released'
 import { usePlayer, type TvContext } from '@/stores/player'
 import { toast } from '@/stores/ui'
 
+/** The seasons that are out, with the episodes that have aired (not the ones TMDB lists for later). */
 export const seasonsOf = (d: TvDetails) =>
-  d.seasons.filter(s => s.season_number > 0 && s.episode_count > 0).map(s => ({ seasonNumber: s.season_number, episodeCount: s.episode_count }))
+  airedSeasons(d.seasons, d.last_episode_to_air).filter(s => s.season_number > 0 && s.episode_count > 0).map(s => ({ seasonNumber: s.season_number, episodeCount: s.episode_count }))
 
 /** Play straight from a card or the hero: movies start, shows resume. */
 export async function quickPlay(item: MediaItem) {
