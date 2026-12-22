@@ -17,22 +17,19 @@ final class RatingParityTests: XCTestCase {
         }
         struct Parsed: Decodable { let name: String; let facts: Facts }
         struct Quality: Decodable { let name: String; let mbps: Double?; let level: Int; let estimated: Bool }
-        struct Speed: Decodable { let mbps: Double?; let level: Int? }
-        struct Usable: Decodable { let network: String; let route: String; let measured: Double?; let usable: Double; let budget: Double }
-        struct Fit: Decodable { let mbps: Double?; let usable: Double; let network: String; let fits: Bool }
+        struct Speed: Decodable { let network: String; let mbps: Double?; let level: Int? }
+        struct Budget: Decodable { let network: String; let budget: Double }
+        struct Fit: Decodable { let mbps: Double?; let network: String; let fits: Bool }
         struct File: Decodable { let name: String; let mbps: Double?; let capped: Bool?; let preferred: Bool? }
-        struct Order: Decodable { let network: String; let hdrDisplay: Bool; let usable: Double; let order: [Int] }
-        struct Sample: Decodable { let ms: Double; let bytes: Double }
-        struct Sustained: Decodable { let samples: [Sample]; let mbps: Double? }
+        struct Order: Decodable { let network: String; let hdrDisplay: Bool; let order: [Int] }
         struct Rating: Decodable {
             let parsed: [Parsed]
             let quality: [Quality]
             let speed: [Speed]
-            let usable: [Usable]
+            let budget: [Budget]
             let fits: [Fit]
             let files: [File]
             let order: [Order]
-            let sustained: [Sustained]
         }
         let rating: Rating
     }
@@ -68,23 +65,19 @@ final class RatingParityTests: XCTestCase {
 
     func testSpeedMatchesDesktop() throws {
         for item in try rating().speed {
-            XCTAssertEqual(SourceRating.rateSpeed(item.mbps), item.level, "\(String(describing: item.mbps)) Mbps")
+            let kind = try XCTUnwrap(ConnectionKind(rawValue: item.network))
+            XCTAssertEqual(SourceRating.rateSpeed(item.mbps, kind: kind), item.level, "\(String(describing: item.mbps)) Mbps on \(item.network)")
         }
     }
-
-    func testUsableAndFitMatchDesktop() throws {
+    func testBudgetAndFitMatchDesktop() throws {
         let data = try rating()
-        for item in data.usable {
+        for item in data.budget {
             let kind = try XCTUnwrap(ConnectionKind(rawValue: item.network))
-            let route = try XCTUnwrap(StreamRoute(rawValue: item.route))
-            let usable = SourceRating.usableMbps(kind, measured: item.measured, route: route)
-            XCTAssertEqual(usable, item.usable, accuracy: 1e-9, "\(item.network) \(item.route)")
-            XCTAssertEqual(SourceRating.budget(kind, usable: usable), item.budget, accuracy: 1e-9, "\(item.network) \(item.route)")
+            XCTAssertEqual(SourceRating.budget(kind), item.budget, accuracy: 1e-9, item.network)
         }
         for item in data.fits {
             let kind = try XCTUnwrap(ConnectionKind(rawValue: item.network))
-            XCTAssertEqual(SourceRating.fits(item.mbps, usable: item.usable, kind: kind), item.fits,
-                           "\(String(describing: item.mbps)) in \(item.usable) on \(item.network)")
+            XCTAssertEqual(SourceRating.fits(item.mbps, kind: kind), item.fits, "\(String(describing: item.mbps)) on \(item.network)")
         }
     }
     func testRecommendedOrderMatchesDesktop() throws {
@@ -92,19 +85,8 @@ final class RatingParityTests: XCTestCase {
         let files = data.files.map { RankInput(name: $0.name, mbps: $0.mbps, capped: $0.capped ?? false, preferred: $0.preferred ?? false) }
         for item in data.order {
             let kind = try XCTUnwrap(ConnectionKind(rawValue: item.network))
-            XCTAssertEqual(SourceRating.recommendedOrder(files, usable: item.usable, kind: kind, hdrDisplay: item.hdrDisplay), item.order,
-                           "usable \(item.usable) on \(item.network), HDR screen: \(item.hdrDisplay)")
-        }
-    }
-    func testSustainedSpeedMatchesDesktop() throws {
-        for item in try rating().sustained {
-            let samples = item.samples.map { SourceRating.ThroughputSample(ms: $0.ms, bytes: $0.bytes) }
-            let result = SourceRating.sustainedMbps(samples)
-            if let expected = item.mbps {
-                XCTAssertEqual(try XCTUnwrap(result), expected, accuracy: 1e-6, "\(item.samples.count) samples")
-            } else {
-                XCTAssertNil(result, "\(item.samples.count) samples")
-            }
+            XCTAssertEqual(SourceRating.recommendedOrder(files, kind: kind, hdrDisplay: item.hdrDisplay), item.order,
+                           "\(item.network), HDR screen: \(item.hdrDisplay)")
         }
     }
 }

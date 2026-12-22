@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { MenuCommand } from '@shared/types'
 import { configureDefaultSession, configureEmbedSession, lockDownContents, setPlaybackHeaders } from './network'
 import { resolveStreams } from './resolvers/streams'
-import { clearDebridToken, debridStatus, setDebridToken, setTunnelConnection, torrentioDownloadCandidates, torrentioProbe, torrentioRelease, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
+import { clearDebridToken, debridStatus, setDebridToken, setTunnelConnection, torrentioDownloadCandidates, torrentioRelease, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
 import { debridDeleteTorrent, debridStartDownloads, debridTorrents } from './resolvers/debridDownloads'
 import * as anime from './resolvers/animekai'
 import { clearSubdlKey, setSubdlKey, subdlStatus } from './subtitles/subdl'
@@ -184,7 +184,6 @@ function registerIpc() {
   ipcMain.handle('debrid:set-tunnel', (_e, address: unknown, password: unknown) => setTunnelConnection(address, password))
   ipcMain.handle('torrentio:streams', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioStreams(imdbId, season, episode))
   ipcMain.handle('torrentio:resolve', (_e, id: unknown) => torrentioResolve(id))
-  ipcMain.handle('torrentio:probe', (_e, id: unknown) => torrentioProbe(id))
   ipcMain.on('torrentio:release', () => torrentioRelease())
 ipcMain.handle('torrentio:download-candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioDownloadCandidates(imdbId, season, episode))
 ipcMain.handle('debrid:torrents', () => debridTorrents())

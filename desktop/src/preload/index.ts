@@ -23,7 +23,6 @@ const api: VelaApi & { account: AccountApi } = {
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
     resolve: id => ipcRenderer.invoke('torrentio:resolve', id),
-    probe: id => ipcRenderer.invoke('torrentio:probe', id),
     release: () => ipcRenderer.send('torrentio:release'),
     downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
   },

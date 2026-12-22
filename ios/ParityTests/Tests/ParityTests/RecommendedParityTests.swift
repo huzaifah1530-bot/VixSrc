@@ -48,7 +48,8 @@ final class RecommendedParityTests: XCTestCase {
             }
             XCTAssertEqual(Recommended.watchedKeys(records).sorted(), data.keys, "case \(index)")
         }
-    }    func testThePickedTenMatchDesktop() throws {
+    }
+    func testThePickedTenMatchDesktop() throws {
         for (index, item) in try recommended().picks.enumerated() {
             let lists = item.lists.map { list in
                 Recommended.List(weight: list.weight,

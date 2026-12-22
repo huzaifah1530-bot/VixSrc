@@ -69,18 +69,18 @@ enum SourceMenu {
     }
 
     /// Indexes of `sources`, most recommended first; files over a tunnel password's cap are left out.
-    static func recommendedOrder(_ sources: [StreamURLExtractor.ResolvedStream], connection: Bandwidth.Snapshot) -> [Int] {
-        SourceRating.recommendedOrder(rankInputs(sources), usable: connection.usable, kind: connection.kind, hdrDisplay: connection.hdrDisplay)
+    static func recommendedOrder(_ sources: [StreamURLExtractor.ResolvedStream], connection: StreamConnection) -> [Int] {
+        SourceRating.recommendedOrder(rankInputs(sources), kind: connection.kind, hdrDisplay: connection.hdrDisplay)
     }
 
     /// The file recommended for this connection, if any file can be played.
-    static func recommendedIndex(in sources: [StreamURLExtractor.ResolvedStream], connection: Bandwidth.Snapshot) -> Int? {
+    static func recommendedIndex(in sources: [StreamURLExtractor.ResolvedStream], connection: StreamConnection) -> Int? {
         recommendedOrder(sources, connection: connection).first
     }
 
     /// `remembered`: the source last chosen for this title on this server, if any.
     static func entries(for sources: [StreamURLExtractor.ResolvedStream], remembered: SourcePreference?,
-                        connection: Bandwidth.Snapshot) -> [SourceMenuEntry] {
+                        connection: StreamConnection) -> [SourceMenuEntry] {
         func make(_ index: Int, section: String, row: String, recommendedRow: Bool = false, plain: Bool = false) -> SourceMenuEntry {
             let source = sources[index]
             let facts = SourceRating.parse(source.name)
@@ -90,7 +90,7 @@ enum SourceMenu {
             return SourceMenuEntry(id: row, index: index, name: source.name, title: plain ? source.name : facts.resolution, detail: detail,
                                    mbpsText: bitrateText(source.bitrateMbps), mbps: source.bitrateMbps,
                                    quality: quality.level, qualityEstimated: quality.estimated,
-                                   speed: SourceRating.rateSpeed(source.bitrateMbps), segments: segmentsSupported(source),
+                                   speed: SourceRating.rateSpeed(source.bitrateMbps, kind: connection.kind), segments: segmentsSupported(source),
                                    section: section, isRecommendedRow: recommendedRow, unavailable: source.capped)
         }
         // Only Torrentio's files know whether Apple's player takes them.

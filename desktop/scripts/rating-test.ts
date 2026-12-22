@@ -1,7 +1,7 @@
-// npm run test:rating - the source list's quality and speed ratings, the connection estimate and the
+// npm run test:rating - the source list's quality and speed ratings, the budget and the
 // recommended order (src/shared/sourceRating.ts). The iOS copy is checked against the same cases by ios/ParityTests.
 import assert from 'node:assert/strict'
-import { budgetMbps, defaultMbps, effectiveHeight, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, usableMbps, type RankContext } from '../src/shared/sourceRating'
+import { budgetMbps, effectiveHeight, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, type RankContext } from '../src/shared/sourceRating'
 
 let passed = 0
 const test = (name: string, fn: () => void) => {
@@ -51,52 +51,57 @@ test('4K needs a lot of bitrate to rate well', () => {
 })
 
 console.log('Speed')
-test('thresholds', () => {
+test('on Wi-Fi: very fast up to 5, fast up to 10, regular up to 30, heavy above', () => {
   assert.equal(rateSpeed(1), 4)
-  assert.equal(rateSpeed(4), 4)
-  assert.equal(rateSpeed(4.01), 3)
-  assert.equal(rateSpeed(8), 3)
-  assert.equal(rateSpeed(15), 2)
-  assert.equal(rateSpeed(15.1), 1)
+  assert.equal(rateSpeed(5), 4)
+  assert.equal(rateSpeed(5.01), 3)
+  assert.equal(rateSpeed(10), 3)
+  assert.equal(rateSpeed(10.01), 2)
+  assert.equal(rateSpeed(20), 2)
+  assert.equal(rateSpeed(30), 2)
+  assert.equal(rateSpeed(30.01), 1)
+  assert.equal(rateSpeed(10, 'wifi'), 3)
+})
+test('on mobile data: very fast up to 1.5, fast up to 3, regular up to 10, heavy above', () => {
+  assert.equal(rateSpeed(1.5, 'cellular'), 4)
+  assert.equal(rateSpeed(1.51, 'cellular'), 3)
+  assert.equal(rateSpeed(3, 'cellular'), 3)
+  assert.equal(rateSpeed(3.01, 'cellular'), 2)
+  assert.equal(rateSpeed(10, 'cellular'), 2)
+  assert.equal(rateSpeed(10.01, 'cellular'), 1)
+})
+test('Low Data Mode is judged like mobile data', () => {
+  for (const mbps of [1, 1.5, 2, 3, 6, 10, 12]) assert.equal(rateSpeed(mbps, 'lowdata'), rateSpeed(mbps, 'cellular'))
+})
+test('the same file is lighter on Wi-Fi than on mobile data', () => {
+  assert.equal(rateSpeed(4, 'wifi'), 4)
+  assert.equal(rateSpeed(4, 'cellular'), 2)
+})
+test('no bitrate, no speed rating', () => {
   assert.equal(rateSpeed(null), null)
-  assert.equal(rateSpeed(0), null)
+  assert.equal(rateSpeed(0, 'cellular'), null)
+  assert.equal(rateSpeed(undefined), null)
 })
-
-console.log('Connection')
-test('10 Mbps on data fits files up to 4, on Wi-Fi up to 5.3', () => {
-  assert.equal(usableMbps('cellular', 10), 6)
-  assert.equal(usableMbps('wifi', 10), 8)
-  assert.equal(fitsConnection(4, usableMbps('cellular', 10), 'cellular'), true)
-  assert.equal(fitsConnection(4.1, usableMbps('cellular', 10), 'cellular'), false)
-  assert.equal(fitsConnection(5.3, usableMbps('wifi', 10), 'wifi'), true)
-  assert.equal(fitsConnection(5.4, usableMbps('wifi', 10), 'wifi'), false)
+console.log('Budget')
+test('about 10 Mbps on Wi-Fi, 2 on mobile data and Low Data Mode', () => {
+  assert.equal(budgetMbps('wifi'), 10)
+  assert.equal(budgetMbps('cellular'), 2)
+  assert.equal(budgetMbps('lowdata'), 2)
 })
-test('without a measurement the network type decides', () => {
-  assert.equal(defaultMbps('wifi'), 50)
-  assert.equal(usableMbps('wifi'), 40)
-  assert.equal(usableMbps('cellular'), 6)
-  assert.equal(usableMbps('lowdata'), 2.4)
-})
-test('through a tunnel less is assumed until it has been measured, and a measurement replaces the assumption', () => {
-  assert.equal(defaultMbps('wifi', 'tunnel'), 20)
-  assert.equal(defaultMbps('cellular', 'tunnel'), 10)
-  assert.equal(usableMbps('wifi', null, 'tunnel'), 16)
-  assert.equal(usableMbps('wifi', 100, 'tunnel'), 80)
-})
-test('mobile data never recommends a file that costs a lot of data, however fast it is', () => {
-  const fast = usableMbps('cellular', 200)
-  assert.equal(budgetMbps('cellular', fast), 6)
-  assert.equal(fitsConnection(6, fast, 'cellular'), true)
-  assert.equal(fitsConnection(6.1, fast, 'cellular'), false)
-  assert.equal(budgetMbps('lowdata', usableMbps('lowdata', 200)), 3)
-  assert.ok(budgetMbps('wifi', usableMbps('wifi', 200)) > 100)
+test('a file fits when it is at or under the budget', () => {
+  assert.equal(fitsConnection(10, 'wifi'), true)
+  assert.equal(fitsConnection(10.1, 'wifi'), false)
+  assert.equal(fitsConnection(2, 'cellular'), true)
+  assert.equal(fitsConnection(2.1, 'cellular'), false)
+  assert.equal(fitsConnection(2.1, 'lowdata'), false)
 })
 test('a file of unknown bitrate is given the benefit of the doubt', () => {
-  assert.equal(fitsConnection(null, 1, 'cellular'), true)
+  assert.equal(fitsConnection(null, 'cellular'), true)
+  assert.equal(fitsConnection(0, 'wifi'), true)
 })
-
 console.log('Recommended order')
 const wifi: RankContext = { network: 'wifi', hdrDisplay: true }
+const mobile: RankContext = { network: 'cellular', hdrDisplay: true }
 const files = [
   { name: '4K · BluRay · HEVC · 20 GB', mbps: 24 },
   { name: '1080p · BluRay · H.264 · 8 GB', mbps: 9 },
@@ -104,28 +109,27 @@ const files = [
   { name: '720p · WEB-DL · H.264 · 1 GB', mbps: 2 },
   { name: '1080p · WEB-DL · H.264 · 4 GB', mbps: 5, capped: true }
 ]
-test('on mobile data the 4K is out of reach: the best 1080p within the budget comes first', () => {
-  assert.deepEqual(recommendedOrder(files, usableMbps('cellular', 10), { network: 'cellular', hdrDisplay: true }), [2, 3, 1, 0])
+test('on Wi-Fi the best picture within about 10 Mbps comes first; the 24 Mbps 4K is over the budget', () => {
+  assert.deepEqual(recommendedOrder(files, wifi), [1, 2, 3, 0])
 })
-test('on fast Wi-Fi 4K goes first even though 1080p looks as good', () => {
-  assert.deepEqual(recommendedOrder(files, usableMbps('wifi', 100), wifi), [0, 1, 2, 3])
+test('on mobile data only the 2 Mbps file is within the budget; the rest follow, lightest first', () => {
+  assert.deepEqual(recommendedOrder(files, mobile), [3, 2, 1, 0])
 })
 test('capped files are never recommended', () => {
-  assert.equal(recommendedOrder(files, 1000, wifi).includes(4), false)
+  assert.equal(recommendedOrder(files, wifi).includes(4), false)
+  assert.equal(recommendedOrder(files, mobile).includes(4), false)
 })
-test('files over the budget follow, the lightest first', () => {
-  assert.deepEqual(recommendedOrder(files, 1, wifi), [3, 2, 1, 0])
+test('when nothing is within the budget the lightest file is first', () => {
+  assert.deepEqual(recommendedOrder(files.slice(0, 3), mobile), [2, 1, 0])
 })
 test('a file that suits the player wins a tie', () => {
   const tied = [{ name: '1080p · WEB-DL · H.264', mbps: 5 }, { name: '1080p · WEB-DL · H.264', mbps: 5, preferred: true }]
-  assert.deepEqual(recommendedOrder(tied, 100, wifi), [1, 0])
+  assert.deepEqual(recommendedOrder(tied, wifi), [1, 0])
 })
-test('on mobile data a huge file stays out even when the connection is very fast', () => {
-  const order = recommendedOrder(files, usableMbps('cellular', 300), { network: 'cellular', hdrDisplay: true })
-  // Only the 3.5 and 2 Mbps files are within the 6 Mbps data ceiling.
-  assert.deepEqual(order.slice(0, 2), [2, 3])
+test('a 4K within the budget beats a 1080p', () => {
+  const list = [{ name: '1080p · BluRay · HEVC', mbps: 9 }, { name: '4K · BluRay · HEVC', mbps: 9.5 }]
+  assert.deepEqual(recommendedOrder(list, wifi), [1, 0])
 })
-
 console.log('HDR and AV1')
 test('HDR counts a step lower on a screen that cannot show it', () => {
   assert.equal(effectiveHeight(parseSourceName('4K HDR · BluRay · HEVC'), false), 1080)
@@ -135,19 +139,18 @@ test('HDR counts a step lower on a screen that cannot show it', () => {
 })
 test('on a normal screen the plain 1080p beats a 4K HDR of the same standing', () => {
   const list = [{ name: '4K HDR · BluRay · HEVC · AAC', mbps: 9 }, { name: '1080p · BluRay · HEVC · AAC', mbps: 9 }]
-  assert.deepEqual(recommendedOrder(list, 400, { network: 'wifi', hdrDisplay: false }), [1, 0])
-  assert.deepEqual(recommendedOrder(list, 400, { network: 'wifi', hdrDisplay: true }), [0, 1])
+  assert.deepEqual(recommendedOrder(list, { network: 'wifi', hdrDisplay: false }), [1, 0])
+  assert.deepEqual(recommendedOrder(list, { network: 'wifi', hdrDisplay: true }), [0, 1])
 })
 test('a plain 4K still beats 1080p on a normal screen', () => {
-  const list = [{ name: '1080p · BluRay · HEVC', mbps: 9 }, { name: '4K · BluRay · HEVC', mbps: 20 }]
-  assert.deepEqual(recommendedOrder(list, 400, { network: 'wifi', hdrDisplay: false }), [1, 0])
+  const list = [{ name: '1080p · BluRay · HEVC', mbps: 9 }, { name: '4K · BluRay · HEVC', mbps: 9.5 }]
+  assert.deepEqual(recommendedOrder(list, { network: 'wifi', hdrDisplay: false }), [1, 0])
 })
 test('AV1 is the last choice', () => {
   const list = [{ name: '4K · WEB-DL · AV1', mbps: 8 }, { name: '720p · WEB-DL · H.264', mbps: 2 }]
-  assert.deepEqual(recommendedOrder(list, 400, wifi), [1, 0])
+  assert.deepEqual(recommendedOrder(list, wifi), [1, 0])
 })
-
-console.log('A real list (the one from the bug report)')
+console.log('A real list')
 const real = [
   { name: '1080p HDR · BluRay · HEVC · 1.63 GB', mbps: 2.1 },
   { name: '1080p · BluRay · HEVC · DDP · 1.76 GB', mbps: 2.2 },
@@ -157,17 +160,13 @@ const real = [
   { name: '4K HDR · BluRay · HEVC · DDP · 8.6 GB', mbps: 8.6 },
   { name: '4K · BluRay · H.264 · TRUEHD · 20 GB', mbps: 13, capped: true },
 ]
-test('on a measured fast Wi-Fi the best picture is recommended, not the smallest file', () => {
-  const order = recommendedOrder(real, usableMbps('wifi', 60), { network: 'wifi', hdrDisplay: false })
-  assert.equal(order[0], 3, 'the plain 4K')
-  assert.notEqual(order[0], 0)
+test('on Wi-Fi without HDR the plain 4K is the pick, not the smallest file', () => {
+  assert.equal(recommendedOrder(real, { network: 'wifi', hdrDisplay: false })[0], 3)
 })
-test('on a screen with HDR the 4K HDR file is the pick', () => {
-  assert.equal(recommendedOrder(real, usableMbps('wifi', 60), { network: 'wifi', hdrDisplay: true })[0], 5)
+test('on Wi-Fi with HDR the 4K HDR file is the pick', () => {
+  assert.equal(recommendedOrder(real, wifi)[0], 5)
 })
-test('on 10 Mbps mobile data the pick is the best file under 4 Mbps, not the lightest', () => {
-  const order = recommendedOrder(real, usableMbps('cellular', 10), { network: 'cellular', hdrDisplay: true })
-  assert.equal(order[0], 2)
+test('on mobile data nothing is under 2 Mbps, so the lightest file is the pick', () => {
+  assert.deepEqual(recommendedOrder(real, mobile).slice(0, 3), [0, 1, 2])
 })
-
 console.log(`\n${passed} passed${process.exitCode ? ', some failed' : ''}`)

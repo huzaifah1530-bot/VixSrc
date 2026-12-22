@@ -2,9 +2,9 @@
 // (Services/SourceRating.swift); ios/ParityTests checks both give the same answers (scripts/parity-vectors.ts).
 //
 //   Quality  1-4  how much picture the file keeps for its resolution (resolution and bitrate, so how hard it was compressed)
-//   Speed    1-4  how light the file is to stream: the lower its bitrate, the higher the rating
-//   Usable   Mbps the viewer can count on, from the network type and what playback has measured
-//   Recommended  the file that fits the usable speed and looks best
+//   Speed    1-4  how light the file is to stream: the lower its bitrate, the higher the rating, judged against the network
+//            type (the same file is lighter on Wi-Fi than on mobile data)
+//   Recommended  the best-looking file within a fixed budget for the network type (about 10 Mbps on Wi-Fi, 2 on mobile data)
 
 /** What the device is on. `lowdata` is Low Data Mode or a constrained network. */
 export type Network = 'wifi' | 'cellular' | 'lowdata'
@@ -51,7 +51,7 @@ export function parseSourceName(name: string): SourceFacts {
 
 /** Words shown beside each level, worst first (index 0 is level 1). */
 export const QUALITY_WORDS = ['Low', 'Fair', 'Good', 'Excellent'] as const
-export const SPEED_WORDS = ['Heavy', 'Moderate', 'Fast', 'Very fast'] as const
+export const SPEED_WORDS = ['Heavy', 'Regular', 'Fast', 'Very fast'] as const
 
 /** What a good encode of each resolution takes, in Mbps of H.264. */
 const REFERENCE_MBPS: Record<number, number> = { 480: 2, 720: 4, 1080: 8, 2160: 25 }
@@ -81,47 +81,40 @@ export function rateQuality(facts: SourceFacts, mbps: number | null | undefined)
   return { level: cap(level), estimated: false, equivalentMbps: equivalent, ratio }
 }
 
-/** 4 = light (4 Mbps or less), 3 = up to 8, 2 = up to 15, 1 = heavier. Null when the bitrate isn't known. */
-export function rateSpeed(mbps: number | null | undefined): Level | null {
+/**
+ * How heavy a file is for the connection it is watched on. Mobile data (and Low Data Mode) is judged much harder than
+ * Wi-Fi, since the file has to arrive over a slow, costly link. Each number is the most Mbps a file can have to reach
+ * that level.
+ *
+ *   level      Wi-Fi    mobile data
+ *   4 Very fast   5        1.5
+ *   3 Fast       10        3
+ *   2 Regular    30       10
+ *   1 Heavy     more      more
+ */
+export const SPEED_LIMITS: Record<Network, [veryFast: number, fast: number, regular: number]> = {
+  wifi: [5, 10, 30],
+  cellular: [1.5, 3, 10],
+  lowdata: [1.5, 3, 10],
+}
+export function rateSpeed(mbps: number | null | undefined, network: Network = 'wifi'): Level | null {
   if (mbps === null || mbps === undefined || !Number.isFinite(mbps) || mbps <= 0) return null
-  return mbps <= 4 ? 4 : mbps <= 8 ? 3 : mbps <= 15 ? 2 : 1
+  const [veryFast, fast, regular] = SPEED_LIMITS[network]
+  return mbps <= veryFast ? 4 : mbps <= fast ? 3 : mbps <= regular ? 2 : 1
 }
-
-export type Route = 'direct' | 'tunnel'
-
-/** What a connection is assumed to give, in Mbps, before it has been measured. */
-export const DEFAULT_MBPS: Record<Network, number> = { wifi: 50, cellular: 10, lowdata: 4 }
-/** Through a Vela Tunnel the limit is the upload speed at home, which is often modest: assume less until it is measured. */
-export const TUNNEL_DEFAULT_MBPS = 20
-/** The share of the connection one stream may count on: mobile data and Low Data Mode swing more than Wi-Fi. */
-export const SHARE: Record<Network, number> = { wifi: 0.8, cellular: 0.6, lowdata: 0.6 }
-/** A file's average bitrate understates its busy scenes. */
-export const PEAK_FACTOR = 1.5
-/** The most average bitrate worth recommending where data costs something: a 25 Mbps file is over 11 GB an hour. */
-export const DATA_CAP_MBPS: Record<Network, number> = { wifi: Infinity, cellular: 6, lowdata: 3 }
-
-export function defaultMbps(network: Network, route: Route = 'direct'): number {
-  return route === 'tunnel' ? Math.min(DEFAULT_MBPS[network], TUNNEL_DEFAULT_MBPS) : DEFAULT_MBPS[network]
+/**
+ * The biggest average bitrate worth recommending, in Mbps: about 10 on Wi-Fi, and 2 on mobile data or Low Data Mode,
+ * where every megabyte costs something. Files above it are only picked when nothing is under it.
+ */
+export const BUDGET_MBPS: Record<Network, number> = { wifi: 10, cellular: 2, lowdata: 2 }
+export function budgetMbps(network: Network): number {
+  return BUDGET_MBPS[network]
 }
-
-/** Mbps of file bitrate (busy scenes included) the connection can carry. `measured` is what a test download saw, if anything. */
-export function usableMbps(network: Network, measured?: number | null, route: Route = 'direct'): number {
-  const base = measured && Number.isFinite(measured) && measured > 0 ? measured : defaultMbps(network, route)
-  return base * SHARE[network]
-}
-
-/** The biggest average bitrate that is recommended: what the connection carries smoothly, and no more than data is worth spending on. */
-export function budgetMbps(network: Network, usable: number): number {
-  return Math.min(usable / PEAK_FACTOR, DATA_CAP_MBPS[network])
-}
-
 /** Whether a file with this average bitrate is within the budget. Unknown bitrates are given the benefit of the doubt. */
-export function fitsConnection(mbps: number | null | undefined, usable: number, network: Network = 'wifi'): boolean {
+export function fitsConnection(mbps: number | null | undefined, network: Network = 'wifi'): boolean {
   if (mbps === null || mbps === undefined || !Number.isFinite(mbps) || mbps <= 0) return true
-  return mbps <= budgetMbps(network, usable)
-}
-
-export interface RankInput {
+  return mbps <= BUDGET_MBPS[network]
+}export interface RankInput {
   name: string
   mbps?: number | null
   /** Above a Vela Tunnel password's cap: never recommended. */
@@ -152,13 +145,13 @@ export function effectiveHeight(facts: SourceFacts, hdrDisplay: boolean): number
  * HDR on a screen without HDR counted a step lower), then the better rated, then the one that suits the player, then
  * the lighter file. AV1 goes last: many devices decode it in software. Files over the budget follow, the lightest first.
  */
-export function recommendedOrder(items: RankInput[], usable: number, ctx: RankContext = { network: 'wifi', hdrDisplay: true }): number[] {
+export function recommendedOrder(items: RankInput[], ctx: RankContext = { network: 'wifi', hdrDisplay: true }): number[] {
   const rows = items.map((item, index) => {
     const facts = parseSourceName(item.name)
     return {
       index, item, facts,
       quality: rateQuality(facts, item.mbps).level,
-      fits: fitsConnection(item.mbps, usable, ctx.network),
+      fits: fitsConnection(item.mbps, ctx.network),
       height: effectiveHeight(facts, ctx.hdrDisplay),
       washedOut: facts.hdr && !ctx.hdrDisplay,
       avoid: facts.codec === 'AV1',

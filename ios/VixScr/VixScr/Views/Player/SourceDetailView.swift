@@ -16,7 +16,7 @@ struct SourceDetailModel: Identifiable {
     let usesAppleSetting: Bool
     let capped: Bool
     let capMessage: String?
-    let connection: Bandwidth.Snapshot
+    let connection: StreamConnection
     /// Plays this file (and remembers it as the title's file, not as "recommended").
     let play: () -> Void
 }
@@ -49,10 +49,10 @@ struct SourceDetailView: View {
 
     private var speedText: String {
         switch model.speed ?? 0 {
-        case 4: return "Light on bandwidth: starts quickly and seeks quickly, even on a slow connection."
-        case 3: return "Moderate bandwidth: fine on most connections."
-        case 2: return "Needs a fast connection: slower to start and seek on mobile data."
-        default: return "Very heavy: likely to stall unless the connection is fast and steady."
+        case 4: return "Very light on bandwidth: starts quickly and seeks quickly, even on a weak connection."
+        case 3: return "Light on bandwidth: starts and seeks quickly on most connections."
+        case 2: return "Regular bandwidth: fine on a good connection, slower to start and seek on a weak one."
+        default: return "Heavy: likely to stall unless the connection is fast and steady."
         }
     }
 
@@ -107,14 +107,9 @@ struct SourceDetailView: View {
                     heading("Speed")
                     if let speed = model.speed, let mbps = model.mbps {
                         Text(SourceRating.speedWords[speed - 1]).bold() + Text(" (\(speed) of 4). \(speedText)")
-                        let fits = SourceRating.fits(mbps, usable: model.connection.usable, kind: model.connection.kind)
-                        let basis = model.connection.measured.map { "a test download measured about \(mbpsText($0))" }
-                            ?? "nothing has been measured yet, so a typical figure is assumed"
-                        let dataNote = model.connection.kind == .wifi ? "" : " (mobile data is also kept to files worth the data)"
-                        Text("Averages \(mbpsText(mbps)); busy scenes can reach about \(mbpsText(mbps * SourceRating.peakFactor)). "
-                             + "On \(networkName)\(model.connection.route == .tunnel ? " through your tunnel" : ""), \(basis), "
-                             + "which carries files up to about \(mbpsText(model.connection.budget))\(dataNote). "
-                             + (fits ? "This file is within that." : "This file is above that, so it may stall."))
+                        let fits = SourceRating.fits(mbps, kind: model.connection.kind)
+                        Text("Averages \(mbpsText(mbps)). On \(networkName), files up to about \(mbpsText(SourceRating.budget(model.connection.kind))) are recommended. "
+                             + (fits ? "This file is within that." : "This file is above that, so it is only picked when nothing lighter is there."))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Text("The bitrate isn\u{2019}t known for this file (the title\u{2019}s length is needed to work it out), so it can\u{2019}t be rated for speed.")

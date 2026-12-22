@@ -10,12 +10,12 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import type { ResolvedStream, SourcePreference } from '@shared/types'
 import { closestSource, sourceSimilarity } from '@shared/sourceMatch'
 import {
-  fitsConnection, parseSourceName, PEAK_FACTOR, QUALITY_WORDS, rateQuality, rateSpeed, SPEED_WORDS, type Level, type Network
+  budgetMbps, fitsConnection, parseSourceName, QUALITY_WORDS, rateQuality, rateSpeed, SPEED_WORDS, type Level, type Network
 } from '@shared/sourceRating'
 import { capMessage } from '@shared/tunnel'
 import { Icon } from '@/components/Icon'
 import type { Connection } from '@/lib/recommend'
-import { recommendedIndexes } from '@/lib/recommend'
+import { currentNetwork, recommendedIndexes } from '@/lib/recommend'
 import type { MenuChoice, MenuSection } from './PlayerSettingsMenu'
 
 export const formatMbps = (mbps: number) => (mbps < 10 ? `${mbps.toFixed(1)} Mbps` : `${Math.round(mbps)} Mbps`)
@@ -73,7 +73,7 @@ export function SpeedGlyph({ level, size = 14 }: { level: Level; size?: number }
 export function SourceBadges({ s, size = 14 }: { s: Pick<ResolvedStream, 'name' | 'mbps'>; size?: number }) {
   const facts = parseSourceName(s.name)
   const quality = rateQuality(facts, s.mbps)
-  const speed = rateSpeed(s.mbps)
+  const speed = rateSpeed(s.mbps, currentNetwork())
   return (
     <span className="source-badges">
       <span className="source-badge" style={{ color: LEVEL_COLORS[quality.level] }} title={`Quality ${quality.level} of 4${quality.estimated ? ' (a guess: this file\u2019s bitrate isn\u2019t known)' : ''}`}>
@@ -148,7 +148,7 @@ export function torrentioSections(input: SourceListInput): MenuSection[] {
   if (top !== undefined) {
     sections.push({
       title: 'Recommended',
-      note: `For ${connection.network === 'wifi' ? 'Wi\u2011Fi' : connection.network === 'cellular' ? 'mobile data' : 'Low Data Mode'}${connection.route === 'tunnel' ? ' through your tunnel' : ''}: ${connection.measured ? `about ${formatMbps(connection.measured)} measured` : 'not measured yet'}, so files up to ${formatMbps(connection.budget)} are considered. Pick it and every episode uses what's recommended.`,
+      note: `For ${networkName(connection.network)}: files up to ${formatMbps(budgetMbps(connection.network))} are considered. Pick it and every episode uses what's recommended.`,
       choices: [make('recommended', top, stickyRecommended, true)]
     })
   }
@@ -172,12 +172,11 @@ const QUALITY_TEXT: Record<Level, string> = {
   1: 'Heavily compressed for this resolution: the picture will look soft or blocky.'
 }
 const SPEED_TEXT: Record<Level, string> = {
-  4: 'Light on bandwidth: starts quickly and seeks quickly, even on a slow connection.',
-  3: 'Moderate bandwidth: fine on most connections.',
-  2: 'Needs a fast connection: slower to start and seek on mobile data.',
-  1: 'Very heavy: likely to stall unless the connection is fast and steady.'
+  4: 'Very light on bandwidth: starts quickly and seeks quickly, even on a weak connection.',
+  3: 'Light on bandwidth: starts and seeks quickly on most connections.',
+  2: 'Regular bandwidth: fine on a good connection, slower to start and seek on a weak one.',
+  1: 'Heavy: likely to stall unless the connection is fast and steady.'
 }
-
 /** The full-screen page about one file. */
 export function SourceDetails({ stream, connection, onPlay, onClose }: {
   stream: ResolvedStream
@@ -187,9 +186,8 @@ export function SourceDetails({ stream, connection, onPlay, onClose }: {
 }) {
   const facts = parseSourceName(stream.name)
   const quality = rateQuality(facts, stream.mbps)
-  const speed = rateSpeed(stream.mbps)
-  const peak = stream.mbps ? stream.mbps * PEAK_FACTOR : null
-  const fits = fitsConnection(stream.mbps, connection.usable, connection.network)
+  const speed = rateSpeed(stream.mbps, connection.network)
+  const fits = fitsConnection(stream.mbps, connection.network)
   const converted = /\b(DDP|DD\+|E-?AC-?3|AC-?3|DTS|TrueHD|Atmos)\b/i.test(stream.name)
   return (
     <div className="source-details glass-strong" role="dialog" aria-modal="true" aria-label={`Details of ${facts.resolution} file`}>
@@ -222,10 +220,8 @@ export function SourceDetails({ stream, connection, onPlay, onClose }: {
           <>
             <p><strong>{SPEED_WORDS[speed - 1]}</strong> ({speed} of 4). {SPEED_TEXT[speed]}</p>
             <p className="muted">
-              Averages {formatMbps(stream.mbps!)}; busy scenes can reach about {formatMbps(peak!)}. On {networkName(connection.network)}
-              {connection.route === 'tunnel' ? ' through your tunnel' : ''}, {connection.measured ? `a test download measured about ${formatMbps(connection.measured)}` : 'nothing has been measured yet, so a typical figure is assumed'},
-              which carries files up to about {formatMbps(connection.budget)}{connection.network !== 'wifi' ? ' (mobile data is also kept to files worth the data)' : ''}.
-              {' '}{fits ? 'This file is within that.' : 'This file is above that, so it may stall.'}
+              Averages {formatMbps(stream.mbps!)}. On {networkName(connection.network)}, files up to about {formatMbps(budgetMbps(connection.network))} are recommended.
+              {' '}{fits ? 'This file is within that.' : 'This file is above that, so it is only picked when nothing lighter is there.'}
             </p>
           </>
         ) : <p>The bitrate isn&rsquo;t known for this file (the title&rsquo;s length is needed to work it out), so it can&rsquo;t be rated for speed.</p>}
