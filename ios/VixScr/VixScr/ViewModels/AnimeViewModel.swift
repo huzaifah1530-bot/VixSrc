@@ -288,6 +288,7 @@ final class AnimeViewModel {
         isResolvingStream = true
         statusMessage = "Loading episode \(episode.number)…"
         let progressKey = currentProgressID
+        startFromResumeCache(item: item, key: progressKey)
         resolutionTask = Task { @MainActor [weak self] in
             do {
                 let streams = try await AnimeKaiClient.streams(base: server.base, episodeIds: episode.ids)
@@ -361,10 +362,25 @@ final class AnimeViewModel {
         loadSource(at: index)
     }
 
+    /// What was buffered the last time this episode was watched, played at once while its stream is being found
+    /// (Settings › Player › Resume cache). The stream, once found, takes over without a restart.
+    private func startFromResumeCache(item: MediaItem, key: String) {
+        guard ResumeCacheSetting.enabled else { return }
+        guard let local = playerManager.startFromResumeCache(
+            progressId: key, startPosition: resumePosition, mediaTitle: item.title,
+            subtitle: nowPlayingSubtitle, artworkURL: item.posterURL) else { return }
+        playerManager.onProgressUpdate = { [weak self] position, duration in
+            self?.recordProgress(position: position, duration: duration, id: key)
+        }
+        currentNativeVideoURL = local
+    }
+
     private func loadSource(at index: Int) {
         guard nativeSources.indices.contains(index) else { return }
         let source = nativeSources[index]
-        playerManager.cleanup()
+        // An episode playing from its saved copy while its stream was found keeps playing: the stream is handed to
+        // the cache (see `VideoPlayerManager.load`).
+        if !playerManager.isWaitingForSource(progressId: currentProgressID) { playerManager.cleanup() }
         currentNativeVideoURL = source.url
         let progressID = currentProgressID
         playerManager.onProgressUpdate = { [weak self] position, duration in

@@ -58,6 +58,19 @@ final class VideoPlayerManager {
     private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var rateObservation: NSKeyValueObservation?
+    /// The stream is playing through the resume cache (see `ResumeCacheService`).
+    private var cacheSession: HLSCacheSession?
+    /// What to play when the cache can't: the stream itself, the way it was asked for.
+    private struct DirectLoad {
+        let url: URL
+        let requestHeaders: [String: String]
+        let httpCookies: [HTTPCookie]
+        let progressId: String?
+        let mediaTitle: String?
+        let subtitle: String?
+        let artworkURL: URL?
+    }
+    private var directLoad: DirectLoad?
     /// Streams made on this phone only: writes waiting and playing to the Player log, to time the start.
     private var controlObservation: NSKeyValueObservation?
     private var progressId: String?
@@ -227,6 +240,8 @@ final class VideoPlayerManager {
     }
 
     private func handleEnterBackground() {
+        // The app may be closed from here without another chance to save: keep where the viewer is.
+        if let session = cacheSession, livePosition > 1 { session.checkpoint(position: livePosition, force: true) }
         // Picture in Picture the user started keeps playing; anything else stops.
         if pipController?.isPictureInPictureActive == true { return }
         // Pause only this device; in a watch party, leaving the app must not
@@ -515,7 +530,16 @@ final class VideoPlayerManager {
     
     /// `timelineBase`: set for streams made on this phone (see `RemuxSession`), whose sound clock is known.
     /// `soundURL`: where the sound reader reads instead of `url` (the sound-only stream of an HEVC file made on this phone).
-    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil, soundURL: URL? = nil) {
+    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil, soundURL: URL? = nil, useResumeCache: Bool = true) {
+        // The episode is already playing from its saved copy and this is its real stream turning up: hand it over
+        // without restarting the picture.
+        if useResumeCache, let session = cacheSession, session.isInstant, !session.hasOrigin, session.failureReason == nil,
+           progressId != nil, progressId == session.key, player != nil, error == nil, ResumeCacheService.looksLikeHLS(url) {
+            session.attachOrigin(url: url, headers: requestHeaders, cookies: httpCookies)
+            directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
+                                    mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+            return
+        }
         cleanup()
         streamTimelineBase = timelineBase
         
@@ -528,7 +552,23 @@ final class VideoPlayerManager {
         self.isLoading = true
         self.error = nil
         
-        let asset = Self.asset(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies)
+        // Through the resume cache: the player talks to the local server, which keeps what it fetches.
+        var playURL = url
+        var assetHeaders = requestHeaders
+        var assetCookies = httpCookies
+        if useResumeCache, let progressId,
+           let session = ResumeCacheService.shared.begin(key: progressId, origin: url, headers: requestHeaders, cookies: httpCookies,
+                                                         position: startPosition),
+           let local = session.entryURL {
+            cacheSession = session
+            directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
+                                    mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+            playURL = local
+            assetHeaders = [:]
+            assetCookies = []
+            RemuxLog.shared.add("resume cache: keeping \(progressId) as it plays")
+        }
+        let asset = Self.asset(url: playURL, requestHeaders: assetHeaders, httpCookies: assetCookies)
         let item = AVPlayerItem(asset: asset)
         // Nothing is downloaded until captions or detection ask for sound.
         let soundSource = soundURL ?? url
@@ -537,12 +577,13 @@ final class VideoPlayerManager {
                                        audioLanguage: titleAudioLanguage, timelineBase: timelineBase)
         attachLegibleOutput(to: item)
         // The item can fail while the player itself stays "ready", which showed as 0:00 and nothing playing.
-        let isLocalStream = url.host == "127.0.0.1"
+        let isLocalStream = playURL.host == "127.0.0.1"
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             if isLocalStream, item.status == .readyToPlay { RemuxLog.shared.add("Apple player: item ready") }
             guard item.status == .failed else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.player?.currentItem === item else { return }
+                if self.fallBackFromCache("the player couldn’t play it") { return }
                 self.isLoading = false
                 self.error = item.error?.localizedDescription ?? "Failed to load video"
                 self.logLocalStreamFailure(item: item, error: item.error)
@@ -1342,6 +1383,10 @@ final class VideoPlayerManager {
     /// Four times a second while playing, from either engine.
     private func tick(_ seconds: Double) {
         currentTime = seconds
+        if let session = cacheSession, seconds > 1 {
+            session.noteTime(seconds)
+            session.checkpoint(position: seconds)
+        }
         updateCaption(at: seconds)
         tickIntro(seconds)
 
@@ -1824,7 +1869,51 @@ final class VideoPlayerManager {
         RemuxLog.shared.add("Apple player failed: \(underlying)\(detail)")
     }
 
+    /// Whether `progressId` is playing from its saved copy and still waiting for its stream to be found. (Loading the
+    /// stream then hands it to the cache instead of starting over, so the caller must not clean up first.)
+    func isWaitingForSource(progressId id: String) -> Bool {
+        guard let session = cacheSession else { return false }
+        return session.isInstant && !session.hasOrigin && session.failureReason == nil && session.key == id && player != nil && error == nil
+    }
+
+    /// Plays `progressId` from its saved copy at once, before its stream has been found. Returns the address the
+    /// player was given, or nil when nothing usable is saved (the caller then resolves the stream as usual).
+    @discardableResult
+    func startFromResumeCache(progressId: String, startPosition: Double, mediaTitle: String? = nil, subtitle: String? = nil,
+                              artworkURL: URL? = nil) -> URL? {
+        guard let session = ResumeCacheService.shared.instant(key: progressId, position: startPosition),
+              let local = session.entryURL else { return nil }
+        RemuxLog.shared.add("resume cache: starting \(progressId) from the saved copy at \(Int(startPosition)) s")
+        load(url: local, startPosition: startPosition, progressId: progressId, mediaTitle: mediaTitle, subtitle: subtitle,
+             artworkURL: artworkURL, useResumeCache: false)
+        cacheSession = session
+        return local
+    }
+
+    /// The cache couldn't serve the stream: drop the saved copy and play the stream directly from where the viewer is.
+    /// False when there is nothing to fall back to (the stream's address hasn't arrived yet).
+    @discardableResult
+    private func fallBackFromCache(_ reason: String) -> Bool {
+        guard let session = cacheSession, let direct = directLoad else { return false }
+        let started = duration > 0 || currentTime > 0
+        let position = started ? livePosition : pendingResumePosition
+        RemuxLog.shared.add("resume cache: \(reason); playing the stream directly from \(Int(position)) s")
+        ResumeCacheService.shared.discard(session)
+        cacheSession = nil
+        load(url: direct.url, requestHeaders: direct.requestHeaders, httpCookies: direct.httpCookies, startPosition: position,
+             progressId: direct.progressId, mediaTitle: direct.mediaTitle, subtitle: direct.subtitle, artworkURL: direct.artworkURL,
+             useResumeCache: false)
+        return true
+    }
+
     func cleanup() {
+        if let session = cacheSession {
+            // Where the viewer is now: what is behind goes, what is buffered ahead is kept for next time.
+            let started = duration > 0 || currentTime > 0
+            ResumeCacheService.shared.end(session, position: started ? livePosition : pendingResumePosition, duration: duration)
+            cacheSession = nil
+        }
+        directLoad = nil
         onLocalStreamFailed = nil
         onReloadRequested = nil
         playWatchTask?.cancel()

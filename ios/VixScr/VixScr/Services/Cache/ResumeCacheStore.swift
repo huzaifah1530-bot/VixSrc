@@ -1,0 +1,217 @@
+import Foundation
+import CryptoKit
+
+/// Settings › Playback › Resume cache. On unless the viewer turns it off.
+enum ResumeCacheSetting {
+    static let key = "vela_resume_cache"
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: key) == nil ? true : UserDefaults.standard.bool(forKey: key)
+    }
+}
+
+/// One episode or movie that can be resumed from disk: where it is kept and when it was last used.
+struct ResumeCacheEntry: Codable, Sendable {
+    /// The watch-progress id: "movie:<tmdb>" or "tv:<tmdb>:<season>:<episode>" (anime uses season 1).
+    var key: String
+    /// Folder name under the cache root.
+    var dir: String
+    var created: Date
+    /// When it was saved or last played. Entries unused for three days are deleted.
+    var lastUsed: Date
+    /// Where the viewer left, in seconds.
+    var position: Double
+    var bytes: Int64
+}
+
+/// What a cached stream is made of, kept next to its files.
+struct ResumeCacheManifest: Codable, Sendable {
+    /// The playlist the player starts from ("m.m3u8").
+    var master = "m.m3u8"
+    /// File name → Content-Type the origin sent (some hosts disguise segments, so the extension isn't enough).
+    var types: [String: String] = [:]
+    /// Media playlist name → length of each of its segments in seconds, to find the segment at a position.
+    var durations: [String: [Double]] = [:]
+    /// The media playlist the player last took segments from ("v1.m3u8"): the quality the viewer was watching.
+    var played: String?
+    /// Each variant's bandwidth and size when saved ("5000000|1920x1080"), to tell the same stream from another one.
+    var variantInfo: [String: String] = [:]
+}
+
+/// The resume cache on disk: what the player had buffered when the viewer left, so the same episode starts at once
+/// next time. Segments are HLS segments exactly as the host sent them. Subtitles are not kept.
+///
+/// - One entry per episode or movie; playing it again replaces it.
+/// - An entry nobody has watched for three days is deleted, and so is one whose title is removed from the
+///   watch history.
+/// - Lives in the Caches folder, so iOS may also clear it when it needs the space.
+final class ResumeCacheStore: @unchecked Sendable {
+    static let shared = ResumeCacheStore()
+
+    static let maxAge: TimeInterval = 3 * 24 * 3600
+    /// Over this much, the least recently used entries go.
+    static let maxTotalBytes: Int64 = 600 * 1024 * 1024
+
+    private let lock = NSLock()
+    private let root: URL
+    private var index: [String: ResumeCacheEntry] = [:]
+
+    private init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        root = base.appendingPathComponent("ResumeCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([ResumeCacheEntry].self, from: data) {
+            index = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    private var indexURL: URL { root.appendingPathComponent("index.json") }
+
+    // MARK: Lookup
+
+    /// The entry for `key`, unless it has expired or its files are gone.
+    func entry(for key: String) -> ResumeCacheEntry? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = index[key] else { return nil }
+        if Date().timeIntervalSince(entry.lastUsed) > Self.maxAge || !FileManager.default.fileExists(atPath: folder(entry).path) {
+            removeLocked(key)
+            return nil
+        }
+        return entry
+    }
+
+    func folder(_ entry: ResumeCacheEntry) -> URL { root.appendingPathComponent(entry.dir, isDirectory: true) }
+
+    /// The entry for `key`, made (with an empty folder) when there is none. Marks it as used now.
+    func open(key: String, position: Double) -> ResumeCacheEntry {
+        lock.lock()
+        defer { lock.unlock() }
+        var entry = index[key] ?? ResumeCacheEntry(key: key, dir: Self.folderName(for: key), created: Date(), lastUsed: Date(),
+                                                  position: position, bytes: 0)
+        entry.lastUsed = Date()
+        entry.position = position
+        try? FileManager.default.createDirectory(at: folder(entry), withIntermediateDirectories: true)
+        index[key] = entry
+        saveIndexLocked()
+        return entry
+    }
+
+    func update(_ entry: ResumeCacheEntry) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard index[entry.key] != nil else { return }
+        index[entry.key] = entry
+        saveIndexLocked()
+    }
+
+    // MARK: Manifest
+
+    func manifest(for entry: ResumeCacheEntry) -> ResumeCacheManifest? {
+        guard let data = try? Data(contentsOf: folder(entry).appendingPathComponent("manifest.json")) else { return nil }
+        return try? JSONDecoder().decode(ResumeCacheManifest.self, from: data)
+    }
+
+    func saveManifest(_ manifest: ResumeCacheManifest, for entry: ResumeCacheEntry) {
+        guard let data = try? JSONEncoder().encode(manifest) else { return }
+        try? data.write(to: folder(entry).appendingPathComponent("manifest.json"), options: .atomic)
+    }
+
+    // MARK: Deleting
+
+    func remove(key: String) {
+        lock.lock()
+        removeLocked(key)
+        lock.unlock()
+    }
+
+    /// Everything under a show ("tv:<tmdb>:"), for when it is taken out of the watch history.
+    func remove(prefix: String) {
+        lock.lock()
+        for key in index.keys where key.hasPrefix(prefix) { removeLocked(key) }
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        for key in Array(index.keys) { removeLocked(key) }
+        // Anything in the folder that the index doesn't know about (a crash while it was being made).
+        if let leftovers = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            for url in leftovers where url.lastPathComponent != "index.json" { try? FileManager.default.removeItem(at: url) }
+        }
+        lock.unlock()
+    }
+
+    /// Entries not used for three days, folders no entry owns, and the oldest entries once over the size limit.
+    func purge() {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        for (key, entry) in index where now.timeIntervalSince(entry.lastUsed) > Self.maxAge { removeLocked(key) }
+        if let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            let owned = Set(index.values.map(\.dir))
+            for url in folders where url.lastPathComponent != "index.json" && !owned.contains(url.lastPathComponent) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        trimToSizeLocked(keeping: nil)
+    }
+
+    /// After an entry was saved: the least recently used go until the total fits.
+    func trimToSize(keeping key: String) {
+        lock.lock()
+        trimToSizeLocked(keeping: key)
+        lock.unlock()
+    }
+
+    var totalBytes: Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return index.values.reduce(0) { $0 + Self.size(of: folder($1)) }
+    }
+
+    var isEmpty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return index.isEmpty
+    }
+
+    // MARK: Private (call with `lock` held)
+
+    private func removeLocked(_ key: String) {
+        if let entry = index.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: folder(entry))
+            saveIndexLocked()
+        }
+    }
+
+    private func trimToSizeLocked(keeping key: String?) {
+        var sizes = index.mapValues { Self.size(of: folder($0)) }
+        var total = sizes.values.reduce(0, +)
+        guard total > Self.maxTotalBytes else { return }
+        for entry in index.values.sorted(by: { $0.lastUsed < $1.lastUsed }) where entry.key != key {
+            guard total > Self.maxTotalBytes else { break }
+            total -= sizes[entry.key] ?? 0
+            sizes[entry.key] = nil
+            removeLocked(entry.key)
+        }
+    }
+
+    private func saveIndexLocked() {
+        guard let data = try? JSONEncoder().encode(Array(index.values)) else { return }
+        try? data.write(to: indexURL, options: .atomic)
+    }
+
+    static func size(of folder: URL) -> Int64 {
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in files {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total
+    }
+
+    private static func folderName(for key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+    }
+}

@@ -216,6 +216,24 @@ final class LocalHLSServer: @unchecked Sendable {
             respond(box, status: 200, type: "text/plain", body: Data("ok".utf8), method: method, range: nil, closeAfter: true, next: next)
             return
         }
+        // A stream playing through the resume cache (playlists and segments by local name).
+        if parts.count == 3, parts[0] == secret, let cached = ResumeCacheService.shared.session(id: parts[1]) {
+            let name = parts[2]
+            let range = headers["range"]
+            Task { [weak self] in
+                let fetched = await cached.resource(name)
+                guard let self else { return }
+                self.queue.async {
+                    if let fetched {
+                        self.respond(box, status: 200, type: fetched.type, body: fetched.data, method: method, range: range,
+                                     closeAfter: close, next: next)
+                    } else {
+                        self.respond(box, status: 502, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+                    }
+                }
+            }
+            return
+        }
         guard parts.count == 3, parts[0] == secret, let session = RemuxService.shared.session(id: parts[1]) else {
             respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
             return
@@ -350,6 +368,7 @@ final class LocalHLSServer: @unchecked Sendable {
         case 404: reason = "Not Found"
         case 405: reason = "Method Not Allowed"
         case 416: reason = "Range Not Satisfiable"
+        case 502: reason = "Bad Gateway"
         default: reason = "Service Unavailable"
         }
         var head = "HTTP/1.1 \(status) \(reason)\r\n"

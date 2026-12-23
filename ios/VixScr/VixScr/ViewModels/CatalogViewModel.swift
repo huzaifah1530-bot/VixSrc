@@ -856,6 +856,20 @@ final class CatalogViewModel {
         }
     }
 
+    /// What was buffered the last time this episode was watched, played at once while its stream is being found
+    /// (Settings › Player › Resume cache). The stream, once found, takes over without a restart.
+    private func startFromResumeCache() {
+        guard ResumeCacheSetting.enabled, let item = selected else { return }
+        let key = currentProgressID
+        guard let local = playerManager.startFromResumeCache(
+            progressId: key, startPosition: playbackResumePosition, mediaTitle: item.title,
+            subtitle: nowPlayingEpisodeSubtitle, artworkURL: item.posterURL) else { return }
+        playerManager.onProgressUpdate = { [weak self] position, duration in
+            self?.recordPlaybackProgress(position: position, duration: duration, progressID: key)
+        }
+        currentNativeVideoURL = local
+    }
+
     private func resolvePlaybackURL() {
         currentNativeVideoURL = nil
         streamErrorMessage = nil
@@ -866,6 +880,7 @@ final class CatalogViewModel {
         }
         isResolvingStream = true
         guard let pageURL = currentStreamURL else { return }
+        startFromResumeCache()
         streamResolutionTask = Task { @MainActor [weak self] in
             let mode = await StreamURLExtractor.determinePlaybackMode(for: pageURL)
             guard let self, !Task.isCancelled, self.currentStreamURL == pageURL else { return }
@@ -995,8 +1010,9 @@ final class CatalogViewModel {
             return
         }
         // Flush the previous item while its progress callback still carries
-        // its own movie or episode ID.
-        playerManager.cleanup()
+        // its own movie or episode ID. (An episode playing from its saved copy while its stream was being
+        // found keeps playing: the stream is handed to the cache, see `VideoPlayerManager.load`.)
+        if !playerManager.isWaitingForSource(progressId: currentProgressID) { playerManager.cleanup() }
         remuxSessionID = nil
         // Torrentio files: Apple's player, through a local repackaged stream, when
         // that's turned on and it hasn't failed for this file. Otherwise mpv.

@@ -25,6 +25,9 @@ struct VelaApp: App {
         let store = AppStore()
         // The source list's recommended file depends on the network type, so start watching it now.
         ConnectionMonitor.shared.start()
+        // Resume cache: what nobody has watched for three days goes. (The local server it plays through starts when
+        // the app becomes active.)
+        Task.detached(priority: .utility) { ResumeCacheService.shared.purge() }
         DeviceLink.shared.attach(store: store)
         _store = State(initialValue: store)
         _animeViewModel = State(initialValue: AnimeViewModel(store: store))
@@ -198,6 +201,9 @@ struct RootView: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .active:
+                    // The resume cache plays through the local server: start it (iOS can also take it away in the
+                    // background, and `start` checks that the running one still answers).
+                    if ResumeCacheSetting.enabled { Task { _ = try? await LocalHLSServer.shared.start() } }
                     DeviceLink.shared.appBecameActive()
                     PartySession.shared.appBecameActive()
                     // Coming back to the app is when people look for fresh
