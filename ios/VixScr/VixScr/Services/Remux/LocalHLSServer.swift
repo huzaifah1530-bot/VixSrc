@@ -275,6 +275,7 @@ final class LocalHLSServer: @unchecked Sendable {
             guard let self else { return }
             self.queue.async {
                 if let data {
+                    self.logServed("\(parts[2]) (\(data.count / 1024) KB)")
                     self.respond(box, status: 200, type: isTransportStream ? "video/mp2t" : "video/mp4", body: data,
                                  method: method, range: range, closeAfter: close, next: next)
                 } else {
@@ -300,6 +301,14 @@ final class LocalHLSServer: @unchecked Sendable {
         let count = loggedRequests
         lock.unlock()
         if count <= 14 { RemuxLog.shared.add("player asked: \(text)") }
+    }
+
+    /// A segment going to the player, for the first few requests only (the gap to "player asked" is the wait).
+    private func logServed(_ text: String) {
+        lock.lock()
+        let count = loggedRequests
+        lock.unlock()
+        if count <= 14 { RemuxLog.shared.add("serving \(text)") }
     }
 
     private func respond(_ box: ConnectionBox, status: Int, type: String? = nil, body: Data, method: String,

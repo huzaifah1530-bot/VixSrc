@@ -58,6 +58,8 @@ final class VideoPlayerManager {
     private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var rateObservation: NSKeyValueObservation?
+    /// Streams made on this phone only: writes waiting and playing to the Player log, to time the start.
+    private var controlObservation: NSKeyValueObservation?
     private var progressId: String?
     private var pendingResumePosition: Double = 0
     private var lastSavedSecond = -1
@@ -535,7 +537,9 @@ final class VideoPlayerManager {
                                        audioLanguage: titleAudioLanguage, timelineBase: timelineBase)
         attachLegibleOutput(to: item)
         // The item can fail while the player itself stays "ready", which showed as 0:00 and nothing playing.
+        let isLocalStream = url.host == "127.0.0.1"
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            if isLocalStream, item.status == .readyToPlay { RemuxLog.shared.add("Apple player: item ready") }
             guard item.status == .failed else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.player?.currentItem === item else { return }
@@ -549,6 +553,18 @@ final class VideoPlayerManager {
         self.player = player
         installRemoteCommands()
         publishNowPlayingInfo()
+        if isLocalStream {
+            controlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { player, _ in
+                let state: String
+                switch player.timeControlStatus {
+                case .paused: state = "paused"
+                case .waitingToPlayAtSpecifiedRate: state = "waiting (\(player.reasonForWaitingToPlay?.rawValue ?? "no reason"))"
+                case .playing: state = "playing"
+                @unknown default: state = "unknown"
+                }
+                RemuxLog.shared.add("Apple player: \(state)")
+            }
+        }
 
         rateObservation = player.observe(\.rate, options: [.initial, .new]) { [weak self] player, _ in
             Task { @MainActor [weak self] in
@@ -1824,6 +1840,8 @@ final class VideoPlayerManager {
         artworkTask = nil
         rateObservation?.invalidate()
         rateObservation = nil
+        controlObservation?.invalidate()
+        controlObservation = nil
         removeRemoteCommands()
         if !RemoteNowPlaying.shared.isActive { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
 

@@ -275,7 +275,17 @@ final class RemuxSession: @unchecked Sendable {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// When `prepare` began; start-up steps are logged relative to it, with what had been downloaded by then.
+    private var preparedAt = Date()
+
+    private func milestone(_ text: String) {
+        let detail = String(format: " (+%.1f s, %.1f MB read)", Date().timeIntervalSince(preparedAt),
+                            Double(bytesRead()) / 1_048_576)
+        RemuxLog.shared.add(text + detail)
+    }
+
     private func prepare() throws {
+        preparedAt = Date()
         RemuxLog.shared.add("opening \(url.host ?? "file")…")
         var options: OpaquePointer? = nil
         av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
@@ -286,6 +296,9 @@ final class RemuxSession: @unchecked Sendable {
         // A connection that went quiet (the phone was locked, the network changed) is given up on after 10 s and
         // opened again by the reconnect options above. Files that can't be read in this much fall back to mpv.
         av_dict_set(&options, "rw_timeout", "10000000", 0)
+        // Keep the connection open between requests, so a seek (the index read, a jump) doesn't pay for a new
+        // TCP connection. If the server closes it anyway, the reconnect options above open it again.
+        av_dict_set(&options, "multiple_requests", "1", 0)
         av_dict_set(&options, "probesize", "3000000", 0)
         av_dict_set(&options, "analyzeduration", "3000000", 0)
         defer { av_dict_free(&options) }
@@ -294,8 +307,10 @@ final class RemuxSession: @unchecked Sendable {
         let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
         guard openResult >= 0, let context = opened else { throw RemuxError.open(Self.message(openResult)) }
         input = context
+        milestone("file opened")
         let infoResult = avformat_find_stream_info(context, nil)
         if infoResult < 0 { throw RemuxError.open(Self.message(infoResult)) }
+        milestone("streams probed")
 
         var plan = RemuxPlan()
         if let format = context.pointee.iformat, let name = format.pointee.name { plan.container = String(cString: name) }
@@ -433,6 +448,7 @@ final class RemuxSession: @unchecked Sendable {
         }
         keys.sort { $0.ts < $1.ts }
         guard keys.count >= 2 else { throw RemuxError.noIndex }
+        milestone("index read")
 
         // Cut points: the first keyframe at least `targetSegment` after the last cut.
         let totalDuration = plan.duration
@@ -1093,6 +1109,10 @@ final class RemuxSession: @unchecked Sendable {
         trimLocked()
         cond.unlock()
         madeSegments += 1
+        if madeSegments <= 2 {
+            let length = k < plan.segments.count ? plan.segments[k].end - plan.segments[k].start : 0
+            milestone(String(format: "segment %ld made: %.1f s of video, %ld KB", k, length, data.count / 1024))
+        }
         if madeSegments == 1 || madeSegments % 50 == 0 { logStats() }
         for waiter in pending { waiter.fire(data) }
     }

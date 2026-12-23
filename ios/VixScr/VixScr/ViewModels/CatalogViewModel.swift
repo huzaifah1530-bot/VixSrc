@@ -1504,7 +1504,10 @@ final class CatalogViewModel {
         streamResolutionTask?.cancel()
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
+                let resolveStarted = Date()
+                RemuxLog.shared.add("resolving the Real-Debrid link…")
                 let url = try await Torrentio.playableURL(for: pending)
+                RemuxLog.shared.add(String(format: "link resolved (+%.1f s)", Date().timeIntervalSince(resolveStarted)))
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
                 self.isResolvingStream = false
