@@ -151,6 +151,7 @@ final class RemuxSession: @unchecked Sendable {
     private static let targetSegment = 4.0
     /// Segments made beyond the one the player last asked for.
     private static let lookahead = 14
+    private static let cellularLookahead = 6
     /// A request this many segments ahead of the worker is waited for; further away, the worker jumps.
     /// Wide enough that the sound reader, which runs about 45 s ahead of the player, doesn't pull it back and forth.
     private static let reseekDistance = 16
@@ -215,7 +216,11 @@ final class RemuxSession: @unchecked Sendable {
     /// Made for segment search, not playback: MPEG-TS even for HEVC (so HLSStreamReader can read picture and
     /// sound), no subtitles, and little made ahead of what is asked for.
     private var scanOnly = false
-    private var lookaheadSegments: Int { scanOnly ? 2 : Self.lookahead }
+    /// On mobile data less is made ahead: every segment is a download that may never be watched.
+    private var lookaheadSegments: Int {
+        if scanOnly { return 2 }
+        return ConnectionMonitor.shared.kind == .wifi ? Self.lookahead : Self.cellularLookahead
+    }
     private var budgetBytes: Int { scanOnly ? 40 * 1024 * 1024 : Self.byteBudget }
 
     private init(url: URL, preferredLanguages: [String]) {
@@ -279,35 +284,128 @@ final class RemuxSession: @unchecked Sendable {
     private var preparedAt = Date()
 
     private func milestone(_ text: String) {
-        let detail = String(format: " (+%.1f s, %.1f MB read)", Date().timeIntervalSince(preparedAt),
+        var detail = String(format: " (+%.1f s, %.1f MB read", Date().timeIntervalSince(preparedAt),
                             Double(bytesRead()) / 1_048_576)
-        RemuxLog.shared.add(text + detail)
+        if let reader { detail += ", \(reader.summary)" }
+        RemuxLog.shared.add(text + detail + ")")
+    }
+
+    /// Reads through `RangeReader` (bounded range requests and a block cache) instead of libav's own HTTP client.
+    /// On by default; the libav client is still used when the server can't do byte ranges.
+    static let rangeReaderKey = "vela_range_reader"
+    private static var usesRangeReader: Bool {
+        UserDefaults.standard.object(forKey: rangeReaderKey) == nil ? true : UserDefaults.standard.bool(forKey: rangeReaderKey)
+    }
+
+    /// The reader libav is reading through, and the I/O context that wraps it. Set by the worker in `prepare`;
+    /// `readerLock` lets `close()` stop a read that is waiting on the network.
+    private var reader: RangeReader?
+    private var customIO: UnsafeMutablePointer<AVIOContext>?
+    private let readerLock = NSLock()
+
+    private func adopt(_ reader: RangeReader) {
+        readerLock.lock()
+        self.reader = reader
+        readerLock.unlock()
+        cond.lock()
+        let alreadyClosed = closed
+        cond.unlock()
+        if alreadyClosed { reader.close() }
+    }
+
+    /// Wraps `reader` for libav: it reads and seeks through the reader's block cache.
+    private static func makeIO(for reader: RangeReader) -> UnsafeMutablePointer<AVIOContext>? {
+        let bufferSize = 128 * 1024
+        guard let raw = av_malloc(bufferSize) else { return nil }
+        let buffer = raw.assumingMemoryBound(to: UInt8.self)
+        let opaque = Unmanaged.passUnretained(reader).toOpaque()
+        guard let io = avio_alloc_context(buffer, Int32(bufferSize), 0, opaque,
+            { opaque, buffer, size in
+                guard let opaque, let buffer else { return RangeReader.errorIO }
+                return Unmanaged<RangeReader>.fromOpaque(opaque).takeUnretainedValue().read(into: buffer, count: Int(size))
+            },
+            nil,
+            { opaque, offset, whence in
+                guard let opaque else { return -1 }
+                return Unmanaged<RangeReader>.fromOpaque(opaque).takeUnretainedValue().seek(to: offset, whence: whence)
+            }) else {
+            av_free(raw)
+            return nil
+        }
+        return io
+    }
+
+    /// libav may have swapped the buffer for a bigger one, so the current one is freed, not the first.
+    private static func freeIO(_ io: UnsafeMutablePointer<AVIOContext>) {
+        av_free(io.pointee.buffer)
+        var toFree: UnsafeMutablePointer<AVIOContext>? = io
+        avio_context_free(&toFree)
+    }
+
+    private func probeOptions() -> OpaquePointer? {
+        var options: OpaquePointer? = nil
+        av_dict_set(&options, "probesize", "3000000", 0)
+        av_dict_set(&options, "analyzeduration", "3000000", 0)
+        return options
+    }
+
+    /// Opens the file through the range reader. Nil (with the reason in the log) when the server can't do ranges
+    /// or libav can't make sense of what it reads.
+    private func openWithReader() -> UnsafeMutablePointer<AVFormatContext>? {
+        guard Self.usesRangeReader, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        let candidate = RangeReader(url: url, userAgent: StreamURLExtractor.userAgent)
+        adopt(candidate)
+        do {
+            try candidate.open()
+        } catch {
+            RemuxLog.shared.add("range reader: \(error.localizedDescription); using libav’s own client")
+            candidate.close()
+            return nil
+        }
+        milestone("server answered")
+        guard let io = Self.makeIO(for: candidate), let allocated = avformat_alloc_context() else {
+            candidate.close()
+            return nil
+        }
+        allocated.pointee.pb = io
+        allocated.pointee.flags |= fmtFlagCustomIO
+        var created: UnsafeMutablePointer<AVFormatContext>? = allocated
+        var options = probeOptions()
+        let result = avformat_open_input(&created, nil, nil, &options)
+        av_dict_free(&options)
+        guard result >= 0, let context = created else {
+            RemuxLog.shared.add("range reader: libav couldn’t open the file (\(Self.message(result))); using its own client")
+            Self.freeIO(io)
+            candidate.close()
+            return nil
+        }
+        customIO = io
+        return context
     }
 
     private func prepare() throws {
         preparedAt = Date()
         RemuxLog.shared.add("opening \(url.host ?? "file")…")
-        var options: OpaquePointer? = nil
-        av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
-        av_dict_set(&options, "reconnect", "1", 0)
-        av_dict_set(&options, "reconnect_streamed", "1", 0)
-        av_dict_set(&options, "reconnect_on_network_error", "1", 0)
-        av_dict_set(&options, "reconnect_delay_max", "5", 0)
-        // A connection that went quiet (the phone was locked, the network changed) is given up on after 10 s and
-        // opened again by the reconnect options above. Files that can't be read in this much fall back to mpv.
-        av_dict_set(&options, "rw_timeout", "10000000", 0)
-        // Keep the connection open between requests, so a seek (the index read, a jump) doesn't pay for a new
-        // TCP connection. If the server closes it anyway, the reconnect options above open it again.
-        av_dict_set(&options, "multiple_requests", "1", 0)
-        av_dict_set(&options, "probesize", "3000000", 0)
-        av_dict_set(&options, "analyzeduration", "3000000", 0)
-        defer { av_dict_free(&options) }
-
-        var opened: UnsafeMutablePointer<AVFormatContext>? = nil
-        let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
-        guard openResult >= 0, let context = opened else { throw RemuxError.open(Self.message(openResult)) }
+        var opened: UnsafeMutablePointer<AVFormatContext>? = openWithReader()
+        if opened == nil {
+            var options: OpaquePointer? = nil
+            av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
+            av_dict_set(&options, "reconnect", "1", 0)
+            av_dict_set(&options, "reconnect_streamed", "1", 0)
+            av_dict_set(&options, "reconnect_on_network_error", "1", 0)
+            av_dict_set(&options, "reconnect_delay_max", "5", 0)
+            // A connection that went quiet (the phone was locked, the network changed) is given up on after 10 s and
+            // opened again by the reconnect options above. Files that can't be read in this much fall back to mpv.
+            av_dict_set(&options, "rw_timeout", "10000000", 0)
+            av_dict_set(&options, "probesize", "3000000", 0)
+            av_dict_set(&options, "analyzeduration", "3000000", 0)
+            defer { av_dict_free(&options) }
+            let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
+            guard openResult >= 0 else { throw RemuxError.open(Self.message(openResult)) }
+        }
+        guard let context = opened else { throw RemuxError.open("no file") }
         input = context
-        milestone("file opened")
+        milestone(customIO != nil ? "file opened (range reader)" : "file opened")
         let infoResult = avformat_find_stream_info(context, nil)
         if infoResult < 0 { throw RemuxError.open(Self.message(infoResult)) }
         milestone("streams probed")
@@ -569,6 +667,11 @@ final class RemuxSession: @unchecked Sendable {
         readyBytes = 0
         cond.broadcast()
         cond.unlock()
+        // A read waiting on the network stops now, so the worker can finish instead of waiting for data.
+        readerLock.lock()
+        let active = reader
+        readerLock.unlock()
+        active?.close()
         for waiter in pending { waiter.fire(nil) }
     }
 
@@ -1194,6 +1297,17 @@ final class RemuxSession: @unchecked Sendable {
             avformat_close_input(&toClose)
             input = nil
         }
+        if let reader { RemuxLog.shared.add("range reader closed: \(reader.summary)") }
         close()
+        // libav doesn't free an I/O context it didn't open.
+        if let io = customIO {
+            Self.freeIO(io)
+            customIO = nil
+        }
+        readerLock.lock()
+        let finished = reader
+        reader = nil
+        readerLock.unlock()
+        finished?.close()
     }
 }
