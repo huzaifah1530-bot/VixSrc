@@ -47,6 +47,7 @@ final class HLSCacheSession: @unchecked Sendable {
     private var playhead = 0.0
     private var fromCache = 0
     private var fromHost = 0
+    private var misses = 0
 
     init(key: String, instant: Bool, position: Double, origin: URL?, headers: [String: String], cookies: [HTTPCookie]) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -117,7 +118,14 @@ final class HLSCacheSession: @unchecked Sendable {
         }
         let result = await task.value
         if owner { locked { inflight[name] = nil } }
-        if result != nil { locked { fromHost += 1 } }
+        if result != nil {
+            locked { fromHost += 1 }
+        } else if locked({ () -> Bool in
+            misses += 1
+            return misses <= 6 && !closed
+        }) {
+            RemuxLog.shared.add("resume cache: couldn’t get \(name)")
+        }
         return result
     }
 
@@ -278,6 +286,9 @@ final class HLSCacheSession: @unchecked Sendable {
         let (fields, jar) = locked { (headers, cookies) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
+        // The player always sent a browser User-Agent (see `VideoPlayerManager.asset`); hosts that refuse unknown
+        // clients would answer 403 to the proxy's default one.
+        request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
         for (name, value) in fields { request.setValue(value, forHTTPHeaderField: name) }
         if !jar.isEmpty {
             let host = url.host ?? ""

@@ -71,6 +71,8 @@ final class VideoPlayerManager {
         let artworkURL: URL?
     }
     private var directLoad: DirectLoad?
+    /// Plays the stream directly if the cached path doesn't start (see `watchCacheStart`).
+    private var cacheWatchTask: Task<Void, Never>?
     /// Streams made on this phone only: writes waiting and playing to the Player log, to time the start.
     private var controlObservation: NSKeyValueObservation?
     private var progressId: String?
@@ -594,6 +596,7 @@ final class VideoPlayerManager {
         self.player = player
         installRemoteCommands()
         publishNowPlayingInfo()
+        if let session = cacheSession { watchCacheStart(session, item: item) }
         if isLocalStream {
             controlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { player, _ in
                 let state: String
@@ -1890,6 +1893,25 @@ final class VideoPlayerManager {
         return local
     }
 
+    /// A stream the cache can't handle may not make the player fail at once (it can sit retrying a playlist the
+    /// cache refused). Once the cache says it can't serve the stream, or 14 s pass without the item being ready,
+    /// the stream is played directly.
+    private func watchCacheStart(_ session: HLSCacheSession, item: AVPlayerItem) {
+        cacheWatchTask?.cancel()
+        cacheWatchTask = Task { @MainActor [weak self] in
+            for second in 1...14 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled, self.cacheSession === session, self.player?.currentItem === item else { return }
+                if item.status == .readyToPlay { return }
+                if let reason = session.failureReason {
+                    self.fallBackFromCache(reason)
+                    return
+                }
+                if second == 14 { self.fallBackFromCache("the stream didn’t start in 14 s") }
+            }
+        }
+    }
+
     /// The cache couldn't serve the stream: drop the saved copy and play the stream directly from where the viewer is.
     /// False when there is nothing to fall back to (the stream's address hasn't arrived yet).
     @discardableResult
@@ -1907,6 +1929,8 @@ final class VideoPlayerManager {
     }
 
     func cleanup() {
+        cacheWatchTask?.cancel()
+        cacheWatchTask = nil
         if let session = cacheSession {
             // Where the viewer is now: what is behind goes, what is buffered ahead is kept for next time.
             let started = duration > 0 || currentTime > 0
