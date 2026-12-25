@@ -21,6 +21,8 @@ struct ResumeCacheEntry: Codable, Sendable {
     /// Where the viewer left, in seconds.
     var position: Double
     var bytes: Int64
+    /// "hls" (also what an entry without this field is) or "remux" (a Torrentio file made into segments on the phone).
+    var kind: String?
 }
 
 /// What a cached stream is made of, kept next to its files.
@@ -84,11 +86,16 @@ final class ResumeCacheStore: @unchecked Sendable {
     func folder(_ entry: ResumeCacheEntry) -> URL { root.appendingPathComponent(entry.dir, isDirectory: true) }
 
     /// The entry for `key`, made (with an empty folder) when there is none. Marks it as used now.
-    func open(key: String, position: Double) -> ResumeCacheEntry {
+    func open(key: String, kind: String = "hls", position: Double) -> ResumeCacheEntry {
         lock.lock()
         defer { lock.unlock() }
+        // An entry of the other kind (the same episode through a different server) is replaced, not mixed.
+        if let existing = index[key], (existing.kind ?? "hls") != kind {
+            try? FileManager.default.removeItem(at: folder(existing))
+            index[key] = nil
+        }
         var entry = index[key] ?? ResumeCacheEntry(key: key, dir: Self.folderName(for: key), created: Date(), lastUsed: Date(),
-                                                  position: position, bytes: 0)
+                                                  position: position, bytes: 0, kind: kind)
         entry.lastUsed = Date()
         entry.position = position
         try? FileManager.default.createDirectory(at: folder(entry), withIntermediateDirectories: true)

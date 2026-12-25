@@ -479,7 +479,7 @@ final class ResumeCacheService: @unchecked Sendable {
     /// The saved copy of `key`, when it can start playing at `position` without the network.
     func instant(key: String, position: Double) -> HLSCacheSession? {
         guard ResumeCacheSetting.enabled, LocalHLSServer.shared.port != 0,
-              let entry = ResumeCacheStore.shared.entry(for: key),
+              let entry = ResumeCacheStore.shared.entry(for: key), (entry.kind ?? "hls") == "hls",
               let manifest = ResumeCacheStore.shared.manifest(for: entry),
               let played = manifest.played, let lengths = manifest.durations[played], !lengths.isEmpty else { return nil }
         let folder = ResumeCacheStore.shared.folder(entry)

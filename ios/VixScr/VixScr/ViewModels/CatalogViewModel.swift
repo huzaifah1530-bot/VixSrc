@@ -916,6 +916,8 @@ final class CatalogViewModel {
             return
         }
         PartySession.shared.personalReload()
+        // Another file than the one the saved segments came from: they're not wanted any more.
+        if let restored = restoredRemux, nativeSources[index].release != restored.release { dropRestoredRemux() }
         selectedNativeSourceIndex = index
         rememberSource(nativeSources[index], recommended: recommended)
         loadNativeSource(at: index)
@@ -1012,8 +1014,8 @@ final class CatalogViewModel {
         // Flush the previous item while its progress callback still carries
         // its own movie or episode ID. (An episode playing from its saved copy while its stream was being
         // found keeps playing: the stream is handed to the cache, see `VideoPlayerManager.load`.)
-        if !playerManager.isWaitingForSource(progressId: currentProgressID) { playerManager.cleanup() }
-        remuxSessionID = nil
+        if !playerManager.isWaitingForSource(progressId: currentProgressID), !remuxRestoredPlaying { playerManager.cleanup() }
+        if !remuxRestoredPlaying { remuxSessionID = nil }
         // Torrentio files: Apple's player, through a local repackaged stream, when
         // that's turned on and it hasn't failed for this file. Otherwise mpv.
         if source.usesMPV, RemuxService.enabled, !remuxFallbackURLs.contains(source.url) {
@@ -1023,10 +1025,71 @@ final class CatalogViewModel {
         beginPlayback(source, remux: nil)
     }
 
+    /// Resume cache (Torrentio, Apple player): the saved session that is playing while this file is found. `id` is the
+    /// session already playing; `release` is the file it was made from.
+    @ObservationIgnored private var restoredRemux: (id: String, release: String)?
+
+    /// The saved session is on screen and has not been handed its file yet.
+    private var remuxRestoredPlaying: Bool {
+        guard let restored = restoredRemux else { return false }
+        return restored.id == remuxSessionID && playerManager.hasPlayback
+    }
+
+    /// The saved segments of this episode play at once, while the list of files is fetched and the file is found
+    /// (Settings › Player › Resume cache). The file is attached to the session when it's ready, without a restart.
+    private func startFromRemuxCache() {
+        guard ResumeCacheSetting.enabled, RemuxService.enabled, let item = selected else { return }
+        let key = currentProgressID
+        var languages = ["en"]
+        if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
+        let start = playbackResumePosition
+        guard let restored = RemuxService.shared.openRestored(key: key, preferredLanguages: languages, startPosition: start) else { return }
+        let sessionID = restored.opened.id
+        restoredRemux = (sessionID, restored.release)
+        playerManager.load(url: restored.opened.playlist, startPosition: start, progressId: key, mediaTitle: item.title,
+                           subtitle: nowPlayingEpisodeSubtitle, artworkURL: item.posterURL,
+                           timelineBase: RemuxSession.timelineBase, soundURL: restored.opened.soundPlaylist)
+        // After `load`, whose own cleanup would close the session this item plays from.
+        playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
+        playerManager.onProgressUpdate = { [weak self] position, duration in
+            self?.recordPlaybackProgress(position: position, duration: duration, progressID: key)
+        }
+        playerManager.onLocalStreamFailed = { [weak self] in
+            guard let self, self.restoredRemux?.id == sessionID else { return }
+            RemuxLog.shared.add("resume cache: the saved segments wouldn’t play; finding the file instead")
+            self.dropRestoredRemux()
+            self.streamResolutionTask?.cancel()
+            self.resolveTorrentio()
+        }
+        remuxSessionID = sessionID
+        currentNativeVideoURL = restored.opened.playlist
+    }
+
+    /// The saved session can't be used (another file, or it failed): stop it and delete what was saved.
+    private func dropRestoredRemux() {
+        guard restoredRemux != nil else { return }
+        restoredRemux = nil
+        ResumeCacheStore.shared.remove(key: currentProgressID)
+        playerManager.cleanup()
+        remuxSessionID = nil
+        currentNativeVideoURL = nil
+    }
+
+    /// The listed file that is the one the saved segments came from, if the list has it.
+    private func restoredSourceIndex() -> Int? {
+        guard let restored = restoredRemux, !restored.release.isEmpty else { return nil }
+        return nativeSources.firstIndex { $0.release == restored.release && !$0.capped }
+    }
+
     /// Opens the file for the Apple player (a few seconds), then plays it. Any
     /// failure falls back to mpv for this file.
     private func startRemuxPlayback(source: StreamURLExtractor.ResolvedStream, index: Int) {
-        currentNativeVideoURL = nil
+        // The file the saved session was made from takes over that session; any other file replaces it.
+        var attachID: String?
+        if remuxRestoredPlaying, let restored = restoredRemux, restored.release == source.release, !source.release.isEmpty {
+            attachID = restored.id
+        }
+        if attachID == nil { currentNativeVideoURL = nil }
         streamErrorMessage = nil
         isResolvingStream = true
         let key = currentProgressID
@@ -1034,9 +1097,12 @@ final class CatalogViewModel {
         if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
         let preferred = languages
         let resumeAt = playbackResumePosition
+        let release = source.release
+        let attachTo = attachID
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
-                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred, startPosition: resumeAt)
+                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred, startPosition: resumeAt,
+                                                                 cacheKey: key, release: release, attachTo: attachTo)
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else {
                     RemuxService.shared.close(opened.id)
@@ -1047,6 +1113,13 @@ final class CatalogViewModel {
             } catch {
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else { return }
+                if attachTo != nil {
+                    // The saved segments weren't this file's, or it wouldn't open: start over without them.
+                    RemuxLog.shared.add("resume cache: couldn’t attach the file to the saved segments (\(error.localizedDescription)); opening it normally")
+                    self.dropRestoredRemux()
+                    self.startRemuxPlayback(source: source, index: index)
+                    return
+                }
                 RemuxLog.shared.add("using mpv for this file: \(error.localizedDescription)")
                 self.remuxFallbackURLs.insert(source.url)
                 self.isResolvingStream = false
@@ -1102,16 +1175,21 @@ final class CatalogViewModel {
             self?.recordPlaybackProgress(position: position, duration: duration, progressID: progressID)
         }
         if let remux {
-            playerManager.load(
-                url: remux.playlist,
-                startPosition: playbackResumePosition,
-                progressId: progressID,
-                mediaTitle: selected?.title,
-                subtitle: nowPlayingEpisodeSubtitle,
-                artworkURL: selected?.posterURL,
-                timelineBase: RemuxSession.timelineBase,
-                soundURL: remux.soundPlaylist
-            )
+            // The saved session is already on screen: its file has just been attached, so it keeps playing.
+            let alreadyPlaying = restoredRemux?.id == remux.id && remuxSessionID == remux.id && playerManager.hasPlayback
+            restoredRemux = nil
+            if !alreadyPlaying {
+                playerManager.load(
+                    url: remux.playlist,
+                    startPosition: playbackResumePosition,
+                    progressId: progressID,
+                    mediaTitle: selected?.title,
+                    subtitle: nowPlayingEpisodeSubtitle,
+                    artworkURL: selected?.posterURL,
+                    timelineBase: RemuxSession.timelineBase,
+                    soundURL: remux.soundPlaylist
+                )
+            }
             // After `load`, whose own cleanup would close the session this item plays from.
             let sessionID = remux.id
             playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
@@ -1444,6 +1522,8 @@ final class CatalogViewModel {
         let client = client
         let serverName = currentServerLabel
         let episodeMinutes = selectedEpisode?.runtime
+        // What was saved the last time plays now; the list below is fetched while it does.
+        startFromRemuxCache()
         isResolvingStream = true
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
@@ -1479,7 +1559,14 @@ final class CatalogViewModel {
                     self.nativeSources = []
                     throw UserFacingError("\(VelaTunnel.capMessage(cap)) Every file for this title is above that, so none can play.")
                 }
-                let start = self.preferredSourceIndex()
+                var start = self.preferredSourceIndex()
+                // The saved segments are one particular file: carry on with that one when it is still listed.
+                if let saved = self.restoredSourceIndex() {
+                    start = saved
+                } else if self.restoredRemux != nil {
+                    RemuxLog.shared.add("resume cache: the saved file isn’t listed any more; playing the best listed one")
+                    self.dropRestoredRemux()
+                }
                 self.selectedNativeSourceIndex = start
                 self.loadNativeSource(at: start)
             } catch {
@@ -1506,8 +1593,11 @@ final class CatalogViewModel {
         let pending = torrentioSources[nativeSources[index].url]
             ?? Torrentio.Source(name: nativeSources[index].name, url: nativeSources[index].url)
         let pendingID = nativeSources[index].id
-        playerManager.cleanup()
-        currentNativeVideoURL = nil
+        // The saved session keeps playing while its file's link is fetched.
+        if !remuxRestoredPlaying {
+            playerManager.cleanup()
+            currentNativeVideoURL = nil
+        }
         streamErrorMessage = nil
         guard RealDebrid.token() != nil else {
             isResolvingStream = false
@@ -1710,6 +1800,7 @@ final class CatalogViewModel {
         isResolvingStream = false
         streamErrorMessage = nil
         streamResolutionTask?.cancel()
+        restoredRemux = nil
         playerManager.cleanup()
         startHeroCycle()
     }

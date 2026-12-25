@@ -657,7 +657,7 @@ struct SettingsView: View {
         } header: {
             Text("Player")
         } footer: {
-            Text("Double-tap the left or right of the video to skip back or forward, and hold either edge for 2× speed. Tap the centre to play or pause. Pinch out to zoom up to 3×; it snaps to fill the screen when close. Pinch in to return to the full picture. The Rotate button turns the picture in the direction above, even with rotation lock on.\n\nResume Cache keeps what was buffered when you leave a movie, episode or anime, so it starts at once next time (subtitles aren't kept). A cache is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. It works for movies, shows and anime, not for Torrentio files.")
+            Text("Double-tap the left or right of the video to skip back or forward, and hold either edge for 2× speed. Tap the centre to play or pause. Pinch out to zoom up to 3×; it snaps to fill the screen when close. Pinch in to return to the full picture. The Rotate button turns the picture in the direction above, even with rotation lock on.\n\nResume Cache keeps what was buffered when you leave a movie, episode or anime, so it starts at once next time (subtitles aren't kept). A cache is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. It works for movies, shows and anime, and for Torrentio files (Vela Tunnel or Real-Debrid) when Apple's player is on. Files played in mpv aren't covered.")
         }
     }
 

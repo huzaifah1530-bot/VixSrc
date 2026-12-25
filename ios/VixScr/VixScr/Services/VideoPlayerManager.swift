@@ -244,6 +244,10 @@ final class VideoPlayerManager {
     private func handleEnterBackground() {
         // The app may be closed from here without another chance to save: keep where the viewer is.
         if let session = cacheSession, livePosition > 1 { session.checkpoint(position: livePosition, force: true) }
+        if streamTimelineBase != nil {
+            if livePosition > 1 { RemuxService.shared.notePlayhead(livePosition) }
+            RemuxService.shared.checkpoint()
+        }
         // Picture in Picture the user started keeps playing; anything else stops.
         if pipController?.isPictureInPictureActive == true { return }
         // Pause only this device; in a watch party, leaving the app must not
@@ -1390,6 +1394,8 @@ final class VideoPlayerManager {
             session.noteTime(seconds)
             session.checkpoint(position: seconds)
         }
+        // A file made into segments on this phone: the resume cache needs to know where the viewer is.
+        if streamTimelineBase != nil, seconds > 1 { RemuxService.shared.notePlayhead(seconds) }
         updateCaption(at: seconds)
         tickIntro(seconds)
 
