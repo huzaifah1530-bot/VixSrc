@@ -501,6 +501,9 @@ function logCols(showPw) {
     { label: 'Waited RD', cls: 'num small muted', text: r => r.upWaitMs ? fmtMs(r.upWaitMs) : '' },
     { label: 'Waited client', cls: 'num small muted', text: r => r.clientWaitMs ? fmtMs(r.clientWaitMs) : '' },
     { label: 'Took', cls: 'num small muted', text: r => fmtMs(r.ms) },
+    { label: 'Range', cls: 'mono small muted clip', text: r => (r.range || '').replace(/^bytes=/, ''), title: r => r.contentRange ? 'Answered ' + r.contentRange : '' },
+    { label: 'For', cls: 'small muted clip', text: r => r.purpose || '', title: r => r.purpose || '' },
+    { label: 'Ended by', cls: 'small muted', text: r => r.closedBy || '', title: r => r.closeReason || '' },
   ].filter(Boolean);
 }
 const pwDot = id => h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px;background:${pwColor(id)}` });
@@ -520,6 +523,8 @@ function mkStreamsTable(pwFilter = null) {
       { label: 'First byte', cls: 'num small muted', text: s => fmtMs(s.firstByteMs) },
       { label: 'Waited RD', cls: 'num small muted', text: s => fmtMs(s.upWaitMs) },
       { label: 'Waited client', cls: 'num small muted', text: s => fmtMs(s.clientWaitMs) },
+      { label: 'Range', cls: 'mono small muted clip', text: s => (s.range || '').replace(/^bytes=/, '') },
+      { label: 'For', cls: 'small muted clip', text: s => s.purpose || '', title: s => s.purpose || '' },
     ],
   });
   return { el: h('div', { class: 'card scroll' }, t.el), update() { t.set((S.live?.streams || []).filter(s => !pwFilter || s.pw === pwFilter)); } };
@@ -695,8 +700,9 @@ function pageLog() {
   let n = 0;
   const el = h('div', {},
     h('div', { class: 'filters' }, q, pwSel, kindSel, statusSel, h('label', { class: 'row tight small' }, tail, 'Follow new calls'), h('span', { class: 'spacer' }), note,
-      h('button', { class: 'small', onclick: () => download('vela-tunnel-log.csv', toCsv([['time', 'password', 'device', 'ip', 'kind', 'detail', 'status', 'bytes', 'took_ms', 'first_byte_ms', 'waited_real_debrid_ms', 'waited_client_ms']]
-        .concat(rows.map(r => [new Date(r.ts).toISOString(), nameOf(r.pw), r.device || '', r.ip, r.kind, r.detail || '', r.status, r.bytes, r.ms, r.firstByteMs, r.upWaitMs, r.clientWaitMs])))) }, 'Export what is shown')),
+      h('button', { class: 'small', onclick: () => download('vela-tunnel-log.csv', toCsv([['time', 'password', 'device', 'ip', 'kind', 'detail', 'status', 'bytes', 'took_ms', 'first_byte_ms', 'waited_real_debrid_ms', 'waited_client_ms', 'range', 'content_range', 'request_id', 'purpose', 'closed_by', 'close_reason']]
+        .concat(rows.map(r => [new Date(r.ts).toISOString(), nameOf(r.pw), r.device || '', r.ip, r.kind, r.detail || '', r.status, r.bytes, r.ms, r.firstByteMs, r.upWaitMs, r.clientWaitMs,
+          r.range || '', r.contentRange || '', r.reqId || '', r.purpose || '', r.closedBy || '', r.closeReason || ''])))) }, 'Export what is shown')),
     h('div', { class: 'card scroll', style: 'max-height:none' }, table.el), h('div', { class: 'row', style: 'margin-top:10px' }, more));
   return { el, crumbs: ['Log'], onLive() { if (tail.checked && ++n % 2 === 0) poll(); } };
 }

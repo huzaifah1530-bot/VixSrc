@@ -54,6 +54,17 @@ pub struct Request {
     pub first_byte_ms: u64,
     pub up_wait_ms: u64,
     pub client_wait_ms: u64,
+    /// Video only: the `Range` the client asked for and the `Content-Range` Real-Debrid answered with, so repeated
+    /// bytes can be found.
+    pub range: Option<String>,
+    pub content_range: Option<String>,
+    /// The stream's number while it was open (the admin page's "Streaming now" id).
+    pub req_id: u64,
+    /// What the client says the request is for (`X-Vela-Purpose`), e.g. which part of the app reads the file.
+    pub purpose: Option<String>,
+    /// Video only: who ended the stream (`client`, `upstream`, `tunnel` or `complete`) and why.
+    pub closed_by: Option<&'static str>,
+    pub close_reason: Option<String>,
 }
 
 enum Event {
@@ -132,7 +143,8 @@ impl Analytics {
              CREATE TABLE IF NOT EXISTS requests (
                ts INTEGER NOT NULL, pw TEXT NOT NULL, device TEXT, ip TEXT NOT NULL, kind TEXT NOT NULL,
                detail TEXT, status INTEGER NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0,
-               first_byte_ms INTEGER NOT NULL DEFAULT 0, up_wait_ms INTEGER NOT NULL DEFAULT 0, client_wait_ms INTEGER NOT NULL DEFAULT 0);
+               first_byte_ms INTEGER NOT NULL DEFAULT 0, up_wait_ms INTEGER NOT NULL DEFAULT 0, client_wait_ms INTEGER NOT NULL DEFAULT 0,
+               range TEXT, content_range TEXT, req_id INTEGER NOT NULL DEFAULT 0, purpose TEXT, closed_by TEXT, close_reason TEXT);
              CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
              CREATE INDEX IF NOT EXISTS requests_pw_ts ON requests(pw, ts);
              CREATE TABLE IF NOT EXISTS samples (ts INTEGER NOT NULL, pw TEXT NOT NULL, bytes INTEGER NOT NULL, streams INTEGER NOT NULL, secs INTEGER NOT NULL DEFAULT 10);
@@ -150,6 +162,12 @@ impl Analytics {
             "ALTER TABLE requests ADD COLUMN up_wait_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE requests ADD COLUMN client_wait_ms INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE samples ADD COLUMN secs INTEGER NOT NULL DEFAULT 10",
+            "ALTER TABLE requests ADD COLUMN range TEXT",
+            "ALTER TABLE requests ADD COLUMN content_range TEXT",
+            "ALTER TABLE requests ADD COLUMN req_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE requests ADD COLUMN purpose TEXT",
+            "ALTER TABLE requests ADD COLUMN closed_by TEXT",
+            "ALTER TABLE requests ADD COLUMN close_reason TEXT",
         ] {
             let _ = conn.execute(alter, []); // "duplicate column" when it is already there
         }
@@ -400,7 +418,7 @@ impl Analytics {
     /// Calls that match `filter`, newest first, with where to continue from (`next`) when there are more.
     pub fn log(&self, f: &LogFilter) -> Value {
         let db = self.db.lock().unwrap();
-        let mut sql = String::from("SELECT rowid, ts, pw, device, ip, kind, detail, status, bytes, ms, first_byte_ms, up_wait_ms, client_wait_ms FROM requests WHERE 1 = 1");
+        let mut sql = String::from("SELECT rowid, ts, pw, device, ip, kind, detail, status, bytes, ms, first_byte_ms, up_wait_ms, client_wait_ms, range, content_range, req_id, purpose, closed_by, close_reason FROM requests WHERE 1 = 1");
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
         let mut add = |clause: &str, value: rusqlite::types::Value| {
             args.push(value);
@@ -440,6 +458,8 @@ impl Analytics {
                 "id": r.get::<_, i64>(0)?, "ts": r.get::<_, i64>(1)?, "pw": r.get::<_, String>(2)?, "device": r.get::<_, Option<String>>(3)?, "ip": r.get::<_, String>(4)?,
                 "kind": r.get::<_, String>(5)?, "detail": r.get::<_, Option<String>>(6)?, "status": r.get::<_, i64>(7)?, "bytes": r.get::<_, i64>(8)?, "ms": r.get::<_, i64>(9)?,
                 "firstByteMs": r.get::<_, i64>(10)?, "upWaitMs": r.get::<_, i64>(11)?, "clientWaitMs": r.get::<_, i64>(12)?,
+                "range": r.get::<_, Option<String>>(13)?, "contentRange": r.get::<_, Option<String>>(14)?, "reqId": r.get::<_, i64>(15)?,
+                "purpose": r.get::<_, Option<String>>(16)?, "closedBy": r.get::<_, Option<String>>(17)?, "closeReason": r.get::<_, Option<String>>(18)?,
             }))) {
                 rows.extend(found.flatten());
             }
@@ -663,8 +683,10 @@ fn apply(conn: &mut Connection, batch: Vec<Event>) -> rusqlite::Result<()> {
         match event {
             Event::Request(r) => {
                 tx.execute(
-                    "INSERT INTO requests (ts, pw, device, ip, kind, detail, status, bytes, ms, first_byte_ms, up_wait_ms, client_wait_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                    params![r.ts, r.pw, r.device, r.ip, r.kind, r.detail, r.status as i64, r.bytes as i64, r.ms as i64, r.first_byte_ms as i64, r.up_wait_ms as i64, r.client_wait_ms as i64],
+                    "INSERT INTO requests (ts, pw, device, ip, kind, detail, status, bytes, ms, first_byte_ms, up_wait_ms, client_wait_ms, range, content_range, req_id, purpose, closed_by, close_reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    params![r.ts, r.pw, r.device, r.ip, r.kind, r.detail, r.status as i64, r.bytes as i64, r.ms as i64, r.first_byte_ms as i64, r.up_wait_ms as i64, r.client_wait_ms as i64,
+                        r.range, r.content_range, r.req_id as i64, r.purpose, r.closed_by, r.close_reason],
                 )?;
                 if r.pw != "-" {
                     tx.execute(
@@ -807,7 +829,7 @@ mod tests {
 
     fn timed(pw: &str, device: &str, detail: &str, status: u16, bytes: u64, first_byte: u64, up: u64, client: u64) -> Request {
         Request { ts: now_ms(), pw: pw.into(), device: Some(device.into()), ip: "81.1.1.1".into(), kind: "media", detail: Some(detail.into()), status, bytes, ms: 4000,
-            first_byte_ms: first_byte, up_wait_ms: up, client_wait_ms: client }
+            first_byte_ms: first_byte, up_wait_ms: up, client_wait_ms: client, ..Default::default() }
     }
 
     #[test]

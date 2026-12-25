@@ -246,6 +246,37 @@ async fn media_supports_seeking_and_resuming() {
 }
 
 #[tokio::test]
+async fn the_log_says_which_bytes_were_asked_for_what_for_and_who_ended_each_stream() {
+    let rig = rig().await;
+    let pw = rig.add("Sam", None, false).await;
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    let id = state["passwords"][0]["id"].as_str().unwrap().to_string();
+    let path = rig.media_path(&pw).await;
+    // A bounded range read to the end, tagged with what it is for.
+    let res = rig.http.get(format!("{}{path}", rig.url)).header(header::RANGE, "bytes=1000-1999").header("x-vela-purpose", "cache block=0-0 for=test").send().await.unwrap();
+    assert_eq!(res.bytes().await.unwrap().len(), 1000);
+    settle().await;
+    // An open-ended read the client walks away from after the first chunk.
+    let mut open = rig.http.get(format!("{}{path}", rig.url)).header(header::RANGE, "bytes=0-").send().await.unwrap();
+    assert!(open.chunk().await.unwrap().is_some());
+    drop(open);
+    settle().await;
+
+    let (_, log) = rig.admin("GET", &format!("/admin/log?pw={id}&kind=media&limit=10"), None).await;
+    let rows = log["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{log}");
+    let (walked, bounded) = (&rows[0], &rows[1]);
+    assert_eq!(bounded["range"], "bytes=1000-1999", "{bounded}");
+    assert_eq!(bounded["contentRange"], format!("bytes 1000-1999/{FILE_LEN}"));
+    assert_eq!(bounded["purpose"], "cache block=0-0 for=test");
+    assert_eq!(bounded["closedBy"], "complete", "{bounded}");
+    assert_eq!(walked["range"], "bytes=0-");
+    assert!(walked["purpose"].is_null());
+    assert_eq!(walked["closedBy"], "client", "{walked}");
+    assert!(walked["bytes"].as_u64().unwrap() < FILE_LEN as u64, "{walked}");
+    assert_ne!(walked["reqId"], bounded["reqId"]);
+}
+#[tokio::test]
 async fn a_max_file_bitrate_does_not_slow_the_password_down() {
     let rig = rig().await;
     // An 8 Mbps password: the apps only offer it files up to 8 Mbps, but what it plays goes at full speed.
