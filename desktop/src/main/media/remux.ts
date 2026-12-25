@@ -105,6 +105,8 @@ class Job {
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-user_agent', DESKTOP_UA, '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
+      // A read that gets nothing for 30 s is given up and reconnected, never waited on forever.
+      '-rw_timeout', '30000000',
       // Seek to the keyframe this segment starts on. FFmpeg aims 0.13 s
       // before -ss for B-frame video (its DTS heuristic), so aim 0.2 s past
       // the keyframe; any less lands on the keyframe before, and the whole
@@ -173,7 +175,8 @@ class Job {
       else if (code !== 0) {
         console.error(`FFmpeg run ${this.id} failed (${code}):`, this.stderr.trim().slice(-500))
         // A subtitle track FFmpeg can't convert mustn't stop the picture: later runs leave them out.
-        if (this.next === this.start && this.subtitleFiles.size) this.session.dropSubtitles(this.stderr.trim().slice(-200))
+        // (Only for that: a network failure says nothing about the subtitles.)
+        if (this.next === this.start && this.subtitleFiles.size && /subtitle|webvtt|\.vtt\b/i.test(this.stderr)) this.session.dropSubtitles(this.stderr.trim().slice(-200))
       }
     }
     mediaLog('remux.stop', {
@@ -201,7 +204,8 @@ class RemuxSession {
   lastActivity = Date.now()
   disposed = false
 
-  constructor(readonly file: string, readonly url: string, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string) {
+  /** `url`: where runs read the file (the cache); it changes when the file is opened again. */
+  constructor(readonly file: string, public url: string, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string) {
     this.segments = buildSegments(plan.duration, keyframes)
     this.subtitleStreams = subtitleTracks(plan).map(s => s.index)
     this.dir = join(root, this.id)
@@ -377,7 +381,7 @@ class DirectSubtitle {
   private run(from: number) {
     const to = from + DIRECT_READ_SECONDS
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-user_agent', DESKTOP_UA,
-      '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
+      '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5', '-rw_timeout', '30000000',
       ...(from > 0 ? ['-ss', from.toFixed(3)] : []), '-i', this.url, '-copyts', '-to', to.toFixed(3),
       '-map', `0:${this.stream}`, '-c:s', 'webvtt', '-flush_packets', '1', '-f', 'webvtt', 'pipe:1']
     const proc = spawn(ffmpegBin(this.ffmpeg, 'ffmpeg'), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -529,8 +533,16 @@ export async function openRemux(file: string, url: string, plan: PlaybackPlan): 
     session = new RemuxSession(file, url, plan, keyframes, ffmpeg, root())
     sessions.set(session.id, session)
     mediaLog('remux.open', { session: session.id, segments: session.segments.length, keyframes: !!keyframes, subtitleTracks: session.subtitleStreams.length })
+  } else {
+    // Opened again (a reload): its segments stay, new runs read the file where the cache serves it now.
+    session.url = url
   }
   return `http://127.0.0.1:${port}/${secret}/${session.id}/index.m3u8`
+}
+
+/** Drops every subtitle track of `file` (it is being opened again; the new opening lists its own). */
+export function forgetSubtitles(file: string) {
+  for (const [id, x] of subtitles) if (x.file === file) { x.dispose(); subtitles.delete(id) }
 }
 
 /** Stops streams and subtitle reads for every file except `file`. */

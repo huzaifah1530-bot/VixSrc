@@ -20,6 +20,7 @@
     "test:intro": "npx --yes esbuild@0.25.0 scripts/intro-skip-test.ts --bundle --platform=node --outfile=scripts/intro-skip-test.cjs --log-level=warning --alias:@shared=./src/shared && node scripts/intro-skip-test.cjs",
     "test:cache": "npx --yes esbuild@0.25.0 scripts/cache-test.ts --bundle --platform=node --outfile=scripts/cache-test.cjs --log-level=warning && node scripts/cache-test.cjs",
     "test:remux": "npx --yes esbuild@0.25.0 scripts/remux-e2e.ts --bundle --platform=node --outfile=scripts/remux-e2e.cjs --log-level=warning --alias:electron=./scripts/electron-stub.ts --alias:@shared=./src/shared && node scripts/remux-e2e.cjs",
+    "test:electron": "npx --yes esbuild@0.25.0 scripts/electron-e2e.ts --bundle --platform=node --outfile=scripts/electron-e2e.cjs --log-level=warning --external:electron --alias:@shared=./src/shared && electron scripts/electron-e2e.cjs",
     "start": "electron-vite preview",
     "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
     "dist": "node scripts/fetch-ffmpeg.mjs && electron-vite build && electron-builder --win nsis --publish never"

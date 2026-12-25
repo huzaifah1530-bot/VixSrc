@@ -7,15 +7,18 @@
 // The desktop counterpart of iOS's RangeReader, as a local HTTP server because
 // FFmpeg runs as its own program here:
 //   - Requests upstream always have an end (2–16 MB) and follow what local
-//     readers actually take, plus 8 MB ahead of each one. FFmpeg's own client
-//     asks for `bytes=N-` on every seek; to the cache that costs nothing.
+//     readers actually take, plus up to 8 MB ahead of each one. FFmpeg's own
+//     client asks for `bytes=N-` on every seek; to the cache that costs nothing.
 //   - A block in flight is waited for, never fetched twice.
 //   - Blocks are kept on disk (64 MB pack files, so NTFS never zero-fills
 //     gigabytes for one write far into a file) up to a cap, then the packs
 //     farthest from where anyone is reading go first. The first and last packs
-//     (headers, index) stay.
+//     (headers, index) stay. When the disk is nearly full nothing more is kept.
 //   - A file is known by its identity (info hash + name), not its link, so a
 //     reload that hands out a new tunnel link keeps what was downloaded.
+//   - Nobody waits forever: a request that stops sending is asked again (three
+//     times), and a reader that gets nothing for 30 s gets an error, so FFmpeg
+//     reconnects and Chromium retries.
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { open, statfs, unlink, type FileHandle } from 'node:fs/promises'
@@ -34,14 +37,22 @@ const PACK_BLOCKS = 256
 const AHEAD_BLOCKS = 32
 /** The opening request (2 MB): headers and the start of the file. */
 const MIN_RUN = 8
-/** A request ahead of a steady reader waits until it can ask for this much (4 MB). */
+/** A request ahead of a steady reader waits until it can ask for this much (4 MB)… */
 const STEADY_RUN = 16
-/** …and at most this much (16 MB). */
+/** …and asks for at most this much (16 MB). */
 const MAX_RUN = 64
+/** Requests at once for reading ahead… */
 const MAX_FLIGHTS = 4
+/** …and with blocks someone is waiting on. Past this, a waiting block gets its request when one ends
+ *  (stopping one early would throw away what's already on its way). */
+const HARD_MAX_FLIGHTS = 8
 /** A request that sends nothing for this long is dropped and asked again. */
 const STALL_MS = 10_000
 const TRIES = 3
+/** A reader waiting this long for one block gets an error (and reconnects). */
+const WAIT_MS = 30_000
+/** Opening a file (its first answer) gives up after this long. */
+const OPEN_MS = 45_000
 /** Recent blocks also kept in memory, so readers close together don't touch the disk (16 MB). */
 const MEMORY_BLOCKS = 64
 
@@ -50,7 +61,7 @@ export interface CacheOptions {
   root?: string
   /** Most bytes on disk across every file. */
   capBytes?: number
-  /** Disk space always left free. */
+  /** Disk space always left free: below it, blocks are only kept in memory. */
   minFreeBytes?: number
 }
 
@@ -66,14 +77,19 @@ export function configureCache(o: CacheOptions) {
   if (o.minFreeBytes !== undefined) settings.minFreeBytes = o.minFreeBytes
 }
 
-class UpstreamError extends Error {
-  constructor(message: string, readonly expired = false) { super(message) }
+/** An answer from upstream the cache can't use. `status` is the HTTP status, when that was the reason. */
+export class UpstreamError extends Error {
+  constructor(message: string, readonly status = 0) { super(message) }
+  /** The link no longer works (expired, refused): asking again won't help. */
+  get final() { return [401, 403, 404, 410].includes(this.status) }
 }
 
 interface Flight {
   first: number
   /** Exclusive. */
   end: number
+  /** End it was started with (before clamping to the file), for the readers waiting on it if it fails. */
+  asked: number
   /** Next block this request completes. */
   next: number
   chunks: Buffer[]
@@ -81,6 +97,8 @@ interface Flight {
   lastData: number
   controller: AbortController
   cancelled: boolean
+  /** Dropped for sending nothing: counts as a failure. */
+  stalled: boolean
 }
 
 interface Reader {
@@ -97,7 +115,7 @@ interface Reader {
 /** How far ahead of a reader blocks are fetched: 1 MB at first, 8 MB after it has taken 2 MB. */
 const ahead = (r: Reader) => Math.min(AHEAD_BLOCKS, 4 + r.served * 4)
 
-interface Waiter { resolve: (b: Buffer) => void; reject: (e: Error) => void }
+interface Waiter { resolve: (b: Buffer) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 
 export interface CacheStats {
   requests: number
@@ -115,6 +133,8 @@ class CachedFile {
   /** The upstream ignores byte ranges: requests are passed through as they are. */
   passthrough = false
   disposed = false
+  /** The link stopped working for good (expired, refused): readers get an HTTP error until a new link comes. */
+  dead: UpstreamError | null = null
   private present = new Uint8Array(0)
   private everFetched = new Uint8Array(0)
   private packs = new Map<number, { fd: Promise<FileHandle>; length: number }>()
@@ -125,19 +145,21 @@ class CachedFile {
   private writing = new Map<number, Buffer>()
   private readers = new Set<Reader>()
   private tries = new Map<number, number>()
+  private openTries = 0
   private ready: Promise<void>
   private readyResolve!: () => void
   private readyReject!: (e: Error) => void
   private stallTimer: ReturnType<typeof setInterval>
   readonly stats: CacheStats = { requests: 0, fetchedBytes: 0, refetchedBytes: 0, servedBytes: {}, storedBytes: 0 }
 
-  constructor(readonly key: string, public url: string, readonly name: string) {
+  /** `tag`: say what each request is for (`X-Vela-Purpose`). Only our own tunnel is told. */
+  constructor(readonly key: string, public url: string, readonly name: string, public tag: boolean) {
     this.dir = join(settings.root, this.id)
     mkdirSync(this.dir, { recursive: true })
     this.ready = new Promise<void>((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject })
     this.ready.catch(() => {})
     this.stallTimer = setInterval(() => this.dropStalled(), 2000)
-    this.startFlight(0, MIN_RUN, 'open')
+    this.reopen()
   }
 
   /** Resolves once the file's size is known (the first answer). */
@@ -151,6 +173,8 @@ class CachedFile {
   setUrl(url: string) {
     if (url !== this.url) mediaLog('cache.link', { file: this.name, id: this.id })
     this.url = url
+    this.dead = null
+    this.tries.clear()
   }
 
   // ── Readers ──────────────────────────────────────────────────────────
@@ -170,21 +194,32 @@ class CachedFile {
   /** The block's bytes, from memory, disk or upstream. Keeps the reader's window fetched. */
   async block(n: number, reader: Reader): Promise<Buffer> {
     if (this.disposed) throw new Error('closed')
+    if (this.dead) throw this.dead
     reader.pos = n
-    const hot = this.memory.get(n) ?? this.writing.get(n)
-    let buf: Buffer | null = hot ?? null
+    let buf: Buffer | null = this.memory.get(n) ?? this.writing.get(n) ?? null
     if (!buf && this.present[n]) buf = await this.readStored(n)
     if (!buf) {
       buf = await new Promise<Buffer>((resolve, reject) => {
+        if (this.disposed) { reject(new Error('closed')); return }
         // It may have arrived while the disk was being read.
         const arrived = this.memory.get(n) ?? this.writing.get(n)
         if (arrived) { resolve(arrived); return }
         const set = this.waiters.get(n) ?? new Set()
-        set.add({ resolve, reject })
+        const waiter: Waiter = {
+          resolve, reject,
+          timer: setTimeout(() => {
+            set.delete(waiter)
+            if (!set.size) this.waiters.delete(n)
+            mediaLog('cache.timeout', { file: this.name, block: n, for: reader.purpose })
+            reject(new Error('The file stopped arriving.'))
+          }, WAIT_MS)
+        }
+        set.add(waiter)
         this.waiters.set(n, set)
         this.ensure(n)
       })
     }
+    if (this.disposed) throw new Error('closed')
     reader.served++
     this.topUp(reader)
     return buf
@@ -223,17 +258,22 @@ class CachedFile {
 
   /** Someone is waiting on block `n`: make sure a request will deliver it. */
   private ensure(n: number) {
-    if (this.covered(n) || this.size < 0 && n < MIN_RUN) return
-    if (this.live().length >= MAX_FLIGHTS) this.cancelFarthest()
+    if (this.size < 0 || this.passthrough || this.disposed || this.dead || this.have(n) || this.covered(n)) return
+    if (this.live().length >= HARD_MAX_FLIGHTS) return
     let end = n + 1
     const limit = Math.min(this.lastBlock + 1, n + MAX_RUN)
     // Run on while the blocks are missing and someone is waiting on or reading towards them.
     const horizon = Math.max(n + 1, ...[...this.readers].filter(r => r.pos <= n && n <= r.end).map(r => Math.min(r.pos + ahead(r), r.end + 1)))
-    while (end < limit && end < horizon && !this.have(end) && !this.covered(end)) end++
+    while (end < limit && (end < horizon || this.waiters.has(end)) && !this.have(end) && !this.covered(end)) end++
     this.startFlight(n, end, 'wait')
   }
 
-  /** Keeps the blocks just ahead of a reader fetched, in requests of at least 2 MB (or at once when close). */
+  /** Every block someone waits on that no request will deliver gets one (after a request ended). */
+  private settle() {
+    for (const n of [...this.waiters.keys()].sort((a, b) => a - b)) this.ensure(n)
+  }
+
+  /** Keeps the blocks just ahead of a reader fetched, in requests of at least 4 MB (or at once when close). */
   private topUp(r: Reader) {
     if (this.size < 0 || this.passthrough || this.disposed) return
     const windowEnd = Math.min(this.lastBlock, r.pos + ahead(r), r.end)
@@ -260,75 +300,62 @@ class CachedFile {
     return best
   }
 
-  /**
-   * Makes room for a request someone is waiting on (a seek): the request
-   * farthest from every reader ends after the block it is in the middle of,
-   * so nothing it already received is thrown away.
-   */
-  private cancelFarthest() {
-    const far = this.live().filter(f => f.end - f.next > 1).sort((a, b) => this.distance(b.next) - this.distance(a.next))[0]
-    if (!far) return
-    mediaLog('cache.shorten', { file: this.name, blocks: `${far.next + 1}-${far.end - 1}` })
-    far.end = far.next + 1
-  }
-
-  private cancel(f: Flight, why?: string) {
+  private cancel(f: Flight) {
     if (f.cancelled) return
     f.cancelled = true
     f.controller.abort()
-    if (why && f.next < f.end) mediaLog('cache.cancel', { file: this.name, why, blocks: `${f.next}-${f.end - 1}`, partial: f.length })
   }
 
   private dropStalled() {
     const now = Date.now()
-    for (const f of this.live()) if (now - f.lastData > STALL_MS) { mediaLog('cache.stall', { file: this.name, block: f.next }); this.cancel(f, 'stalled'); this.retry(f) }
+    for (const f of this.live()) {
+      if (now - f.lastData <= STALL_MS) continue
+      mediaLog('cache.stall', { file: this.name, block: f.next })
+      f.stalled = true
+      this.cancel(f)
+    }
+  }
+
+  /** The first request: it tells the file's size. Tried up to TRIES times. */
+  private reopen() {
+    if (this.disposed || this.size >= 0) return
+    if (++this.openTries > TRIES) { this.fail(new UpstreamError('The file couldn’t be reached.')); return }
+    this.startFlight(0, MIN_RUN, 'open')
   }
 
   private startFlight(first: number, end: number, why: string) {
     if (this.disposed) return
-    const f: Flight = { first, end, next: first, chunks: [], length: 0, lastData: Date.now(), controller: new AbortController(), cancelled: false }
+    const f: Flight = { first, end, asked: end, next: first, chunks: [], length: 0, lastData: Date.now(), controller: new AbortController(), cancelled: false, stalled: false }
     this.flights.add(f)
     this.stats.requests++
     const from = first * BLOCK
     const to = (this.size > 0 ? Math.min(end * BLOCK, this.size) : end * BLOCK) - 1
     const purposes = [...new Set([...this.readers].map(r => r.purpose))].join(',') || why
-    this.run(f, from, to, `cache blocks=${first}-${end - 1} for=${purposes}`).then(
-      () => {
-        this.flights.delete(f)
-        // The answer ended early: ask again for the rest if anyone needs it.
-        if (!f.cancelled && !this.disposed && f.next < f.end) this.retry(f)
-      },
-      err => {
-        this.flights.delete(f)
-        if (f.cancelled || this.disposed) return
-        mediaLog('cache.error', { file: this.name, blocks: `${f.next}-${f.end - 1}`, error: (err as Error).message })
-        if (err instanceof UpstreamError && (err.expired || this.size < 0)) { this.fail(err); return }
-        this.retry(f)
-      })
+    this.run(f, from, to, `cache blocks=${first}-${end - 1} for=${purposes}`).then(() => this.ended(f, null), err => this.ended(f, err as Error))
   }
 
-  /** After a failed or stalled request: anyone still waiting gets another request, up to TRIES. */
-  private retry(f: Flight) {
-    const n = f.next
-    if (n >= f.end) return
-    const tries = (this.tries.get(n) ?? 0) + 1
-    this.tries.set(n, tries)
-    if (tries >= TRIES) {
-      for (let b = f.next; b < f.end; b++) this.rejectWaiters(b, new Error('The file stopped arriving.'))
-      return
+  /** A request is over, however it ended: count a failure, then make sure every waiting reader is still served. */
+  private ended(f: Flight, err: Error | null) {
+    this.flights.delete(f)
+    if (this.disposed) return
+    const failed = f.stalled || (!f.cancelled && (err !== null || f.next < f.end))
+    if (failed) {
+      if (err) mediaLog('cache.error', { file: this.name, blocks: `${f.next}-${f.asked - 1}`, error: err.message })
+      if (err instanceof UpstreamError && err.final) { this.fail(err); return }
+      if (this.size < 0) { this.reopen(); return }
+      const tries = (this.tries.get(f.next) ?? 0) + 1
+      this.tries.set(f.next, tries)
+      if (tries >= TRIES) for (let b = f.next; b < f.asked; b++) this.rejectWaiters(b, new Error('The file stopped arriving.'))
     }
-    for (let b = f.next; b < f.end; b++) if (this.waiters.has(b)) { this.ensure(b); break }
+    this.settle()
   }
 
   private async run(f: Flight, from: number, to: number, purpose: string) {
     const res = await fetch(this.url, {
-      headers: { Range: `bytes=${from}-${to}`, 'User-Agent': DESKTOP_UA, 'Accept-Encoding': 'identity', 'X-Vela-Purpose': purpose },
+      headers: { Range: `bytes=${from}-${to}`, 'User-Agent': DESKTOP_UA, 'Accept-Encoding': 'identity', ...(this.tag ? { 'X-Vela-Purpose': purpose } : {}) },
       signal: f.controller.signal
     })
-    if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
-      res.body?.cancel().catch(() => {})
-      throw new UpstreamError(`HTTP ${res.status}`, true)
-    }
+    f.lastData = Date.now()
     if (res.status === 200 && from === 0 && this.size < 0) {
       // No byte ranges: the cache can't help; requests go straight through.
       res.body?.cancel().catch(() => {})
@@ -337,20 +364,26 @@ class CachedFile {
       mediaLog('cache.passthrough', { file: this.name, reason: 'the server ignores byte ranges' })
       this.readyResolve()
       for (const n of [...this.waiters.keys()]) this.rejectWaiters(n, new Error('passthrough'))
+      f.next = f.end
       return
     }
-    if (res.status !== 206) { res.body?.cancel().catch(() => {}); throw new UpstreamError(`HTTP ${res.status}`) }
-    const total = Number(/\/(\d+)\s*$/.exec(res.headers.get('content-range') ?? '')?.[1])
-    if (!(total > 0)) { res.body?.cancel().catch(() => {}); throw new UpstreamError('no file size in Content-Range') }
+    if (res.status !== 206) { res.body?.cancel().catch(() => {}); throw new UpstreamError(`HTTP ${res.status}`, res.status) }
+    const range = /^bytes\s+(\d+)-(\d+)\/(\d+)\s*$/.exec(res.headers.get('content-range') ?? '')
+    const total = Number(range?.[3])
+    if (!range || !(total > 0)) { res.body?.cancel().catch(() => {}); throw new UpstreamError('no file size in Content-Range') }
+    // Bytes from anywhere else would be stored in the wrong place.
+    if (Number(range[1]) !== from) { res.body?.cancel().catch(() => {}); throw new UpstreamError(`asked for ${from}, got ${range[1]}`) }
     if (this.size < 0) this.learnSize(total)
     else if (total !== this.size) {
       // A different file behind the same identity: start over.
       mediaLog('cache.reset', { file: this.name, was: this.size, now: total })
-      this.reset(total)
       res.body?.cancel().catch(() => {})
+      f.next = f.end
+      this.reset(total)
       return
     }
     f.end = Math.min(f.end, this.blocks)
+    f.asked = Math.min(f.asked, this.blocks)
     if (!res.body) throw new UpstreamError('empty answer')
     for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
       if (f.cancelled || this.disposed) return
@@ -368,8 +401,6 @@ class CachedFile {
         this.deliver(f.next, block)
         f.next++
       }
-      // Shortened to make room for another request: stop here.
-      if (f.next >= f.end) { f.cancelled = true; f.controller.abort(); return }
     }
   }
 
@@ -383,9 +414,10 @@ class CachedFile {
   private reset(total: number) {
     for (const f of this.live()) this.cancel(f)
     this.memory.clear()
+    this.writing.clear()
     for (const n of [...this.packs.keys()]) this.dropPack(n)
     this.learnSize(total)
-    for (const n of [...this.waiters.keys()]) this.ensure(n)
+    this.settle()
   }
 
   private deliver(n: number, block: Buffer) {
@@ -394,7 +426,7 @@ class CachedFile {
     this.tries.delete(n)
     this.remember(n, block)
     const w = this.waiters.get(n)
-    if (w) { this.waiters.delete(n); for (const x of w) x.resolve(block) }
+    if (w) { this.waiters.delete(n); for (const x of w) { clearTimeout(x.timer); x.resolve(block) } }
     void this.store(n, block)
   }
 
@@ -402,10 +434,14 @@ class CachedFile {
     const w = this.waiters.get(n)
     if (!w) return
     this.waiters.delete(n)
-    for (const x of w) x.reject(e)
+    for (const x of w) { clearTimeout(x.timer); x.reject(e) }
   }
 
   private fail(e: Error) {
+    if (e instanceof UpstreamError && e.final) {
+      if (!this.dead) mediaLog('cache.dead', { file: this.name, error: e.message })
+      this.dead = e
+    }
     this.readyReject(e)
     for (const n of [...this.waiters.keys()]) this.rejectWaiters(n, e)
   }
@@ -414,11 +450,12 @@ class CachedFile {
 
   private async store(n: number, block: Buffer) {
     this.writing.set(n, block)
+    let pack: { fd: Promise<FileHandle>; length: number } | undefined
+    let added = 0
     try {
       const p = Math.floor(n / PACK_BLOCKS)
       const end = (n % PACK_BLOCKS) * BLOCK + block.length
-      let pack = this.packs.get(p)
-      const growth = Math.max(0, end - (pack?.length ?? 0))
+      const growth = Math.max(0, end - (this.packs.get(p)?.length ?? 0))
       if (growth > 0 && !(await room(growth, this))) return // memory only
       if (this.disposed) return
       pack = this.packs.get(p)
@@ -426,14 +463,15 @@ class CachedFile {
         pack = { fd: open(join(this.dir, `${p}.bin`), 'w+'), length: 0 }
         this.packs.set(p, pack)
       }
-      const added = Math.max(0, end - pack.length)
+      added = Math.max(0, end - pack.length)
       pack.length += added
       this.stats.storedBytes += added
       const fd = await pack.fd
       await fd.write(block, 0, block.length, (n % PACK_BLOCKS) * BLOCK)
       if (this.packs.get(p) === pack && !this.disposed) this.present[n] = 1
     } catch {
-      /* disk full or evicted: memory only */
+      // Disk full or evicted: memory only, and the space wasn't used after all.
+      if (pack && added && this.packs.has(Math.floor(n / PACK_BLOCKS))) { pack.length -= added; this.stats.storedBytes -= added }
     } finally {
       this.writing.delete(n)
     }
@@ -446,20 +484,24 @@ class CachedFile {
     for (const p of this.packs.keys()) {
       if (p === 0 || p === lastPack) continue
       const first = p * PACK_BLOCKS, end = first + PACK_BLOCKS
+      // Not while being written to, read from, or waited on.
       if (this.live().some(f => f.next < end && f.end > first)) continue
-      const d = Math.min(this.distance(first), this.distance(end - 1))
-      out.push({ file: this, pack: p, distance: d })
+      if ([...this.readers].some(r => r.pos < end && r.pos + ahead(r) >= first)) continue
+      if ([...this.waiters.keys()].some(n => n >= first && n < end)) continue
+      out.push({ file: this, pack: p, distance: Math.min(this.distance(first), this.distance(end - 1)) })
     }
     return out
   }
 
-  dropPack(p: number) {
+  /** Deletes a pack file; returns the bytes it took on disk. */
+  dropPack(p: number): number {
     const pack = this.packs.get(p)
-    if (!pack) return
+    if (!pack) return 0
     this.packs.delete(p)
     this.stats.storedBytes -= pack.length
     for (let b = p * PACK_BLOCKS; b < Math.min((p + 1) * PACK_BLOCKS, this.present.length); b++) this.present[b] = 0
     void pack.fd.then(fd => fd.close()).catch(() => {}).then(() => unlink(join(this.dir, `${p}.bin`)).catch(() => {}))
+    return pack.length
   }
 
   dispose() {
@@ -477,7 +519,9 @@ class CachedFile {
     const handles = [...this.packs.values()].map(p => p.fd.then(fd => fd.close()).catch(() => {}))
     this.packs.clear()
     this.memory.clear()
-    void Promise.all(handles).then(() => rmSync(this.dir, { recursive: true, force: true }))
+    this.writing.clear()
+    // Antivirus or the indexer may hold a file for a moment; what's left goes when the app starts next.
+    void Promise.all(handles).then(() => { try { rmSync(this.dir, { recursive: true, force: true }) } catch { /* next start */ } })
   }
 }
 
@@ -486,6 +530,7 @@ class CachedFile {
 const files = new Map<string, CachedFile>()
 let freeBytes = Number.MAX_SAFE_INTEGER
 let freeCheckedAt = 0
+let diskLow = false
 
 async function diskFree(): Promise<number> {
   if (Date.now() - freeCheckedAt > 5000) {
@@ -495,21 +540,35 @@ async function diskFree(): Promise<number> {
   return freeBytes
 }
 
-/** Whether `bytes` more may go on disk, making room by dropping far-away packs if needed. */
+/**
+ * Whether `bytes` more may go on disk. Over the cap, far-away packs make
+ * room. A nearly full disk is never made room on: the cache just stops
+ * growing there (and says so once), keeping what it has.
+ */
 async function room(bytes: number, asking: CachedFile): Promise<boolean> {
-  const used = () => [...files.values()].reduce((sum, f) => sum + f.stats.storedBytes, 0)
   const free = await diskFree()
-  const over = () => Math.max(used() + bytes - settings.capBytes, settings.minFreeBytes - (free - bytes))
-  if (over() <= 0) return true
-  const candidates = [...files.values()].flatMap(f => f.evictable())
-    // Other files' packs go before this file's; then the farthest first.
-    .sort((a, b) => Number(a.file === asking) - Number(b.file === asking) || b.distance - a.distance)
-  for (const c of candidates) {
-    if (over() <= 0) break
-    mediaLog('cache.evict', { file: c.file.name, pack: c.pack })
-    c.file.dropPack(c.pack)
+  if (free - bytes < settings.minFreeBytes) {
+    if (!diskLow) mediaLog('cache.disk-low', { freeMB: Math.round(free / 1048576), keepFreeMB: Math.round(settings.minFreeBytes / 1048576) })
+    diskLow = true
+    return false
   }
-  return over() <= 0
+  diskLow = false
+  const used = () => [...files.values()].reduce((sum, f) => sum + f.stats.storedBytes, 0)
+  const over = () => used() + bytes - settings.capBytes
+  if (over() > 0) {
+    const candidates = [...files.values()].flatMap(f => f.evictable())
+      // Other files' packs go before this file's; then the farthest first.
+      .sort((a, b) => Number(a.file === asking) - Number(b.file === asking) || b.distance - a.distance)
+    for (const c of candidates) {
+      if (over() <= 0) break
+      mediaLog('cache.evict', { file: c.file.name, pack: c.pack })
+      freeBytes += c.file.dropPack(c.pack)
+    }
+    if (over() > 0) return false
+  }
+  // Counted at once: the next look at the disk is up to 5 s away.
+  freeBytes -= bytes
+  return true
 }
 
 // ── Local server ─────────────────────────────────────────────────────
@@ -546,7 +605,7 @@ function drained(res: ServerResponse): Promise<void> {
 async function passThrough(file: CachedFile, req: IncomingMessage, res: ServerResponse) {
   const controller = new AbortController()
   res.on('close', () => controller.abort())
-  const headers: Record<string, string> = { 'User-Agent': DESKTOP_UA, 'X-Vela-Purpose': 'cache passthrough' }
+  const headers: Record<string, string> = { 'User-Agent': DESKTOP_UA, ...(file.tag ? { 'X-Vela-Purpose': 'cache passthrough' } : {}) }
   if (req.headers.range) headers.Range = String(req.headers.range)
   try {
     const up = await fetch(file.url, { headers, signal: controller.signal })
@@ -580,6 +639,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const purpose = m[3] ?? 'other'
   try { await file.whenReady() } catch { res.writeHead(502).end(); return }
   if (file.passthrough) { await passThrough(file, req, res); return }
+  // An HTTP error, not a cut-off answer: FFmpeg reconnects after the one but gives up after the other.
+  if (file.dead) { res.writeHead(502).end(); return }
 
   const size = file.size
   const range = parseRange(req.headers.range, size)
@@ -609,6 +670,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     if (!closed) res.end()
   } catch {
+    // The reader gets a cut-off answer: FFmpeg reconnects, Chromium asks again.
     res.destroy()
   } finally {
     file.removeReader(reader)
@@ -618,7 +680,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 async function ensureServer(): Promise<void> {
   if (server) return
   starting ??= (async () => {
-    rmSync(settings.root, { recursive: true, force: true })
+    // What an earlier run left. A file still held by something else stays; this run uses its own folder.
+    try { rmSync(settings.root, { recursive: true, force: true }) } catch { settings.root = join(settings.root, `run-${randomBytes(4).toString('hex')}`) }
     mkdirSync(settings.root, { recursive: true })
     const s = createServer((req, res) => { handle(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end() }) })
     await new Promise<void>((resolve, reject) => { s.once('error', reject); s.listen(0, '127.0.0.1', () => resolve()) })
@@ -638,23 +701,27 @@ export interface CacheHandle {
 /**
  * Opens (or reuses) the cache for a remote file. `key` is the file's
  * identity: the same file behind a new link keeps what was downloaded.
- * Rejects when the file can't be reached.
+ * Rejects (an UpstreamError, with the status when there was one) when the
+ * file can't be reached.
  */
-export async function openCached(url: string, key: string, name: string): Promise<CacheHandle> {
+export async function openCached(url: string, key: string, name: string, tag = false): Promise<CacheHandle> {
   await ensureServer()
   let file = files.get(key)
-  if (file && !file.disposed) file.setUrl(url)
+  if (file && !file.disposed) { file.tag = tag; file.setUrl(url) }
   else {
-    file = new CachedFile(key, url, name)
+    file = new CachedFile(key, url, name, tag)
     files.set(key, file)
     mediaLog('cache.open', { file: name, id: file.id })
   }
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await file.whenReady()
+    await Promise.race([file.whenReady(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new UpstreamError('The file took too long to answer.')), OPEN_MS) })])
   } catch (err) {
     file.dispose()
-    files.delete(key)
+    if (files.get(key) === file) files.delete(key)
     throw err
+  } finally {
+    clearTimeout(timer)
   }
   const f = file
   const path = `/${secret}/f/${f.id}/${encodeURIComponent(name.replace(/[^\w.\- ]+/g, '_'))}`

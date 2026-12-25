@@ -194,6 +194,30 @@ async function main() {
     up.server.close()
   })
 
+  await test('opened again after its cache entry was made anew: new runs read the new address', async () => {
+    const up = await upstream(remuxed)
+    const key = 'hash|remux.mkv'
+    const first = await openCached(up.url, key, 'remux.mkv')
+    const plan = planPlayback(await probe(first.url('probe')))
+    const playlist = await openRemux(key, first.url('remux'), plan)
+    const base = playlist.replace(/index\.m3u8$/, '')
+    while ((await fetch(`${base}0.ts`).then(async r => { await r.arrayBuffer(); return r.status })) !== 200) await sleep(500)
+    // The cache entry goes (as when opening it failed once) and comes back with a new address.
+    releaseCached()
+    const second = await openCached(up.url.replace('/token/', '/token2/'), key, 'remux.mkv')
+    assert.notEqual(second.url('remux'), first.url('remux'))
+    const again = await openRemux(key, second.url('remux'), plan)
+    assert.equal(again, playlist, 'the session (and its segments) should be kept')
+    const far = 60
+    let status = 0
+    for (let tries = 0; tries < 10 && status !== 200; tries++) {
+      status = await fetch(`${base}${far}.ts`).then(async r => { await r.arrayBuffer(); return r.status })
+      if (status !== 200) await sleep(1000)
+    }
+    assert.equal(status, 200, 'a new run could not read the file')
+    up.server.close()
+  })
+
   await test('a file Chromium plays itself: its read and the captions just ahead share one download', async () => {
     const size = statSync(direct).size
     const up = await upstream(direct)

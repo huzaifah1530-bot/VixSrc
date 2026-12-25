@@ -9,8 +9,8 @@ import { join } from 'node:path'
 import type { DebridStatus, DownloadCandidate, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
-import { openCached, releaseCached, type CacheHandle } from '../media/fileCache'
+import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux } from '../media/remux'
+import { openCached, releaseCached, UpstreamError, type CacheHandle } from '../media/fileCache'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
@@ -329,13 +329,16 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   const name = fileName(target)
   const key = `${infoHash(entry.link) ?? target.origin}|${name}`
   focusFile(key)
+  forgetSubtitles(key)
   releaseCached(key)
   const external = await thirdPartyTracks(thirdParty, entry.release, key)
   let cache: CacheHandle
   try {
-    cache = await openCached(target.href, key, name)
+    cache = await openCached(target.href, key, name, conn.tunnel)
   } catch (err) {
-    if (/HTTP (401|403|404|410)/.test((err as Error).message)) throw new Error('Real-Debrid no longer has this link. Try again.')
+    const status = err instanceof UpstreamError ? err.status : 0
+    if (status === 404 || status === 410) throw new Error('Real-Debrid no longer has this link. Try again.')
+    if (status === 401 || status === 403) throw new Error(conn.tunnel ? 'The tunnel refused this file. Its password may have been turned off.' : 'Real-Debrid refused this file.')
     // Unreachable through the cache: let Chromium try the link itself.
     return { url: target.href, format: entry.format, subtitles: external }
   }

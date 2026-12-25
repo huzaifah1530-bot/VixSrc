@@ -13,7 +13,7 @@ Branch: `fix/desktop-overfetch` (from `9734fa2`).
 | 5. Read-ahead bound | Done | `JOB_SECONDS` 90, `AHEAD_SECONDS` 60. Cache read-ahead is 1 MB growing to 8 MB per reader; requests upstream are 2–16 MB. |
 | 6. Phone check | Not started | Needs a full phone play with the new tunnel log. |
 
-Tests: `npm run test:cache` (8) and `npm run test:remux` (5, real FFmpeg on H.264 + AC-3 + SRT and H.264 + AAC + SRT files), `cargo test` in `tunnel` (one new e2e test). Results on the 78.5 MB H.264/AC-3 test file:
+Tests: `npm run test:cache` (15, including failing, stalling, lying and dead upstreams and a full disk), `npm run test:remux` (6, real FFmpeg on H.264 + AC-3 + SRT and H.264 + AAC + SRT files), `npm run test:electron` (the whole path inside Electron: hls.js and direct playback, seeking, captions, sound for auto captions, segment matching by picture and sound, pause, reload), `cargo test` in `tunnel` (one new e2e test). Results on the 78.5 MB H.264/AC-3 test file:
 - A full remux play fetched 78.5 MB in 28 requests, with 0 bytes fetched twice and every segment and caption present.
 - Requests up to 75 s fetched 56.7 MB, under a bound of 66.9 MB, and nothing more while idle.
 
