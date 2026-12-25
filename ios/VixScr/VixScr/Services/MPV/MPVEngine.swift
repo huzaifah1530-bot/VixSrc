@@ -118,6 +118,8 @@ final class MPVEngine: @unchecked Sendable {
         withHandle { h in
             mpv_set_property_string(h, "start", start > 0 ? String(format: "%.3f", start) : "none")
             mpv_set_property_string(h, "pause", "no")
+            // Through the resume cache the next bytes can be waiting on the file's link to be found.
+            if url.host == "127.0.0.1" { mpv_set_property_string(h, "network-timeout", "60") }
         }
         command(["loadfile", url.absoluteString, "replace"])
     }
@@ -175,6 +177,18 @@ final class MPVEngine: @unchecked Sendable {
             var value = 0.0
             guard mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0, value.isFinite else { return nil }
             return value
+        } ?? nil
+    }
+
+    /// How far (seconds) mpv has the file read ahead, and how many bytes it holds ahead of the playhead (for the resume
+    /// cache, which keeps what was downloaded and not yet played). Nil before the file has started.
+    var cacheAhead: (until: Double, bytes: Int64?)? {
+        withHandle { h -> (until: Double, bytes: Int64?)? in
+            var until = 0.0
+            guard mpv_get_property(h, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &until) >= 0, until.isFinite else { return nil }
+            var bytes: Int64 = 0
+            let known = mpv_get_property(h, "demuxer-cache-state/fw-bytes", MPV_FORMAT_INT64, &bytes) >= 0
+            return (until, known ? bytes : nil)
         } ?? nil
     }
 

@@ -345,6 +345,7 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   const read = cached?.url ?? target.href
   const direct = (format: ResolvedStream['format']) => {
     cached?.setFormat(format ?? 'mp4')
+    if (cached) lastDirect = { local: read, file: target.href }
     return { url: read, format, subtitles: external, ...(cached ? { resumeId: cached.id } : {}) }
   }
   if (!ffmpegDir()) return direct(entry.format)

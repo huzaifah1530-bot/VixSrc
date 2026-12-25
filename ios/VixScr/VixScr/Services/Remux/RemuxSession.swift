@@ -141,19 +141,8 @@ final class RemuxWaiter: @unchecked Sendable {
 /// asked for, and starts again at the right keyframe when the player jumps.
 final class RemuxSession: @unchecked Sendable {
     let id: String
-    /// The file. A session restored from the resume cache has none until `attachFile`.
-    private(set) var url: URL
+    let url: URL
     private let preferredLanguages: [String]
-
-    /// Resume cache: the episode this session is for, and the file's release name (to find the same file again).
-    private(set) var cacheKey: String?
-    private(set) var cacheRelease = ""
-    /// Set for a session made from saved segments: the plan the player already holds. The file, once opened, has to
-    /// match it, or the saved segments aren't this file's.
-    private var restoredPlan: RemuxPlan?
-    /// A restored session whose file hasn't been given yet (guarded by `cond`).
-    private var awaitingFile = false
-    private var attachFailed = false
 
     /// Most pictures read past a segment's end while waiting for the last of its sound (about 4 s at 24 fps,
     /// and fewer than a segment holds, so the held pictures never include the next keyframe).
@@ -244,13 +233,10 @@ final class RemuxSession: @unchecked Sendable {
 
     /// Opens `url`, works out the segments, and starts the worker. Throws when
     /// the Apple player can't play the file; the caller then falls back to mpv.
-    static func open(url: URL, preferredLanguages: [String], startPosition: Double = 0, scanOnly: Bool = false,
-                     cacheKey: String? = nil, release: String = "") async throws -> RemuxSession {
+    static func open(url: URL, preferredLanguages: [String], startPosition: Double = 0, scanOnly: Bool = false) async throws -> RemuxSession {
         let session = RemuxSession(url: url, preferredLanguages: preferredLanguages)
         session.startPosition = startPosition
         session.scanOnly = scanOnly
-        session.cacheKey = cacheKey
-        session.cacheRelease = release
         try await session.startWorker()
         return session
     }
@@ -264,78 +250,6 @@ final class RemuxSession: @unchecked Sendable {
             thread.stackSize = 2 << 20
             thread.start()
         }
-    }
-
-    // MARK: Resume cache
-
-    /// A session that plays saved segments straight away. The file is opened later, by `attachFile`.
-    static func restored(_ saved: RemuxResumeCache.Restored, key: String, preferredLanguages: [String], startPosition: Double) -> RemuxSession {
-        // A placeholder: nothing reads it before a file is attached.
-        let session = RemuxSession(url: URL(string: "http://127.0.0.1/")!, preferredLanguages: preferredLanguages)
-        session.cacheKey = key
-        session.cacheRelease = saved.snapshot.release
-        session.startPosition = startPosition
-        session.restoredPlan = saved.plan
-        session.plan = saved.plan
-        session.cond.lock()
-        session.awaitingFile = true
-        session.ready = saved.segments
-        session.readyBytes = saved.segments.values.reduce(0) { $0 + $1.count }
-        session.soundReady = saved.sounds
-        session.initData = saved.initData
-        let first = RemuxResumeCache.segment(at: startPosition, in: saved.plan)
-        session.startSegment = first
-        session.latest = first
-        session.cond.unlock()
-        return session
-    }
-
-    /// Opens the real file for a restored session. Throws when it isn't the file the saved segments came from.
-    func attachFile(url: URL) async throws {
-        guard claimFile(url) else { throw RemuxError.open("the saved session is gone") }
-        do {
-            try await startWorker()
-        } catch {
-            markAttachFailed()
-            throw error
-        }
-    }
-
-    // (Locking stays out of async functions.)
-    private func claimFile(_ url: URL) -> Bool {
-        cond.lock()
-        defer { cond.unlock() }
-        guard awaitingFile, !closed else { return false }
-        awaitingFile = false
-        self.url = url
-        return true
-    }
-
-    private func markAttachFailed() {
-        cond.lock()
-        attachFailed = true
-        cond.unlock()
-    }
-
-    /// Whether the plan made from the file matches the one restored from disk (same file, same way of cutting it).
-    private static func consistent(_ made: RemuxPlan, _ saved: RemuxPlan) -> Bool {
-        guard made.segments.count == saved.segments.count, abs(made.duration - saved.duration) < 2,
-              made.container == saved.container, made.videoCodec == saved.videoCodec,
-              made.width == saved.width, made.height == saved.height, made.fragmentedMP4 == saved.fragmentedMP4,
-              made.soundOnly == saved.soundOnly, made.audioCodec == saved.audioCodec else { return false }
-        let step = max(1, made.segments.count / 16)
-        for index in stride(from: 0, to: made.segments.count, by: step) where abs(made.segments[index].start - saved.segments[index].start) > 0.05 {
-            return false
-        }
-        return true
-    }
-
-    /// What the resume cache keeps of this session, taken before it is closed. Nil when there is nothing worth keeping.
-    func cacheSnapshot() -> (plan: RemuxPlan, ready: [Int: Data], sound: [Int: Data], initData: Data?)? {
-        cond.lock()
-        defer { cond.unlock() }
-        guard cacheKey != nil, !scanOnly, !awaitingFile, !attachFailed, !closed, !ready.isEmpty else { return nil }
-        return (plan, ready, soundReady, initData)
     }
 
     private func run(_ continuation: CheckedContinuation<Void, Error>) {
@@ -655,29 +569,14 @@ final class RemuxSession: @unchecked Sendable {
             segments.append(RemuxPlan.Segment(start: cut.time, end: end))
         }
         plan.segments = segments
-        if let saved = restoredPlan {
-            // The player already holds the saved plan's playlist, so that plan stays; the file has to agree with it.
-            guard Self.consistent(plan, saved) else {
-                RemuxLog.shared.add("resume cache: the file isn’t the one the saved segments came from; dropping them")
-                throw RemuxError.unsupported("not the file that was saved")
-            }
-            // Carry on making what comes after the saved segments.
-            cond.lock()
-            var next = startSegment
-            while ready[next] != nil, next < saved.segments.count - 1 { next += 1 }
-            if ready[next] == nil { wanted = next }
-            cond.unlock()
-            RemuxLog.shared.add("resume cache: file matches the saved segments; carrying on from segment \(next)")
-        } else {
-            self.plan = plan
-            // Start making the segment playback will begin at, before the player asks for it.
-            let first = segments.lastIndex { $0.start <= startPosition } ?? 0
-            cond.lock()
-            startSegment = first
-            latest = first
-            wanted = first
-            cond.unlock()
-        }
+        self.plan = plan
+        // Start making the segment playback will begin at, before the player asks for it.
+        let first = segments.lastIndex { $0.start <= startPosition } ?? 0
+        cond.lock()
+        startSegment = first
+        latest = first
+        wanted = first
+        cond.unlock()
         scratch = av_packet_alloc()
         guard scratch != nil else { throw RemuxError.open("out of memory") }
 
@@ -734,6 +633,18 @@ final class RemuxSession: @unchecked Sendable {
         cond.broadcast()
         cond.unlock()
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.segmentTimeout) { waiter.fire(nil) }
+    }
+
+    /// How far (seconds) the segments made reach, unbroken, from the one holding `t`: what has been downloaded ahead of
+    /// the viewer (the resume cache keeps it).
+    func madeUntil(_ t: Double) -> Double {
+        let segments = plan.segments
+        guard !segments.isEmpty else { return t }
+        var n = segments.lastIndex { $0.start <= t } ?? 0
+        cond.lock()
+        while n < segments.count, ready[n] != nil { n += 1 }
+        cond.unlock()
+        return n > 0 ? max(t, segments[n - 1].end) : t
     }
 
     /// HEVC: the init segment, available once the first segment has been made.

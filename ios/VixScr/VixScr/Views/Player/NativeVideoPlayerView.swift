@@ -592,7 +592,7 @@ private struct PlayerSurface: View {
 
     /// The 2× speed badge and the zoom indicator share the top-center slot.
     private var topBadges: some View {
-        VStack {
+        VStack(spacing: 8) {
             HStack(spacing: 8) {
                 if playerManager.isSpeedBoosted && showSpeedBadge {
                     HStack(spacing: 6) {
@@ -611,9 +611,27 @@ private struct PlayerSurface: View {
                 ZoomBadge(zoom: zoom)
             }
             .padding(.top, isFullscreen ? 24 : 12)
+            // Resume cache: the connection may not keep up once the saved part runs out. Said once, then it slides away.
+            if let warning = playerManager.resumeWarning {
+                HStack(spacing: 6) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.caption.weight(.bold))
+                    Text(warning)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .vixGlass(.strong, cornerRadius: 999)
+                .padding(.horizontal, 24)
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
+                .accessibilityAddTraits(.isStaticText)
+            }
             Spacer()
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.65), value: playerManager.isSpeedBoosted && showSpeedBadge)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: playerManager.resumeWarning)
         .allowsHitTesting(false)
     }
 

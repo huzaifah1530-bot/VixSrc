@@ -166,11 +166,11 @@ final class RangeReader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             _ = cond.wait(until: Date().addingTimeInterval(1))
             // A request that has sent nothing for 10 s is dropped; the next pass asks again.
             for flight in flights.values where !flight.cancelled && flight.nextBlock <= index && index < flight.endBlock
-                && Date().timeIntervalSince(flight.lastData) > 10 {
+                && Date().timeIntervalSince(flight.lastData) > (url.host == "127.0.0.1" ? 50 : 10) {
                 flight.cancelled = true
                 flight.task.cancel()
             }
-            if Date().timeIntervalSince(began) > 45 { return Self.errorIO }
+            if Date().timeIntervalSince(began) > (url.host == "127.0.0.1" ? 60 : 45) { return Self.errorIO }
         }
     }
 

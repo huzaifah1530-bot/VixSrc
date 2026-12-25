@@ -91,6 +91,8 @@ interface PlayerState {
 }
 
 let generation = 0
+/** Torrentio files that failed while being read through the resume cache: played directly from then on. */
+const cacheBypassed = new Set<string>()
 let preferredAudio: 'Sub' | 'Dub' = 'Sub'
 let preferredQuality = 'Auto'
 
@@ -275,7 +277,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const still = () => gen === generation && get().sourceIndex === index && get().sources[index]?.id === id
     set({ resolving: true, status: 'Getting the file from Real-Debrid…' })
     try {
-      const { url, format, subtitles, resumeId } = await window.vela.torrentio.resolve(id, resumeOn() ? get().progressId : undefined)
+      const { url, format, subtitles, resumeId } = await window.vela.torrentio.resolve(id, resumeOn() && !cacheBypassed.has(id) ? get().progressId : undefined)
       if (!still()) return
       // The file took over the saved segments that were already playing (same local address): nothing to reload.
       const saved = get().instant
@@ -495,6 +497,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       window.vela.resumeCache.discard(cur.resumeId)
       // A Torrentio file: ask for its link again; it plays without the saved copy.
       if (cur.debrid && cur.id !== 'resume-cache') {
+        cacheBypassed.add(cur.id)
         set(s => ({ resumeAt: resumeFor(progressId), instant: null, error: null, sources: s.sources.map((x, i) => (i === sourceIndex ? { ...x, url: x.id, resumeId: undefined, saved: undefined, origin: undefined } : x)) }))
         loadSource(sourceIndex)
         return true

@@ -48,6 +48,10 @@ final class HLSCacheSession: @unchecked Sendable {
     private var fromCache = 0
     private var fromHost = 0
     private var misses = 0
+    /// Started from the saved copy: where its segments reach, unbroken from the viewer, and their bitrate.
+    private var savedSpan: (from: Double, until: Double, bps: Double, next: Int)?
+    /// The segments fetched after the saved ones once the stream was found, to tell whether it keeps up.
+    private var prefetched: (bytes: Int, firstAt: Date?, lastAt: Date?) = (0, nil, nil)
 
     init(key: String, instant: Bool, position: Double, origin: URL?, headers: [String: String], cookies: [HTTPCookie]) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -68,6 +72,60 @@ final class HLSCacheSession: @unchecked Sendable {
         config.urlCache = nil
         urlSession = URLSession(configuration: config)
         scanFolder()
+        if instant { savedSpan = computeSavedSpan(position) }
+    }
+
+    /// The saved segments of the quality being watched, unbroken from `position`: where they end, and their bitrate.
+    private func computeSavedSpan(_ position: Double) -> (from: Double, until: Double, bps: Double, next: Int)? {
+        let (played, durations, files, base) = locked { (manifest.played, manifest.durations, segmentFiles, folder) }
+        guard let played, let lengths = durations[played], !lengths.isEmpty,
+              let list = files[HLSPlaylist.stem(of: played)] else { return nil }
+        let first = HLSPlaylist.segment(at: position, in: lengths)
+        let segStart = lengths.prefix(first).reduce(0, +)
+        var n = first
+        var until = segStart
+        var bytes: Int64 = 0
+        while n < lengths.count, let file = list[n] {
+            bytes += Int64((try? base.appendingPathComponent(file).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            until += lengths[n]
+            n += 1
+        }
+        guard until > position else { return nil }
+        return (position, until, Double(bytes) / max(1, until - segStart), n)
+    }
+
+    /// What the slow-connection warning needs.
+    func status() -> ResumeStatus {
+        let (span, stats, attached, failed) = locked { (savedSpan, prefetched, originURL != nil, failure) }
+        var rate: Double?
+        if let span, span.bps > 0, let first = stats.firstAt, let last = stats.lastAt, stats.bytes >= 256 * 1024 {
+            rate = Double(stats.bytes) / max(0.05, last.timeIntervalSince(first)) / span.bps
+        }
+        return ResumeStatus(savedFrom: span?.from ?? 0, savedUntil: span?.until ?? 0, attached: attached && failed == nil,
+                            rate: rate, failed: failed)
+    }
+
+    /// The segments after the saved ones (about 30 s): what the player asks for next, so the stream is going when it
+    /// does; and how fast they come is how the warning knows whether the connection keeps up.
+    private func prefetchAfterSaved() async {
+        guard let played = locked({ manifest.played }), let span = locked({ savedSpan }),
+              let lengths = locked({ manifest.durations[played] }) else { return }
+        let stem = HLSPlaylist.stem(of: played)
+        var seconds = 0.0
+        var n = span.next
+        while n < lengths.count, seconds < 30, !locked({ closed || failure != nil }) {
+            let prefix = "\(stem)-s\(n)."
+            guard let name = locked({ urls.keys.first { $0.hasPrefix(prefix) } }) else { break }
+            let started = Date()
+            guard let got = await resource(name) else { break }
+            locked {
+                if prefetched.firstAt == nil { prefetched.firstAt = started }
+                prefetched.bytes += got.data.count
+                prefetched.lastAt = Date()
+            }
+            seconds += lengths[n]
+            n += 1
+        }
     }
 
     deinit { urlSession.invalidateAndCancel() }
@@ -97,7 +155,9 @@ final class HLSCacheSession: @unchecked Sendable {
         // Read the host's playlists now, so a stream that isn't the saved one shows up at once, not at the first miss.
         Task { [self] in
             guard await learn(HLSPlaylist.masterName) else { return }
-            if let played = locked({ manifest.played }), played != HLSPlaylist.masterName { _ = await learn(played) }
+            if let played = locked({ manifest.played }), played != HLSPlaylist.masterName, !(await learn(played)) { return }
+            // The stream carries on where the saved segments end; this also measures whether it can keep up.
+            await prefetchAfterSaved()
         }
     }
 

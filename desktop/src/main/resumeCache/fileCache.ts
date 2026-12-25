@@ -125,6 +125,7 @@ export class FileCacheSession {
   private failure: string | null = null
   private closed = false
   private last = { t: 0, e: 0, fw: null as number | null }
+  private noted = false
   private lastPrune = 0
   private saved: FileMeta | null = null
   private prefetch = { bytes: 0, firstAt: 0, lastAt: 0, done: false }
@@ -499,6 +500,7 @@ export class FileCacheSession {
    */
   note(t: number, e: number, fw: number | null = null) {
     if (!Number.isFinite(t) || t < 0) return
+    this.noted = true
     this.last = { t, e: Math.max(Number.isFinite(e) ? e : t, t), fw }
     this.lastPosition = t
     const r = this.playingRun()
@@ -566,6 +568,9 @@ export class FileCacheSession {
     this.closed = true
     for (const p of this.pulls) p.controller.abort()
     this.wake()
+    // Started from the saved copy and left before anything played (the list failed, another file was picked):
+    // what was saved is still good.
+    if (this.instant && !this.noted && !this.failure) return
     if (duration > 0 && position >= duration * 0.95) { this.store.remove(this.key); this.log('resume cache: finished, nothing kept'); return }
     if (this.size <= 0 || this.failure) { this.store.remove(this.key); return }
     this.pulls.clear()

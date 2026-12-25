@@ -71,6 +71,16 @@ final class VideoPlayerManager {
         let artworkURL: URL?
     }
     private var directLoad: DirectLoad?
+    /// AirPlay: the other device can't reach this phone's local server, so a cached stream is played directly there.
+    @ObservationIgnored private var externalObservation: NSKeyValueObservation?
+    /// A file playing through the resume cache (mpv, the phone's converter, or AVPlayer on a server's file): its session.
+    /// `origin`: the file's own address (the player is given a local one), for what reads the file itself.
+    @ObservationIgnored private var fileCache: (id: String, key: String, saved: Bool, waiting: Bool, origin: URL?)?
+    @ObservationIgnored private var lastFileNote = Date.distantPast
+    @ObservationIgnored private var lastFileCheckpoint = Date.distantPast
+    /// The resume cache's slow-connection warning, sliding down from the top like the 2× badge. Nil when there's none.
+    private(set) var resumeWarning: String?
+    @ObservationIgnored private var warningTask: Task<Void, Never>?
     /// Plays the stream directly if the cached path doesn't start (see `watchCacheStart`).
     private var cacheWatchTask: Task<Void, Never>?
     /// Streams made on this phone only: writes waiting and playing to the Player log, to time the start.
@@ -244,9 +254,9 @@ final class VideoPlayerManager {
     private func handleEnterBackground() {
         // The app may be closed from here without another chance to save: keep where the viewer is.
         if let session = cacheSession, livePosition > 1 { session.checkpoint(position: livePosition, force: true) }
-        if streamTimelineBase != nil {
-            if livePosition > 1 { RemuxService.shared.notePlayhead(livePosition) }
-            RemuxService.shared.checkpoint()
+        if let file = fileCache, livePosition > 1 {
+            noteFileCache(livePosition, force: true)
+            FileCacheService.shared.checkpoint(file.id, position: livePosition)
         }
         // Picture in Picture the user started keeps playing; anything else stops.
         if pipController?.isPictureInPictureActive == true { return }
@@ -546,6 +556,16 @@ final class VideoPlayerManager {
                                     mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
             return
         }
+        // The same for a server's file (not HLS) whose saved bytes are playing.
+        if useResumeCache, let file = fileCache, file.saved, file.waiting, progressId == file.key, player != nil, error == nil,
+           !ResumeCacheService.looksLikeHLS(url), url.host != "127.0.0.1" {
+            FileCacheService.shared.attach(file.id, url: url, headers: requestHeaders)
+            fileCache?.waiting = false
+            fileCache?.origin = url
+            directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
+                                    mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+            return
+        }
         cleanup()
         streamTimelineBase = timelineBase
         
@@ -559,6 +579,7 @@ final class VideoPlayerManager {
         self.error = nil
         
         // Through the resume cache: the player talks to the local server, which keeps what it fetches.
+        var startedFile: (id: String, url: URL)?
         var playURL = url
         var assetHeaders = requestHeaders
         var assetCookies = httpCookies
@@ -573,6 +594,17 @@ final class VideoPlayerManager {
             assetHeaders = [:]
             assetCookies = []
             RemuxLog.shared.add("resume cache: keeping \(progressId) as it plays")
+        } else if useResumeCache, let progressId, timelineBase == nil, httpCookies.isEmpty, !ResumeCacheService.looksLikeHLS(url),
+                  let started = FileCacheService.shared.beginNow(key: progressId, url: url, headers: requestHeaders, position: startPosition,
+                                                                 release: "", player: "direct") {
+            // A server's file played as it is: read through the resume cache too, by byte range.
+            startedFile = started
+            directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
+                                    mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+            playURL = started.url
+            assetHeaders = [:]
+            assetCookies = []
+            RemuxLog.shared.add("resume cache: keeping \(progressId) as it plays (a file)")
         }
         let asset = Self.asset(url: playURL, requestHeaders: assetHeaders, httpCookies: assetCookies)
         let item = AVPlayerItem(asset: asset)
@@ -601,6 +633,15 @@ final class VideoPlayerManager {
         installRemoteCommands()
         publishNowPlayingInfo()
         if let session = cacheSession { watchCacheStart(session, item: item) }
+        if directLoad != nil {
+            externalObservation = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] player, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.player === player, player.isExternalPlaybackActive else { return }
+                    self.fallBackFromCache("AirPlay needs the stream’s own address")
+                }
+            }
+        }
+        if let startedFile, let progressId { useFileCache(id: startedFile.id, key: progressId, saved: false, waiting: false, origin: url) }
         if isLocalStream {
             controlObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { player, _ in
                 let state: String
@@ -1116,7 +1157,7 @@ final class VideoPlayerManager {
                 detection = segmentDetector == nil
                     ? "can’t search (no usable picture or sound fingerprint)"
                     : "searching for \(searchingSegmentIDs.count) (\(wantsSound ? "sound" : "picture") matching)"
-            } else if mpv != nil, let url = currentURL, url.host != "127.0.0.1" {
+            } else if mpv != nil, let url = fileCache?.origin ?? currentURL, url.host != "127.0.0.1" {
                 detection = startScanSearch(targets: targets, url: url)
             } else {
                 detection = "can’t search in the built-in player: \(targets.count) segment(s) are only found in Apple’s player"
@@ -1394,8 +1435,8 @@ final class VideoPlayerManager {
             session.noteTime(seconds)
             session.checkpoint(position: seconds)
         }
-        // A file made into segments on this phone: the resume cache needs to know where the viewer is.
-        if streamTimelineBase != nil, seconds > 1 { RemuxService.shared.notePlayhead(seconds) }
+        // A file read through the resume cache: it needs to know where the viewer is.
+        if fileCache != nil, seconds > 1 { noteFileCache(seconds) }
         updateCaption(at: seconds)
         tickIntro(seconds)
 
@@ -1878,9 +1919,87 @@ final class VideoPlayerManager {
         RemuxLog.shared.add("Apple player failed: \(underlying)\(detail)")
     }
 
+    // MARK: Resume cache (files)
+
+    /// The file being played goes through the resume cache. Called after `load` / `loadWithMPV` (which end any earlier
+    /// session). `saved`: it started from the saved copy; `waiting`: its link hasn't been found yet.
+    func useFileCache(id: String, key: String, saved: Bool, waiting: Bool, origin: URL?) {
+        fileCache = (id, key, saved, waiting, origin)
+        lastFileNote = .distantPast
+        if saved { watchResumeWarning { await FileCacheService.shared.status(id) } }
+    }
+
+    /// The session of the file playing through the resume cache, if one is.
+    var fileCacheID: String? { fileCache?.id }
+
+    /// The saved copy that is playing is still waiting for its link.
+    var isFileCacheWaiting: Bool { fileCache?.waiting ?? false }
+
+    /// The saved copy that was playing has been given its link.
+    func fileCacheAttached(origin: URL) {
+        fileCache?.waiting = false
+        fileCache?.origin = origin
+        // mpv's segment search reads the file itself, which it couldn't until now.
+        if mpv != nil, duration > 0 { prepareRecordedSegments() }
+    }
+
+    /// Tells the file's session where the viewer is and how far the player has the video (every 2 s; at once when `force`).
+    private func noteFileCache(_ t: Double, force: Bool = false) {
+        guard let file = fileCache, force || Date().timeIntervalSince(lastFileNote) >= 2 else { return }
+        lastFileNote = Date()
+        let reading = fileCacheReading(t)
+        FileCacheService.shared.note(file.id, t: t, e: reading.e, fw: reading.fw)
+        // Written down every 15 s, so a closed app still finds it.
+        if Date().timeIntervalSince(lastFileCheckpoint) >= 15 {
+            lastFileCheckpoint = Date()
+            FileCacheService.shared.checkpoint(file.id, position: t)
+        }
+    }
+
+    /// How far the player has the video from `t` (seconds), and the bytes it holds ahead when it can say (mpv).
+    private func fileCacheReading(_ t: Double) -> (e: Double, fw: Int64?) {
+        if let mpv, let ahead = mpv.cacheAhead { return (max(t, ahead.until), ahead.bytes) }
+        // The phone's converter reads the file: what it has made is what was downloaded.
+        if streamTimelineBase != nil { return (RemuxService.shared.playbackMadeUntil(t) ?? t, nil) }
+        var e = t
+        for value in player?.currentItem?.loadedTimeRanges ?? [] {
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = (range.start + range.duration).seconds
+            if start.isFinite, end.isFinite, start <= e + 0.5, end > e { e = end }
+        }
+        return (e, nil)
+    }
+
+    /// Halfway through the saved part, warn (once) if the real stream won't keep up when it runs out.
+    private func watchResumeWarning(_ status: @escaping @Sendable () async -> ResumeStatus?) {
+        warningTask?.cancel()
+        resumeWarning = nil
+        warningTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard self.isPlaying else { continue }
+                guard let s = await status() else { return }
+                switch ResumeWarning.verdict(s, at: self.livePosition) {
+                case .wait:
+                    continue
+                case .quiet:
+                    return
+                case .warn(let text):
+                    RemuxLog.shared.add("resume cache: warned: \(text)")
+                    self.resumeWarning = text
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    if !Task.isCancelled { self.resumeWarning = nil }
+                    return
+                }
+            }
+        }
+    }
+
     /// Whether `progressId` is playing from its saved copy and still waiting for its stream to be found. (Loading the
     /// stream then hands it to the cache instead of starting over, so the caller must not clean up first.)
     func isWaitingForSource(progressId id: String) -> Bool {
+        if let file = fileCache, file.saved, file.waiting, file.key == id, player != nil, error == nil { return true }
         guard let session = cacheSession else { return false }
         return session.isInstant && !session.hasOrigin && session.failureReason == nil && session.key == id && player != nil && error == nil
     }
@@ -1890,13 +2009,21 @@ final class VideoPlayerManager {
     @discardableResult
     func startFromResumeCache(progressId: String, startPosition: Double, mediaTitle: String? = nil, subtitle: String? = nil,
                               artworkURL: URL? = nil) -> URL? {
-        guard let session = ResumeCacheService.shared.instant(key: progressId, position: startPosition),
-              let local = session.entryURL else { return nil }
-        RemuxLog.shared.add("resume cache: starting \(progressId) from the saved copy at \(Int(startPosition)) s")
-        load(url: local, startPosition: startPosition, progressId: progressId, mediaTitle: mediaTitle, subtitle: subtitle,
+        if let session = ResumeCacheService.shared.instant(key: progressId, position: startPosition), let local = session.entryURL {
+            RemuxLog.shared.add("resume cache: starting \(progressId) from the saved copy at \(Int(startPosition)) s")
+            load(url: local, startPosition: startPosition, progressId: progressId, mediaTitle: mediaTitle, subtitle: subtitle,
+                 artworkURL: artworkURL, useResumeCache: false)
+            cacheSession = session
+            watchResumeWarning { session.status() }
+            return local
+        }
+        // A file from a server (not Torrentio, whose copies are a particular release), played as it is.
+        guard let meta = FileCacheSession.savedMeta(key: progressId, position: startPosition), meta.player == "direct", meta.release.isEmpty,
+              let started = FileCacheService.shared.instantNow(key: progressId, position: startPosition) else { return nil }
+        load(url: started.url, startPosition: startPosition, progressId: progressId, mediaTitle: mediaTitle, subtitle: subtitle,
              artworkURL: artworkURL, useResumeCache: false)
-        cacheSession = session
-        return local
+        useFileCache(id: started.id, key: progressId, saved: true, waiting: true, origin: nil)
+        return started.url
     }
 
     /// A stream the cache can't handle may not make the player fail at once (it can sit retrying a playlist the
@@ -1922,12 +2049,14 @@ final class VideoPlayerManager {
     /// False when there is nothing to fall back to (the stream's address hasn't arrived yet).
     @discardableResult
     private func fallBackFromCache(_ reason: String) -> Bool {
-        guard let session = cacheSession, let direct = directLoad else { return false }
+        guard cacheSession != nil || fileCache != nil, let direct = directLoad else { return false }
         let started = duration > 0 || currentTime > 0
         let position = started ? livePosition : pendingResumePosition
         RemuxLog.shared.add("resume cache: \(reason); playing the stream directly from \(Int(position)) s")
-        ResumeCacheService.shared.discard(session)
+        if let session = cacheSession { ResumeCacheService.shared.discard(session) }
         cacheSession = nil
+        if let file = fileCache { FileCacheService.shared.discard(file.id) }
+        fileCache = nil
         load(url: direct.url, requestHeaders: direct.requestHeaders, httpCookies: direct.httpCookies, startPosition: position,
              progressId: direct.progressId, mediaTitle: direct.mediaTitle, subtitle: direct.subtitle, artworkURL: direct.artworkURL,
              useResumeCache: false)
@@ -1935,8 +2064,21 @@ final class VideoPlayerManager {
     }
 
     func cleanup() {
+        externalObservation?.invalidate()
+        externalObservation = nil
         cacheWatchTask?.cancel()
         cacheWatchTask = nil
+        warningTask?.cancel()
+        warningTask = nil
+        resumeWarning = nil
+        if let file = fileCache {
+            // Where the viewer is now: what is behind goes, what was downloaded ahead is kept for next time.
+            let started = duration > 0 || currentTime > 0
+            let position = started ? livePosition : pendingResumePosition
+            let reading = fileCacheReading(position)
+            FileCacheService.shared.finishLater(file.id, position: position, duration: duration, e: reading.e, fw: reading.fw)
+            fileCache = nil
+        }
         if let session = cacheSession {
             // Where the viewer is now: what is behind goes, what is buffered ahead is kept for next time.
             let started = duration > 0 || currentTime > 0

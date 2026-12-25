@@ -94,7 +94,7 @@ final class ResumeCacheStore: @unchecked Sendable {
             try? FileManager.default.removeItem(at: folder(existing))
             index[key] = nil
         }
-        var entry = index[key] ?? ResumeCacheEntry(key: key, dir: Self.folderName(for: key), created: Date(), lastUsed: Date(),
+        var entry = index[key] ?? ResumeCacheEntry(key: key, dir: Self.folderName(for: key) + "-" + String(UUID().uuidString.prefix(8)), created: Date(), lastUsed: Date(),
                                                   position: position, bytes: 0, kind: kind)
         entry.lastUsed = Date()
         entry.position = position
@@ -107,7 +107,8 @@ final class ResumeCacheStore: @unchecked Sendable {
     func update(_ entry: ResumeCacheEntry) {
         lock.lock()
         defer { lock.unlock() }
-        guard index[entry.key] != nil else { return }
+        // Only while it is still the episode's entry: a newer session may have replaced it.
+        guard index[entry.key]?.dir == entry.dir else { return }
         index[entry.key] = entry
         saveIndexLocked()
     }
@@ -125,6 +126,17 @@ final class ResumeCacheStore: @unchecked Sendable {
     }
 
     // MARK: Deleting
+
+    /// Removes `entry`, unless a newer session has already replaced it (then only its own folder goes).
+    func remove(_ entry: ResumeCacheEntry) {
+        lock.lock()
+        defer { lock.unlock() }
+        if index[entry.key]?.dir == entry.dir {
+            removeLocked(entry.key)
+        } else {
+            try? FileManager.default.removeItem(at: folder(entry))
+        }
+    }
 
     func remove(key: String) {
         lock.lock()

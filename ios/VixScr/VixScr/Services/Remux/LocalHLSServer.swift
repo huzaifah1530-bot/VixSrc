@@ -28,6 +28,74 @@ final class LocalHLSServer: @unchecked Sendable {
         init(_ connection: NWConnection) { self.connection = connection }
     }
 
+    /// A response sent as it comes (the resume cache's files): the head, then the body in pieces.
+    private final class StreamResponse: ByteResponse, @unchecked Sendable {
+        private let box: ConnectionBox
+        private let keepAlive: Bool
+        private let next: @Sendable () -> Void
+        private let lock = NSLock()
+        private var gone = false
+        private var finished = false
+
+        init(box: ConnectionBox, keepAlive: Bool, next: @escaping @Sendable () -> Void) {
+            self.box = box
+            self.keepAlive = keepAlive
+            self.next = next
+        }
+
+        func head(status: Int, headers: [(String, String)]) async -> Bool {
+            let reason: String
+            switch status {
+            case 200: reason = "OK"
+            case 206: reason = "Partial Content"
+            case 416: reason = "Range Not Satisfiable"
+            case 502: reason = "Bad Gateway"
+            default: reason = "Error"
+            }
+            var text = "HTTP/1.1 \(status) \(reason)\r\n"
+            for (name, value) in headers { text += "\(name): \(value)\r\n" }
+            text += "Cache-Control: no-store\r\n"
+            text += keepAlive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n"
+            return await send(Data(text.utf8))
+        }
+
+        func write(_ data: Data) async -> Bool { await send(data) }
+
+        private func send(_ data: Data) async -> Bool {
+            if isGone() { return false }
+            let connection = box.connection
+            return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                connection.send(content: data, completion: .contentProcessed { [weak self] error in
+                    if error != nil { self?.markGone() }
+                    cont.resume(returning: error == nil)
+                })
+            }
+        }
+
+        // (Locking has to stay out of async functions.)
+        private func isGone() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return gone
+        }
+
+        private func markGone() {
+            lock.lock()
+            gone = true
+            lock.unlock()
+        }
+
+        func finish(complete: Bool) {
+            lock.lock()
+            let already = finished
+            finished = true
+            let isGone = gone
+            lock.unlock()
+            guard !already else { return }
+            if complete && keepAlive && !isGone { next() } else { box.connection.cancel() }
+        }
+    }
+
     private final class Once: @unchecked Sendable {
         private let lock = NSLock()
         private var taken = false
@@ -214,6 +282,13 @@ final class LocalHLSServer: @unchecked Sendable {
         // The server checking on itself before a new file is opened (see `start`).
         if parts.count == 2, parts[0] == secret, parts[1] == "ping" {
             respond(box, status: 200, type: "text/plain", body: Data("ok".utf8), method: method, range: nil, closeAfter: true, next: next)
+            return
+        }
+        // A file playing through the resume cache, by byte range: /<secret>/f/<id>/video.mkv
+        if parts.count >= 3, parts[0] == secret, parts[1] == "f", let file = FileCacheService.shared.session(id: parts[2]) {
+            let response = StreamResponse(box: box, keepAlive: !close, next: next)
+            let range = headers["range"]
+            Task { await file.serve(method: method, range: range, response: response) }
             return
         }
         // A stream playing through the resume cache (playlists and segments by local name).
