@@ -79,6 +79,7 @@ final class CatalogViewModel {
         let credential = store.credential
         let loadedSeason = selectedSeason?.seasonNumber
         let loadedEpisodes = episodes
+        let schedule = tvDetails?.schedule
         var remembered = SourcePreferences.load("\(item.type.rawValue):\(item.tmdbId)")
         if remembered?.server != SourcePreferences.serverKey(Torrentio.base) { remembered = nil }
         return DownloadRequest(
@@ -89,7 +90,7 @@ final class CatalogViewModel {
             imdbID: { await client.imdbID(type: item.type, tmdbId: item.tmdbId, credential: credential) },
             episodes: { season in
                 if season == loadedSeason, !loadedEpisodes.isEmpty { return loadedEpisodes }
-                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential))?.episodes ?? []
+                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential, schedule: schedule))?.episodes ?? []
             },
             runtime: { await client.runtimeMinutes(type: item.type, tmdbId: item.tmdbId, credential: credential) },
             remembered: remembered
@@ -141,8 +142,12 @@ final class CatalogViewModel {
     var filteredHomeRows: [MediaRow] {
         var rows = homeRows
         let recents = store.homeRecents
-        if !recents.isEmpty, searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-            rows = [MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents)] + rows
+        if searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+            // Continue watching first, then what is recommended, then the usual rows.
+            if let recommendedRow { rows = [recommendedRow] + rows }
+            if !recents.isEmpty {
+                rows = [MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents)] + rows
+            }
         }
         return applyContentFilter(rows).filter { !$0.items.isEmpty }
     }
@@ -189,6 +194,109 @@ final class CatalogViewModel {
             if seen.insert(item.id).inserted { out.append(item) }
         }
         return out
+    }
+
+    // MARK: - Recommended for you
+
+    /// Ten titles, movies and shows mixed, from what was recently watched and favourited and not already in either.
+    /// Shown under Continue watching; nil while there is nothing to base it on.
+    private(set) var recommendedRow: MediaRow?
+    /// What TMDB recommended for one seed, kept for a while so the home screen doesn't ask again every time it is shown.
+    @ObservationIgnored private var recommendationCache: [String: (at: Date, items: [MediaItem])] = [:]
+    private static let recommendationTTL: TimeInterval = 12 * 3600
+
+    /// What decides the row. When it changes (something watched or saved, the home rows arriving) the row is worked
+    /// out again; playing something doesn't change it.
+    var recommendedSignature: String {
+        let recents = store.homeRecents.map(\.id).joined(separator: ",")
+        let favorites = store.favorites.map(\.id).joined(separator: ",")
+        let watched = Recommended.watchedTitles(watchRecords()).map { "\($0.key):\(String(format: "%.2f", $0.strength))" }.joined(separator: ",")
+        return [recents, favorites, watched, homeLoaded ? "loaded" : "loading"].joined(separator: "|")
+    }
+    /// Every saved watch position, as the ranking reads them.
+    private func watchRecords() -> [Recommended.WatchRecord] {
+        store.watchProgress.map {
+            Recommended.WatchRecord(id: $0.id, position: $0.position, duration: $0.duration, completed: $0.completed,
+                                    at: $0.lastWatchedAt.timeIntervalSince1970 * 1000)
+        }
+    }
+
+    @MainActor
+    func refreshRecommended() async {
+        let credential = store.credential
+        guard homeLoaded, !credential.trimmingCharacters(in: .whitespaces).isEmpty else {
+            recommendedRow = nil
+            return
+        }
+        // What was really watched (not just opened) is what the row is built from.
+        let records = watchRecords()
+        let anime = Set((store.recents + store.favorites).filter { $0.isAnimeCatalog || $0.isAnime }.map(\.id))
+        let watched = Recommended.watchedTitles(records, anime: anime).filter { !anime.contains($0.key) }
+        let seeds = Recommended.seeds(
+            watched: watched,
+            favorites: store.favorites.filter { !$0.isAnimeCatalog && !$0.isAnime }.map(\.id))
+        guard !seeds.isEmpty else {
+            recommendedRow = nil
+            return
+        }
+        // Nothing already watched or saved is recommended again. A title only opened, or watched for a minute, can still come up.
+        var exclude = Recommended.watchedKeys(records)
+        exclude.formUnion(store.favorites.map(\.id))
+        exclude.formUnion(seeds.map(\.key))
+        // Trending is the first home row: it fills the gaps when there aren't ten recommendations.
+        let fallback = (homeRows.first?.items ?? []).filter { !$0.isAnime }
+
+        var fetched: [String: [MediaItem]] = [:]
+        var missing: [Recommended.Seed] = []
+        for seed in seeds {
+            if let hit = recommendationCache[seed.key], Date().timeIntervalSince(hit.at) < Self.recommendationTTL {
+                fetched[seed.key] = hit.items
+            } else {
+                missing.append(seed)
+            }
+        }
+        if !missing.isEmpty {
+            let client = client
+            let results = await withTaskGroup(of: (String, [MediaItem]?).self) { group -> [(String, [MediaItem]?)] in
+                for seed in missing {
+                    group.addTask {
+                        let parts = seed.key.split(separator: ":")
+                        guard parts.count == 2, let type = MediaItem.MediaType(rawValue: String(parts[0])) else { return (seed.key, []) }
+                        guard let raw = try? await client.list("/\(type.rawValue)/\(parts[1])/recommendations",
+                                                               credential: credential, query: ["page": "1"]) else {
+                            return (seed.key, nil)   // not remembered: the next look asks again
+                        }
+                        // Not out yet (left out by `normalized`), or with no picture to show, doesn't make the row.
+                        return (seed.key, raw.compactMap { $0.normalized(forcedType: type) }.filter { $0.posterPath != nil })
+                    }
+                }
+                var all: [(String, [MediaItem]?)] = []
+                for await result in group { all.append(result) }
+                return all
+            }
+            for (key, items) in results {
+                fetched[key] = items ?? []
+                if let items { recommendationCache[key] = (Date(), items) }
+            }
+        }
+        guard !Task.isCancelled else { return }
+
+        func candidate(_ item: MediaItem) -> Recommended.Candidate {
+            Recommended.Candidate(key: item.id, type: item.type.rawValue, popularity: item.popularity)
+        }
+        var byKey: [String: MediaItem] = [:]
+        var lists: [Recommended.List] = []
+        for seed in seeds {
+            let items = (fetched[seed.key] ?? []).filter { !$0.isAnime }
+            for item in items where byKey[item.id] == nil { byKey[item.id] = item }
+            lists.append(Recommended.List(weight: seed.weight, items: items.map(candidate)))
+        }
+        for item in fallback where byKey[item.id] == nil { byKey[item.id] = item }
+        lists.append(Recommended.List(weight: Recommended.fallbackWeight, items: fallback.map(candidate)))
+
+        let items = Recommended.pick(lists, exclude: exclude).compactMap { byKey[$0.key] }
+        recommendedRow = items.isEmpty ? nil
+            : MediaRow(title: "Recommended for you", subtitle: "Based on what you have watched and saved", items: items)
     }
 
     // MARK: - Home loading
@@ -549,7 +657,7 @@ final class CatalogViewModel {
         episodes = []
 
         do {
-            let seasonDetails = try await client.season(tvId: tvId, seasonNumber: seasonNumber, credential: store.credential)
+            let seasonDetails = try await client.season(tvId: tvId, seasonNumber: seasonNumber, credential: store.credential, schedule: details.schedule)
             // Inject seasonNumber into each episode so the NextEpisodeButton
             // can display "S2E1" without re-querying the season number.
             let fetchedEpisodes = (seasonDetails.episodes ?? []).map { ep -> Episode in
@@ -657,7 +765,7 @@ final class CatalogViewModel {
         if selectedSeason?.seasonNumber != s,
            let meta = tvDetails?.usableSeasons.first(where: { $0.seasonNumber == s }) {
             selectedSeason = meta
-            if let details = try? await client.season(tvId: item.tmdbId, seasonNumber: s, credential: store.credential) {
+            if let details = try? await client.season(tvId: item.tmdbId, seasonNumber: s, credential: store.credential, schedule: tvDetails?.schedule) {
                 episodes = (details.episodes ?? []).map { ep -> Episode in
                     var x = ep
                     x.seasonNumber = s
@@ -698,6 +806,7 @@ final class CatalogViewModel {
         streamErrorDismissed = false
         guard let item = selected else { return }
         rejectedNativeStreamURLs.removeAll()
+        cacheBypassURLs.removeAll()
         PartySession.shared.localMediaChanged()
         if DeviceLink.shared.routesPlayback {
             if item.type == .tv && (selectedSeason == nil || selectedEpisode == nil) { return }
@@ -749,6 +858,20 @@ final class CatalogViewModel {
         }
     }
 
+    /// What was buffered the last time this episode was watched, played at once while its stream is being found
+    /// (Settings › Player › Resume cache). The stream, once found, takes over without a restart.
+    private func startFromResumeCache() {
+        guard ResumeCacheSetting.enabled, let item = selected else { return }
+        let key = currentProgressID
+        guard let local = playerManager.startFromResumeCache(
+            progressId: key, startPosition: playbackResumePosition, mediaTitle: item.title,
+            subtitle: nowPlayingEpisodeSubtitle, artworkURL: item.posterURL) else { return }
+        playerManager.onProgressUpdate = { [weak self] position, duration in
+            self?.recordPlaybackProgress(position: position, duration: duration, progressID: key)
+        }
+        currentNativeVideoURL = local
+    }
+
     private func resolvePlaybackURL() {
         currentNativeVideoURL = nil
         streamErrorMessage = nil
@@ -759,6 +882,7 @@ final class CatalogViewModel {
         }
         isResolvingStream = true
         guard let pageURL = currentStreamURL else { return }
+        startFromResumeCache()
         streamResolutionTask = Task { @MainActor [weak self] in
             let mode = await StreamURLExtractor.determinePlaybackMode(for: pageURL)
             guard let self, !Task.isCancelled, self.currentStreamURL == pageURL else { return }
@@ -785,7 +909,8 @@ final class CatalogViewModel {
         }
     }
 
-    func switchNativeSource(to index: Int) {
+    /// `recommended`: the viewer picked the Recommended row, so this title stays on whatever is recommended.
+    func switchNativeSource(to index: Int, recommended: Bool = false) {
         guard nativeSources.indices.contains(index) else { return }
         // A file above the tunnel password's cap: say why instead of playing it.
         if nativeSources[index].capped {
@@ -793,8 +918,10 @@ final class CatalogViewModel {
             return
         }
         PartySession.shared.personalReload()
+        // Another file than the one the saved segments came from: they're not wanted any more.
+        if let restored = restoredFile, nativeSources[index].release != restored.release { dropRestoredFile() }
         selectedNativeSourceIndex = index
-        rememberSource(nativeSources[index])
+        rememberSource(nativeSources[index], recommended: recommended)
         loadNativeSource(at: index)
     }
 
@@ -815,24 +942,39 @@ final class CatalogViewModel {
         return wanted
     }
 
+    /// Set while this title is on "Recommended": every episode plays what is recommended for the connection.
+    private(set) var recommendedMode = false
+
     private func rememberedSourceIndex() -> Int {
-        guard let key = sourcePreferenceKey, let server = activeServer,
-              let preference = SourcePreferences.load(key),
-              preference.server == SourcePreferences.serverKey(server.base) else { return 0 }
+        var preference: SourcePreference?
+        if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
+           saved.server == SourcePreferences.serverKey(server.base) {
+            preference = saved
+        }
+        // Torrentio's files go to what is recommended unless the viewer picked a particular file.
+        let isTorrentioList = nativeSources.contains { $0.appleCompatible != nil }
+        if isTorrentioList, preference == nil || preference?.recommended == true,
+           let top = SourceMenu.recommendedIndex(in: nativeSources, connection: StreamConnection.current()) {
+            recommendedMode = preference?.recommended == true
+            return top
+        }
+        recommendedMode = false
+        guard let preference else { return 0 }
         return SourcePreferences.closest(in: nativeSources, to: preference) ?? 0
     }
 
     /// The source list as the player shows it: grouped and with bitrates (see `SourceMenu`). Kept until the
     /// list, the Apple-player setting or the remembered choice changes, since the player redraws often.
     var sourceMenuEntries: [SourceMenuEntry] {
-        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)"
+        let connection = StreamConnection.current()
+        let signature = "\(nativeSources.count)|\(nativeSources.first?.id ?? "")|\(RemuxService.enabled)|\(SegmentScanSetting.current.rawValue)|\(sourceMenuRevision)|\(nativeSources.filter(\.capped).count)|\(connection.kind.rawValue)|\(connection.hdrDisplay)"
         if let cached = sourceMenuCache, cached.signature == signature { return cached.entries }
         var remembered: SourcePreference?
         if let key = sourcePreferenceKey, let server = activeServer, let saved = SourcePreferences.load(key),
            saved.server == SourcePreferences.serverKey(server.base) {
             remembered = saved
         }
-        let entries = SourceMenu.entries(for: nativeSources, remembered: remembered)
+        let entries = SourceMenu.entries(for: nativeSources, remembered: remembered, connection: connection)
         sourceMenuCache = (signature, entries)
         return entries
     }
@@ -840,11 +982,28 @@ final class CatalogViewModel {
     @ObservationIgnored private var sourceMenuRevision = 0
 
     /// The viewer chose `source`: remember it for this movie / show.
-    private func rememberSource(_ source: StreamURLExtractor.ResolvedStream) {
+    private func rememberSource(_ source: StreamURLExtractor.ResolvedStream, recommended: Bool = false) {
         sourceMenuRevision += 1
+        recommendedMode = recommended
         guard let key = sourcePreferenceKey, let server = activeServer else { return }
         SourcePreferences.save(SourcePreference(server: SourcePreferences.serverKey(server.base), name: source.name,
-                                                release: String(source.release.prefix(1000))), for: key)
+                                                release: String(source.release.prefix(1000)),
+                                                recommended: recommended ? true : nil), for: key)
+    }
+
+    /// Everything the full-screen page about one file shows.
+    func sourceDetail(for index: Int) -> SourceDetailModel? {
+        guard nativeSources.indices.contains(index) else { return nil }
+        let source = nativeSources[index]
+        let facts = SourceRating.parse(source.name)
+        let connection = StreamConnection.current()
+        return SourceDetailModel(
+            id: index, name: source.name, release: source.release, facts: facts, mbps: source.bitrateMbps,
+            quality: SourceRating.rateQuality(facts, mbps: source.bitrateMbps), speed: SourceRating.rateSpeed(source.bitrateMbps, kind: connection.kind),
+            segments: SourceMenu.segmentsSupported(source), appleCompatible: source.appleCompatible,
+            usesAppleSetting: RemuxService.enabled, capped: source.capped, capMessage: capMessage,
+            connection: connection,
+            play: { [weak self] in self?.switchNativeSource(to: index) })
     }
 
     private func loadNativeSource(at index: Int) {
@@ -854,9 +1013,25 @@ final class CatalogViewModel {
             prepareTorrentioSource(at: index)
             return
         }
+        // This episode's saved bytes are playing (or being opened): when this is the file they came from, its link
+        // goes to that session and nothing restarts. Another file replaces them.
+        if let restored = restoredFile {
+            if restored.link != nil {
+                // Already given its link: this is a fresh load (a reload, another choice).
+                restoredTask?.cancel()
+                restoredFile = nil
+            } else if source.usesMPV, !source.release.isEmpty, source.release == restored.release {
+                attachRestoredFile(source, index: index)
+                return
+            } else {
+                RemuxLog.shared.add("resume cache: another file was picked; the saved copy stops")
+                dropRestoredFile()
+            }
+        }
         // Flush the previous item while its progress callback still carries
-        // its own movie or episode ID.
-        playerManager.cleanup()
+        // its own movie or episode ID. (An episode playing from its saved copy while its stream was being
+        // found keeps playing: the stream is handed to the cache, see `VideoPlayerManager.load`.)
+        if !playerManager.isWaitingForSource(progressId: currentProgressID) { playerManager.cleanup() }
         remuxSessionID = nil
         // Torrentio files: Apple's player, through a local repackaged stream, when
         // that's turned on and it hasn't failed for this file. Otherwise mpv.
@@ -865,6 +1040,149 @@ final class CatalogViewModel {
             return
         }
         beginPlayback(source, remux: nil)
+    }
+
+    // MARK: - Resume cache (Torrentio files)
+
+    /// The saved bytes of this episode's file, playing while the list of files is fetched and the file's link found.
+    /// `id` is the file session; `link` the file's address once found; `player` is "mpv" or "apple" (the phone's converter reading the saved bytes).
+    @ObservationIgnored private var restoredFile: (id: String, release: String, player: String, link: URL?)?
+    @ObservationIgnored private var restoredTask: Task<Void, Never>?
+    /// Subtitles for the saved copy: the file's own tracks (Apple's player), and the ones that come with its link.
+    @ObservationIgnored private var restoredSubtitles: (file: [ExternalSubtitle], extra: [ExternalSubtitle]) = ([], [])
+
+    private func applyRestoredSubtitles() {
+        let all = restoredSubtitles.file + restoredSubtitles.extra
+        if !all.isEmpty { playerManager.setExternalSubtitles(all, autoSelect: false) }
+    }
+
+    /// Files that failed while being read through the resume cache: played directly from then on.
+    @ObservationIgnored private var cacheBypassURLs: Set<URL> = []
+
+    /// The saved copy is on screen.
+    private var restoredFilePlaying: Bool {
+        guard let restored = restoredFile else { return false }
+        return playerManager.fileCacheID == restored.id && playerManager.hasPlayback
+    }
+
+    /// What was downloaded and not yet played the last time this episode was watched plays at once, while the list of
+    /// files is fetched and the file found (Settings › Player › Resume cache). Its link goes to the same session later,
+    /// so playback carries on from it without a restart.
+    private func startFromFileCache() {
+        // Whatever was restored for another episode is over.
+        restoredTask?.cancel()
+        restoredTask = nil
+        restoredFile = nil
+        restoredSubtitles = ([], [])
+        guard ResumeCacheSetting.enabled, let item = selected else { return }
+        let key = currentProgressID
+        let start = playbackResumePosition
+        guard let meta = FileCacheSession.savedMeta(key: key, position: start), !meta.release.isEmpty,
+              meta.player == "mpv" || (meta.player == "apple" && RemuxService.enabled),
+              let started = FileCacheService.shared.instantNow(key: key, position: start) else { return }
+        restoredFile = (started.id, meta.release, meta.player, nil)
+        let title = item.title
+        let subtitle = nowPlayingEpisodeSubtitle
+        let artwork = item.posterURL
+        if meta.player == "mpv" {
+            playerManager.loadWithMPV(url: started.url, startPosition: start, progressId: key, mediaTitle: title, subtitle: subtitle, artworkURL: artwork)
+            playerManager.useFileCache(id: started.id, key: key, saved: true, waiting: true, origin: nil)
+            playerManager.onProgressUpdate = { [weak self] position, duration in
+                self?.recordPlaybackProgress(position: position, duration: duration, progressID: key)
+            }
+            currentNativeVideoURL = started.url
+            configureIntroSkip(progressID: key)
+            return
+        }
+        // Apple's player: the phone's converter reads the saved bytes (header, index, then the part to play) from disk.
+        var languages = ["en"]
+        if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
+        let preferred = languages
+        restoredTask = Task { @MainActor [weak self] in
+            do {
+                let opened = try await RemuxService.shared.open(url: started.url, preferredLanguages: preferred, startPosition: start)
+                guard let self, !Task.isCancelled, self.restoredFile?.id == started.id, self.currentProgressID == key else {
+                    RemuxService.shared.close(opened.id)
+                    return
+                }
+                self.playerManager.load(url: opened.playlist, startPosition: start, progressId: key, mediaTitle: title, subtitle: subtitle,
+                                        artworkURL: artwork, timelineBase: RemuxSession.timelineBase, soundURL: opened.soundPlaylist)
+                let sessionID = opened.id
+                // After `load`, whose own cleanup would close the session this item plays from.
+                self.playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
+                // The file's link may have been found while the converter was opening the saved bytes.
+                let link = self.restoredFile?.link
+                self.playerManager.useFileCache(id: started.id, key: key, saved: true, waiting: link == nil, origin: link)
+                self.playerManager.onProgressUpdate = { [weak self] position, duration in
+                    self?.recordPlaybackProgress(position: position, duration: duration, progressID: key)
+                }
+                self.remuxSessionID = sessionID
+                self.currentNativeVideoURL = link ?? opened.playlist
+                self.restoredSubtitles.file = opened.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") }
+                self.applyRestoredSubtitles()
+                self.configureIntroSkip(progressID: key)
+            } catch {
+                RemuxLog.shared.add("resume cache: the saved copy couldn’t be opened (\(error.localizedDescription))")
+                FileCacheService.shared.discard(started.id)
+                guard let self, self.restoredFile?.id == started.id else { return }
+                self.restoredFile = nil
+            }
+        }
+    }
+
+    /// The saved copy's own file: its link goes to the session that is playing (which reads on from it).
+    private func attachRestoredFile(_ source: StreamURLExtractor.ResolvedStream, index: Int) {
+        guard let restored = restoredFile else { return }
+        FileCacheService.shared.attach(restored.id, url: source.url)
+        restoredFile?.link = source.url
+        if playerManager.fileCacheID == restored.id {
+            playerManager.fileCacheAttached(origin: source.url)
+            // The list knows the file by this address (segment recording picks the playing file by it).
+            currentNativeVideoURL = source.url
+        }
+        isResolvingStream = false
+        streamErrorMessage = nil
+        // The rest of the file's subtitles (SubDL / OpenSubtitles) come with its link.
+        restoredSubtitles.extra = source.subtitles
+        if playerManager.fileCacheID == restored.id { applyRestoredSubtitles() }
+        playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
+        RemuxLog.shared.add("resume cache: the saved copy’s file was found; it carries on from it")
+        // If it turns out not to be the same file, the saved bytes stop and the file plays normally.
+        let id = restored.id
+        Task { @MainActor [weak self] in
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, self.restoredFile?.id == id else { return }
+                if let reason = await FileCacheService.shared.failure(id) {
+                    RemuxLog.shared.add("resume cache: \(reason); playing the file without the saved copy")
+                    self.dropRestoredFile()
+                    self.loadNativeSource(at: index)
+                    return
+                }
+            }
+            if self?.restoredFile?.id == id { self?.restoredFile = nil }
+        }
+    }
+
+    /// The saved copy stops (another file, or it couldn't play).
+    private func dropRestoredFile() {
+        guard let restored = restoredFile else { return }
+        restoredFile = nil
+        restoredTask?.cancel()
+        restoredTask = nil
+        if playerManager.fileCacheID == restored.id {
+            playerManager.cleanup()
+            remuxSessionID = nil
+            currentNativeVideoURL = nil
+        } else {
+            FileCacheService.shared.discard(restored.id)
+        }
+    }
+
+    /// The listed file the saved bytes came from, if the list has it.
+    private func restoredSourceIndex() -> Int? {
+        guard let restored = restoredFile, !restored.release.isEmpty else { return nil }
+        return nativeSources.firstIndex { $0.release == restored.release && !$0.capped }
     }
 
     /// Opens the file for the Apple player (a few seconds), then plays it. Any
@@ -878,17 +1196,23 @@ final class CatalogViewModel {
         if let code = playerManager.titleAudioLanguage { languages.insert(code, at: 0) }
         let preferred = languages
         let resumeAt = playbackResumePosition
+        // With the resume cache on, the converter reads the file through it, which keeps what it downloads.
+        let cache = cacheBypassURLs.contains(source.url) ? nil
+            : FileCacheService.shared.beginNow(key: key, url: source.url, position: resumeAt, release: source.release, player: "apple")
+        let readURL = cache?.url ?? source.url
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
-                let opened = try await RemuxService.shared.open(url: source.url, preferredLanguages: preferred, startPosition: resumeAt)
+                let opened = try await RemuxService.shared.open(url: readURL, preferredLanguages: preferred, startPosition: resumeAt)
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else {
                     RemuxService.shared.close(opened.id)
+                    if let cache { FileCacheService.shared.finishLater(cache.id, position: resumeAt, duration: 0) }
                     return
                 }
                 self.isResolvingStream = false
-                self.beginPlayback(source, remux: opened)
+                self.beginPlayback(source, remux: opened, fileCacheID: cache?.id)
             } catch {
+                if let cache { FileCacheService.shared.discard(cache.id) }
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == source.url else { return }
                 RemuxLog.shared.add("using mpv for this file: \(error.localizedDescription)")
@@ -904,18 +1228,43 @@ final class CatalogViewModel {
     /// mpv instead.
     private func watchRemuxStart(source: StreamURLExtractor.ResolvedStream, sessionID: String) {
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url,
-                  self.playerManager.isLoading || self.playerManager.duration <= 0 else { return }
-            RemuxLog.shared.add("Apple player hadn’t started after 20 s (loading: \(self.playerManager.isLoading), length: \(Int(self.playerManager.duration)) s); using mpv for this file")
-            self.remuxFallbackURLs.insert(source.url)
-            self.loadNativeSource(at: self.selectedNativeSourceIndex)
+            let began = Date()
+            var lastBytes = RemuxService.shared.downloadedBytes(sessionID) ?? 0
+            var lastGrowth = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url else { return }
+                // Started.
+                guard self.playerManager.isLoading || self.playerManager.duration <= 0 else { return }
+                let bytes = RemuxService.shared.downloadedBytes(sessionID) ?? lastBytes
+                if bytes > lastBytes {
+                    lastBytes = bytes
+                    lastGrowth = Date()
+                }
+                // A slow start is fine while the file keeps arriving: giving up takes 15 s of nothing (after the
+                // first 20 s), or a whole minute.
+                let elapsed = Int(Date().timeIntervalSince(began))
+                let quiet = Int(Date().timeIntervalSince(lastGrowth))
+                guard (elapsed >= 20 && quiet >= 15) || elapsed >= 60 else { continue }
+                RemuxLog.shared.add("Apple player hadn’t started after \(elapsed) s (nothing arrived for \(quiet) s, loading: \(self.playerManager.isLoading), length: \(Int(self.playerManager.duration)) s); using mpv for this file")
+                self.remuxFallbackURLs.insert(source.url)
+                self.loadNativeSource(at: self.selectedNativeSourceIndex)
+                return
+            }
         }
+    }
+
+    /// Opens the playing title again at the saved position (the app was away and its connection died, or playing
+    /// produced nothing).
+    private func reloadCurrentSource() {
+        guard nativeSources.indices.contains(selectedNativeSourceIndex) else { return }
+        loadNativeSource(at: selectedNativeSourceIndex)
     }
 
     /// Starts `source` in the player: through the local Apple-player stream when
     /// `remux` is given, otherwise mpv (Torrentio) or AVPlayer on its own URL.
-    private func beginPlayback(_ source: StreamURLExtractor.ResolvedStream, remux: RemuxService.Opened?) {
+    /// `fileCacheID`: the resume cache's session the converter reads the file through, if any.
+    private func beginPlayback(_ source: StreamURLExtractor.ResolvedStream, remux: RemuxService.Opened?, fileCacheID: String? = nil) {
         currentNativeVideoURL = source.url
         let progressID = currentProgressID
         playerManager.onProgressUpdate = { [weak self] position, duration in
@@ -935,6 +1284,7 @@ final class CatalogViewModel {
             // After `load`, whose own cleanup would close the session this item plays from.
             let sessionID = remux.id
             playerManager.onCleanup = { RemuxService.shared.close(sessionID) }
+            if let fileCacheID { playerManager.useFileCache(id: fileCacheID, key: progressID, saved: false, waiting: false, origin: source.url) }
             // Apple's player gave up on the stream: play the file in mpv now instead of waiting on 0:00.
             playerManager.onLocalStreamFailed = { [weak self] in
                 guard let self, self.remuxSessionID == sessionID, self.currentNativeVideoURL == source.url else { return }
@@ -945,14 +1295,19 @@ final class CatalogViewModel {
             remuxSessionID = sessionID
             watchRemuxStart(source: source, sessionID: sessionID)
         } else if source.usesMPV {
+            // With the resume cache on, mpv reads the file through it, which keeps what it downloads.
+            let cache = cacheBypassURLs.contains(source.url) ? nil
+                : FileCacheService.shared.beginNow(key: progressID, url: source.url, position: playbackResumePosition,
+                                                   release: source.release, player: "mpv")
             playerManager.loadWithMPV(
-                url: source.url,
+                url: cache?.url ?? source.url,
                 startPosition: playbackResumePosition,
                 progressId: progressID,
                 mediaTitle: selected?.title,
                 subtitle: nowPlayingEpisodeSubtitle,
                 artworkURL: selected?.posterURL
             )
+            if let cache { playerManager.useFileCache(id: cache.id, key: progressID, saved: false, waiting: false, origin: source.url) }
         } else {
             playerManager.load(
                 url: source.url,
@@ -964,6 +1319,10 @@ final class CatalogViewModel {
                 subtitle: nowPlayingEpisodeSubtitle,
                 artworkURL: selected?.posterURL
             )
+        }
+        // Torrentio files: if the app was away and the connection died, play opens the file again.
+        if remux != nil || source.usesMPV {
+            playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
         }
         // Subtitles: the file's own tracks (through the Apple player path), then the ones
         // side-loaded from SubDL / OpenSubtitles. `load` cleared the old ones.
@@ -1053,6 +1412,7 @@ final class CatalogViewModel {
         }
         let loadedSeason = selectedSeason?.seasonNumber
         let loadedEpisodes = episodes
+        let schedule = tvDetails?.schedule
         let webServer = webServerStream(item: item)
         return TitleContext(
             key: item.id,
@@ -1071,7 +1431,7 @@ final class CatalogViewModel {
                 if season == loadedSeason, !loadedEpisodes.isEmpty {
                     list = loadedEpisodes
                 } else {
-                    list = (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: store.credential))?.episodes ?? []
+                    list = (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: store.credential, schedule: schedule))?.episodes ?? []
                 }
                 return list.map { Self.episodeRef(item: item, season: season, episode: $0) }
             },
@@ -1260,6 +1620,8 @@ final class CatalogViewModel {
         let client = client
         let serverName = currentServerLabel
         let episodeMinutes = selectedEpisode?.runtime
+        // What was saved the last time plays now; the list below is fetched while it does.
+        startFromFileCache()
         isResolvingStream = true
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
@@ -1295,7 +1657,14 @@ final class CatalogViewModel {
                     self.nativeSources = []
                     throw UserFacingError("\(VelaTunnel.capMessage(cap)) Every file for this title is above that, so none can play.")
                 }
-                let start = self.preferredSourceIndex()
+                var start = self.preferredSourceIndex()
+                // The saved segments are one particular file: carry on with that one when it is still listed.
+                if let saved = self.restoredSourceIndex() {
+                    start = saved
+                } else if self.restoredFile != nil {
+                    RemuxLog.shared.add("resume cache: the saved file isn’t listed any more; playing the best listed one")
+                    self.dropRestoredFile()
+                }
                 self.selectedNativeSourceIndex = start
                 self.loadNativeSource(at: start)
             } catch {
@@ -1322,8 +1691,11 @@ final class CatalogViewModel {
         let pending = torrentioSources[nativeSources[index].url]
             ?? Torrentio.Source(name: nativeSources[index].name, url: nativeSources[index].url)
         let pendingID = nativeSources[index].id
-        playerManager.cleanup()
-        currentNativeVideoURL = nil
+        // The saved session keeps playing while its file's link is fetched.
+        if !restoredFilePlaying {
+            playerManager.cleanup()
+            currentNativeVideoURL = nil
+        }
         streamErrorMessage = nil
         guard RealDebrid.token() != nil else {
             isResolvingStream = false
@@ -1336,7 +1708,10 @@ final class CatalogViewModel {
         streamResolutionTask?.cancel()
         streamResolutionTask = Task { @MainActor [weak self] in
             do {
+                let resolveStarted = Date()
+                RemuxLog.shared.add("resolving the Real-Debrid link…")
                 let url = try await Torrentio.playableURL(for: pending)
+                RemuxLog.shared.add(String(format: "link resolved (+%.1f s)", Date().timeIntervalSince(resolveStarted)))
                 guard let self, !Task.isCancelled, self.currentProgressID == key,
                       self.nativeSources.indices.contains(index), self.nativeSources[index].url == pending.url else { return }
                 self.isResolvingStream = false
@@ -1380,10 +1755,26 @@ final class CatalogViewModel {
 
     func rejectNativeStream(_ url: URL) {
         guard currentNativeVideoURL == url else { return }
+        // The saved copy (resume cache) wouldn't play: forget it, and play the file itself.
+        if let restored = restoredFile {
+            RemuxLog.shared.add("resume cache: the saved copy wouldn’t play (\(playerManager.error ?? "no detail")); playing the file without it")
+            FileCacheService.shared.discard(restored.id)
+            dropRestoredFile()
+            if nativeSources.indices.contains(selectedNativeSourceIndex) { loadNativeSource(at: selectedNativeSourceIndex) }
+            return
+        }
         // The Apple player couldn't play a Torrentio file: try mpv on the same file before moving on.
         if activeServer?.isTorrentio == true, remuxSessionID != nil, !remuxFallbackURLs.contains(url) {
             RemuxLog.shared.add("the Apple player failed (\(playerManager.error ?? "no detail")); trying mpv")
             remuxFallbackURLs.insert(url)
+            loadNativeSource(at: selectedNativeSourceIndex)
+            return
+        }
+        // It was being read through the resume cache: try the same file directly before giving up on it.
+        if activeServer?.isTorrentio == true, playerManager.fileCacheID != nil, nativeSources.indices.contains(selectedNativeSourceIndex),
+           !cacheBypassURLs.contains(nativeSources[selectedNativeSourceIndex].url) {
+            RemuxLog.shared.add("resume cache: the file failed through it (\(playerManager.error ?? "no detail")); playing it directly")
+            cacheBypassURLs.insert(nativeSources[selectedNativeSourceIndex].url)
             loadNativeSource(at: selectedNativeSourceIndex)
             return
         }
@@ -1523,6 +1914,8 @@ final class CatalogViewModel {
         isResolvingStream = false
         streamErrorMessage = nil
         streamResolutionTask?.cancel()
+        restoredFile = nil
+        restoredTask?.cancel()
         playerManager.cleanup()
         startHeroCycle()
     }

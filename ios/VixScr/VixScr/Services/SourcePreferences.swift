@@ -9,6 +9,9 @@ struct SourcePreference: Codable, Equatable, Sendable {
     let name: String
     /// Release and file name (Torrentio), or "".
     let release: String
+    /// Always play what is recommended for this connection, not one particular file. `name` and `release` stay as the
+    /// file that was playing. Nil for the usual "this file".
+    var recommended: Bool? = nil
 }
 
 /// Remembered sources: one per movie or show, not per episode. Each episode

@@ -151,6 +151,7 @@ final class RemuxSession: @unchecked Sendable {
     private static let targetSegment = 4.0
     /// Segments made beyond the one the player last asked for.
     private static let lookahead = 14
+    private static let cellularLookahead = 6
     /// A request this many segments ahead of the worker is waited for; further away, the worker jumps.
     /// Wide enough that the sound reader, which runs about 45 s ahead of the player, doesn't pull it back and forth.
     private static let reseekDistance = 16
@@ -215,7 +216,11 @@ final class RemuxSession: @unchecked Sendable {
     /// Made for segment search, not playback: MPEG-TS even for HEVC (so HLSStreamReader can read picture and
     /// sound), no subtitles, and little made ahead of what is asked for.
     private var scanOnly = false
-    private var lookaheadSegments: Int { scanOnly ? 2 : Self.lookahead }
+    /// On mobile data less is made ahead: every segment is a download that may never be watched.
+    private var lookaheadSegments: Int {
+        if scanOnly { return 2 }
+        return ConnectionMonitor.shared.kind == .wifi ? Self.lookahead : Self.cellularLookahead
+    }
     private var budgetBytes: Int { scanOnly ? 40 * 1024 * 1024 : Self.byteBudget }
 
     private init(url: URL, preferredLanguages: [String]) {
@@ -232,14 +237,19 @@ final class RemuxSession: @unchecked Sendable {
         let session = RemuxSession(url: url, preferredLanguages: preferredLanguages)
         session.startPosition = startPosition
         session.scanOnly = scanOnly
+        try await session.startWorker()
+        return session
+    }
+
+    /// Runs `prepare` and then the worker on its own thread; returns when `prepare` has finished.
+    private func startWorker() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let thread = Thread { session.run(continuation) }
+            let thread = Thread { self.run(continuation) }
             thread.name = "vela.remux"
             thread.qualityOfService = .userInitiated
             thread.stackSize = 2 << 20
             thread.start()
         }
-        return session
     }
 
     private func run(_ continuation: CheckedContinuation<Void, Error>) {
@@ -275,25 +285,135 @@ final class RemuxSession: @unchecked Sendable {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    private func prepare() throws {
-        RemuxLog.shared.add("opening \(url.host ?? "file")…")
-        var options: OpaquePointer? = nil
-        av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
-        av_dict_set(&options, "reconnect", "1", 0)
-        av_dict_set(&options, "reconnect_streamed", "1", 0)
-        av_dict_set(&options, "reconnect_on_network_error", "1", 0)
-        av_dict_set(&options, "reconnect_delay_max", "5", 0)
-        av_dict_set(&options, "rw_timeout", "20000000", 0)
-        av_dict_set(&options, "probesize", "8000000", 0)
-        av_dict_set(&options, "analyzeduration", "6000000", 0)
-        defer { av_dict_free(&options) }
+    /// When `prepare` began; start-up steps are logged relative to it, with what had been downloaded by then.
+    private var preparedAt = Date()
 
-        var opened: UnsafeMutablePointer<AVFormatContext>? = nil
-        let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
-        guard openResult >= 0, let context = opened else { throw RemuxError.open(Self.message(openResult)) }
+    private func milestone(_ text: String) {
+        var detail = String(format: " (+%.1f s, %.1f MB read", Date().timeIntervalSince(preparedAt),
+                            Double(bytesRead()) / 1_048_576)
+        if let reader { detail += ", \(reader.summary)" }
+        RemuxLog.shared.add(text + detail + ")")
+    }
+
+    /// Reads through `RangeReader` (bounded range requests and a block cache) instead of libav's own HTTP client.
+    /// On by default; the libav client is still used when the server can't do byte ranges.
+    static let rangeReaderKey = "vela_range_reader"
+    private static var usesRangeReader: Bool {
+        UserDefaults.standard.object(forKey: rangeReaderKey) == nil ? true : UserDefaults.standard.bool(forKey: rangeReaderKey)
+    }
+
+    /// The reader libav is reading through, and the I/O context that wraps it. Set by the worker in `prepare`;
+    /// `readerLock` lets `close()` stop a read that is waiting on the network.
+    private var reader: RangeReader?
+    private var customIO: UnsafeMutablePointer<AVIOContext>?
+    private let readerLock = NSLock()
+
+    private func adopt(_ reader: RangeReader) {
+        readerLock.lock()
+        self.reader = reader
+        readerLock.unlock()
+        cond.lock()
+        let alreadyClosed = closed
+        cond.unlock()
+        if alreadyClosed { reader.close() }
+    }
+
+    /// Wraps `reader` for libav: it reads and seeks through the reader's block cache.
+    private static func makeIO(for reader: RangeReader) -> UnsafeMutablePointer<AVIOContext>? {
+        let bufferSize = 128 * 1024
+        guard let raw = av_malloc(bufferSize) else { return nil }
+        let buffer = raw.assumingMemoryBound(to: UInt8.self)
+        let opaque = Unmanaged.passUnretained(reader).toOpaque()
+        guard let io = avio_alloc_context(buffer, Int32(bufferSize), 0, opaque,
+            { opaque, buffer, size in
+                guard let opaque, let buffer else { return RangeReader.errorIO }
+                return Unmanaged<RangeReader>.fromOpaque(opaque).takeUnretainedValue().read(into: buffer, count: Int(size))
+            },
+            nil,
+            { opaque, offset, whence in
+                guard let opaque else { return -1 }
+                return Unmanaged<RangeReader>.fromOpaque(opaque).takeUnretainedValue().seek(to: offset, whence: whence)
+            }) else {
+            av_free(raw)
+            return nil
+        }
+        return io
+    }
+
+    /// libav may have swapped the buffer for a bigger one, so the current one is freed, not the first.
+    private static func freeIO(_ io: UnsafeMutablePointer<AVIOContext>) {
+        av_free(io.pointee.buffer)
+        var toFree: UnsafeMutablePointer<AVIOContext>? = io
+        avio_context_free(&toFree)
+    }
+
+    private func probeOptions() -> OpaquePointer? {
+        var options: OpaquePointer? = nil
+        av_dict_set(&options, "probesize", "3000000", 0)
+        av_dict_set(&options, "analyzeduration", "3000000", 0)
+        return options
+    }
+
+    /// Opens the file through the range reader. Nil (with the reason in the log) when the server can't do ranges
+    /// or libav can't make sense of what it reads.
+    private func openWithReader() -> UnsafeMutablePointer<AVFormatContext>? {
+        guard Self.usesRangeReader, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        let candidate = RangeReader(url: url, userAgent: StreamURLExtractor.userAgent)
+        adopt(candidate)
+        do {
+            try candidate.open()
+        } catch {
+            RemuxLog.shared.add("range reader: \(error.localizedDescription); using libav’s own client")
+            candidate.close()
+            return nil
+        }
+        milestone("server answered")
+        guard let io = Self.makeIO(for: candidate), let allocated = avformat_alloc_context() else {
+            candidate.close()
+            return nil
+        }
+        allocated.pointee.pb = io
+        allocated.pointee.flags |= fmtFlagCustomIO
+        var created: UnsafeMutablePointer<AVFormatContext>? = allocated
+        var options = probeOptions()
+        let result = avformat_open_input(&created, nil, nil, &options)
+        av_dict_free(&options)
+        guard result >= 0, let context = created else {
+            RemuxLog.shared.add("range reader: libav couldn’t open the file (\(Self.message(result))); using its own client")
+            Self.freeIO(io)
+            candidate.close()
+            return nil
+        }
+        customIO = io
+        return context
+    }
+
+    private func prepare() throws {
+        preparedAt = Date()
+        RemuxLog.shared.add("opening \(url.host ?? "file")…")
+        var opened: UnsafeMutablePointer<AVFormatContext>? = openWithReader()
+        if opened == nil {
+            var options: OpaquePointer? = nil
+            av_dict_set(&options, "user_agent", StreamURLExtractor.userAgent, 0)
+            av_dict_set(&options, "reconnect", "1", 0)
+            av_dict_set(&options, "reconnect_streamed", "1", 0)
+            av_dict_set(&options, "reconnect_on_network_error", "1", 0)
+            av_dict_set(&options, "reconnect_delay_max", "5", 0)
+            // A connection that went quiet (the phone was locked, the network changed) is given up on after 10 s and
+            // opened again by the reconnect options above. Files that can't be read in this much fall back to mpv.
+            av_dict_set(&options, "rw_timeout", "10000000", 0)
+            av_dict_set(&options, "probesize", "3000000", 0)
+            av_dict_set(&options, "analyzeduration", "3000000", 0)
+            defer { av_dict_free(&options) }
+            let openResult = avformat_open_input(&opened, url.absoluteString, nil, &options)
+            guard openResult >= 0 else { throw RemuxError.open(Self.message(openResult)) }
+        }
+        guard let context = opened else { throw RemuxError.open("no file") }
         input = context
+        milestone(customIO != nil ? "file opened (range reader)" : "file opened")
         let infoResult = avformat_find_stream_info(context, nil)
         if infoResult < 0 { throw RemuxError.open(Self.message(infoResult)) }
+        milestone("streams probed")
 
         var plan = RemuxPlan()
         if let format = context.pointee.iformat, let name = format.pointee.name { plan.container = String(cString: name) }
@@ -431,6 +551,7 @@ final class RemuxSession: @unchecked Sendable {
         }
         keys.sort { $0.ts < $1.ts }
         guard keys.count >= 2 else { throw RemuxError.noIndex }
+        milestone("index read")
 
         // Cut points: the first keyframe at least `targetSegment` after the last cut.
         let totalDuration = plan.duration
@@ -514,6 +635,18 @@ final class RemuxSession: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.segmentTimeout) { waiter.fire(nil) }
     }
 
+    /// How far (seconds) the segments made reach, unbroken, from the one holding `t`: what has been downloaded ahead of
+    /// the viewer (the resume cache keeps it).
+    func madeUntil(_ t: Double) -> Double {
+        let segments = plan.segments
+        guard !segments.isEmpty else { return t }
+        var n = segments.lastIndex { $0.start <= t } ?? 0
+        cond.lock()
+        while n < segments.count, ready[n] != nil { n += 1 }
+        cond.unlock()
+        return n > 0 ? max(t, segments[n - 1].end) : t
+    }
+
     /// HEVC: the init segment, available once the first segment has been made.
     func initSegment(completion: @escaping @Sendable (Data?) -> Void) {
         cond.lock()
@@ -551,6 +684,11 @@ final class RemuxSession: @unchecked Sendable {
         readyBytes = 0
         cond.broadcast()
         cond.unlock()
+        // A read waiting on the network stops now, so the worker can finish instead of waiting for data.
+        readerLock.lock()
+        let active = reader
+        readerLock.unlock()
+        active?.close()
         for waiter in pending { waiter.fire(nil) }
     }
 
@@ -642,6 +780,31 @@ final class RemuxSession: @unchecked Sendable {
         }
     }
 
+    private let statLock = NSLock()
+    private var bytesSnapshot: Int64 = 0
+
+    /// Bytes read from the network so far, as of the worker's last look (safe to read from any thread). The view
+    /// model uses it to tell a slow start from one that is going nowhere.
+    var downloadedBytes: Int64 {
+        statLock.lock()
+        defer { statLock.unlock() }
+        return bytesSnapshot
+    }
+
+    /// Worker only.
+    private func noteBytes() {
+        let now = bytesRead()
+        statLock.lock()
+        bytesSnapshot = now
+        statLock.unlock()
+    }
+
+    /// Bytes read from the network so far.
+    private func bytesRead() -> Int64 {
+        guard let input, let pb = input.pointee.pb else { return 0 }
+        return pb.pointee.bytes_read
+    }
+
     /// Whether the segment being made should be dropped for something the player asked for, or the session closing.
     private func shouldAbort(_ k: Int) -> Bool {
         cond.lock()
@@ -725,6 +888,7 @@ final class RemuxSession: @unchecked Sendable {
             sinceCheck += 1
             if sinceCheck >= 24 {
                 sinceCheck = 0
+                noteBytes()
                 if shouldAbort(k) { outcome = .aborted; break readLoop }
             }
             if !closing, !heldVideo.isEmpty {
@@ -1065,6 +1229,10 @@ final class RemuxSession: @unchecked Sendable {
         trimLocked()
         cond.unlock()
         madeSegments += 1
+        if madeSegments <= 2 {
+            let length = k < plan.segments.count ? plan.segments[k].end - plan.segments[k].start : 0
+            milestone(String(format: "segment %ld made: %.1f s of video, %ld KB", k, length, data.count / 1024))
+        }
         if madeSegments == 1 || madeSegments % 50 == 0 { logStats() }
         for waiter in pending { waiter.fire(data) }
     }
@@ -1146,6 +1314,17 @@ final class RemuxSession: @unchecked Sendable {
             avformat_close_input(&toClose)
             input = nil
         }
+        if let reader { RemuxLog.shared.add("range reader closed: \(reader.summary)") }
         close()
+        // libav doesn't free an I/O context it didn't open.
+        if let io = customIO {
+            Self.freeIO(io)
+            customIO = nil
+        }
+        readerLock.lock()
+        let finished = reader
+        reader = nil
+        readerLock.unlock()
+        finished?.close()
     }
 }

@@ -78,15 +78,27 @@ actor TMDBClient {
         return (try? JSONDecoder().decode(TMDBListResponse.self, from: data))?.results ?? []
     }
 
+    /// A show's details. Once a show is open, TVmaze's release dates (when it has them) decide which seasons and
+    /// episodes are out, so they come with it: `usableSeasons` reads them, and `season(...)` takes them too.
     func tvDetails(id: String, credential: String) async throws -> TVDetails {
+        async let imdbLookup = imdbID(type: .tv, tmdbId: id, credential: credential)
         let data = try await request("/tv/\(id)", credential: credential)
-        guard let decoded = try? JSONDecoder().decode(TVDetails.self, from: data) else { throw TMDBError.decoding }
+        guard var decoded = try? JSONDecoder().decode(TVDetails.self, from: data) else { throw TMDBError.decoding }
+        if let imdb = await imdbLookup, let dates = await TVmazeClient.shared.episodes(imdbId: imdb) {
+            decoded.schedule = Released.schedule(dates)
+        }
         return decoded
     }
 
-    func season(tvId: String, seasonNumber: Int, credential: String) async throws -> SeasonDetails {
+    /// `schedule`: the show's TVmaze dates (`TVDetails.schedule`), used in place of TMDB's for an episode they cover.
+    func season(tvId: String, seasonNumber: Int, credential: String, schedule: Released.Schedule? = nil) async throws -> SeasonDetails {
         let data = try await request("/tv/\(tvId)/season/\(seasonNumber)", credential: credential)
-        guard let decoded = try? JSONDecoder().decode(SeasonDetails.self, from: data) else { throw TMDBError.decoding }
+        guard var decoded = try? JSONDecoder().decode(SeasonDetails.self, from: data) else { throw TMDBError.decoding }
+        // Episodes with an air date still to come aren't out, so they aren't listed.
+        let today = Released.today()
+        decoded.episodes = decoded.episodes?.filter {
+            Released.episodeIsOut(season: seasonNumber, number: $0.episodeNumber, airDate: $0.airDate, schedule: schedule, today: today)
+        }
         return decoded
     }
 

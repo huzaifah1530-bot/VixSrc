@@ -644,12 +644,24 @@ struct SettingsView: View {
                 Text("Clockwise").tag(true)
                 Text("Counterclockwise").tag(false)
             }
+            Toggle("Resume Cache", isOn: $resumeCache)
+                .onChange(of: resumeCache) { _, on in
+                    if !on { ResumeCacheStore.shared.removeAll() }
+                }
+            if resumeCache {
+                Button("Clear Resume Cache", role: .destructive) {
+                    ResumeCacheStore.shared.removeAll()
+                    showToast("Resume cache cleared")
+                }
+            }
         } header: {
             Text("Player")
         } footer: {
-            Text("Double-tap the left or right of the video to skip back or forward, and hold either edge for 2× speed. Tap the centre to play or pause. Pinch out to zoom up to 3×; it snaps to fill the screen when close. Pinch in to return to the full picture. The Rotate button turns the picture in the direction above, even with rotation lock on.")
+            Text("Double-tap the left or right of the video to skip back or forward, and hold either edge for 2× speed. Tap the centre to play or pause. Pinch out to zoom up to 3×; it snaps to fill the screen when close. Pinch in to return to the full picture. The Rotate button turns the picture in the direction above, even with rotation lock on.\n\nResume Cache keeps what was downloaded and not yet played when you leave a movie, episode or anime, so it starts at once next time while the stream starts behind it (nothing extra is downloaded, and subtitles aren't kept). It works for every server and file, Torrentio included, in Apple's player or mpv. If your connection may not keep up once the saved part runs out, a note says so. A saved copy is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it.")
         }
     }
+
+    @AppStorage(ResumeCacheSetting.key) private var resumeCache = true
 
     @AppStorage(CaptionOverlay.diagnosticsKey) private var captionDiagnostics = false
     @AppStorage(SpeakerModelChoice.key) private var speakerModelRaw = SpeakerModelChoice.current.rawValue

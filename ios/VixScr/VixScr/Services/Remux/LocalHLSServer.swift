@@ -28,6 +28,74 @@ final class LocalHLSServer: @unchecked Sendable {
         init(_ connection: NWConnection) { self.connection = connection }
     }
 
+    /// A response sent as it comes (the resume cache's files): the head, then the body in pieces.
+    private final class StreamResponse: ByteResponse, @unchecked Sendable {
+        private let box: ConnectionBox
+        private let keepAlive: Bool
+        private let next: @Sendable () -> Void
+        private let lock = NSLock()
+        private var gone = false
+        private var finished = false
+
+        init(box: ConnectionBox, keepAlive: Bool, next: @escaping @Sendable () -> Void) {
+            self.box = box
+            self.keepAlive = keepAlive
+            self.next = next
+        }
+
+        func head(status: Int, headers: [(String, String)]) async -> Bool {
+            let reason: String
+            switch status {
+            case 200: reason = "OK"
+            case 206: reason = "Partial Content"
+            case 416: reason = "Range Not Satisfiable"
+            case 502: reason = "Bad Gateway"
+            default: reason = "Error"
+            }
+            var text = "HTTP/1.1 \(status) \(reason)\r\n"
+            for (name, value) in headers { text += "\(name): \(value)\r\n" }
+            text += "Cache-Control: no-store\r\n"
+            text += keepAlive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n"
+            return await send(Data(text.utf8))
+        }
+
+        func write(_ data: Data) async -> Bool { await send(data) }
+
+        private func send(_ data: Data) async -> Bool {
+            if isGone() { return false }
+            let connection = box.connection
+            return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                connection.send(content: data, completion: .contentProcessed { [weak self] error in
+                    if error != nil { self?.markGone() }
+                    cont.resume(returning: error == nil)
+                })
+            }
+        }
+
+        // (Locking has to stay out of async functions.)
+        private func isGone() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return gone
+        }
+
+        private func markGone() {
+            lock.lock()
+            gone = true
+            lock.unlock()
+        }
+
+        func finish(complete: Bool) {
+            lock.lock()
+            let already = finished
+            finished = true
+            let isGone = gone
+            lock.unlock()
+            guard !already else { return }
+            if complete && keepAlive && !isGone { next() } else { box.connection.cancel() }
+        }
+    }
+
     private final class Once: @unchecked Sendable {
         private let lock = NSLock()
         private var taken = false
@@ -134,6 +202,13 @@ final class LocalHLSServer: @unchecked Sendable {
         return true
     }
 
+    /// Whether the server is running and answers a request of its own. iOS can take a listener away while the app is
+    /// in the background without telling anyone; a player asking a port that no longer answers just sits there.
+    func isAnswering() async -> Bool {
+        guard let port = runningPort() else { return false }
+        return await answers(on: port)
+    }
+
     private func dropRunning() {
         lock.lock()
         let box = listenerBox
@@ -209,6 +284,31 @@ final class LocalHLSServer: @unchecked Sendable {
             respond(box, status: 200, type: "text/plain", body: Data("ok".utf8), method: method, range: nil, closeAfter: true, next: next)
             return
         }
+        // A file playing through the resume cache, by byte range: /<secret>/f/<id>/video.mkv
+        if parts.count >= 3, parts[0] == secret, parts[1] == "f", let file = FileCacheService.shared.session(id: parts[2]) {
+            let response = StreamResponse(box: box, keepAlive: !close, next: next)
+            let range = headers["range"]
+            Task { await file.serve(method: method, range: range, response: response) }
+            return
+        }
+        // A stream playing through the resume cache (playlists and segments by local name).
+        if parts.count == 3, parts[0] == secret, let cached = ResumeCacheService.shared.session(id: parts[1]) {
+            let name = parts[2]
+            let range = headers["range"]
+            Task { [weak self] in
+                let fetched = await cached.resource(name)
+                guard let self else { return }
+                self.queue.async {
+                    if let fetched {
+                        self.respond(box, status: 200, type: fetched.type, body: fetched.data, method: method, range: range,
+                                     closeAfter: close, next: next)
+                    } else {
+                        self.respond(box, status: 502, body: Data(), method: method, range: nil, closeAfter: close, next: next)
+                    }
+                }
+            }
+            return
+        }
         guard parts.count == 3, parts[0] == secret, let session = RemuxService.shared.session(id: parts[1]) else {
             respond(box, status: 404, body: Data(), method: method, range: nil, closeAfter: close, next: next)
             return
@@ -268,6 +368,7 @@ final class LocalHLSServer: @unchecked Sendable {
             guard let self else { return }
             self.queue.async {
                 if let data {
+                    self.logServed("\(parts[2]) (\(data.count / 1024) KB)")
                     self.respond(box, status: 200, type: isTransportStream ? "video/mp2t" : "video/mp4", body: data,
                                  method: method, range: range, closeAfter: close, next: next)
                 } else {
@@ -293,6 +394,14 @@ final class LocalHLSServer: @unchecked Sendable {
         let count = loggedRequests
         lock.unlock()
         if count <= 14 { RemuxLog.shared.add("player asked: \(text)") }
+    }
+
+    /// A segment going to the player, for the first few requests only (the gap to "player asked" is the wait).
+    private func logServed(_ text: String) {
+        lock.lock()
+        let count = loggedRequests
+        lock.unlock()
+        if count <= 14 { RemuxLog.shared.add("serving \(text)") }
     }
 
     private func respond(_ box: ConnectionBox, status: Int, type: String? = nil, body: Data, method: String,
@@ -334,6 +443,7 @@ final class LocalHLSServer: @unchecked Sendable {
         case 404: reason = "Not Found"
         case 405: reason = "Method Not Allowed"
         case 416: reason = "Range Not Satisfiable"
+        case 502: reason = "Bad Gateway"
         default: reason = "Service Unavailable"
         }
         var head = "HTTP/1.1 \(status) \(reason)\r\n"

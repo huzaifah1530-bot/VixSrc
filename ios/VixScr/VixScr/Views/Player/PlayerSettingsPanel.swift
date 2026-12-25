@@ -21,6 +21,8 @@ struct PlayerSettingsPanel: View {
     @State private var contentHeight: CGFloat = 0
     /// The viewer tapped a file their Vela Tunnel password's cap rules out.
     @State private var showUnavailable = false
+    /// The full-screen page about one source file (its info button).
+    @State private var shownDetail: SourceDetailModel?
 
     enum Page: Hashable { case root, source, server, captions, captionStyle, rotate }
 
@@ -151,7 +153,7 @@ struct PlayerSettingsPanel: View {
         VStack(spacing: 2) {
             if options.sources.count > 1 {
                 navRow(options.sourceLabel, systemImage: "slider.horizontal.3",
-                       value: options.sources.first(where: { $0.id == options.selectedSource })?.title, to: .source)
+                       value: sourceSummary, to: .source)
             }
             if options.servers.count > 1 {
                 navRow("Server", systemImage: "server.rack",
@@ -177,30 +179,61 @@ struct PlayerSettingsPanel: View {
         .padding(.horizontal, 6)
     }
 
+    /// What the Source row shows as its value: "Recommended", or the playing file's label.
+    private var sourceSummary: String? {
+        if options.recommendedSelected { return "Recommended" }
+        guard let playing = options.sources.first(where: { $0.index == options.selectedSource }) else { return nil }
+        return playing.entry?.name ?? playing.title
+    }
+
+    /// The Recommended row is selected when the title is on it; otherwise the rows of the playing file are.
+    private func isSelected(_ choice: PlayerOptions.Choice) -> Bool {
+        if let entry = choice.entry, entry.isRecommendedRow { return options.recommendedSelected }
+        return !options.recommendedSelected && choice.index == options.selectedSource
+    }
+
     private var sourcePage: some View {
         let sections = options.sources.reduce(into: [String]()) { if !$0.contains($1.section) { $0.append($1.section) } }
         return VStack(alignment: .leading, spacing: 2) {
             ForEach(sections, id: \.self) { section in
                 if sections.count > 1 { sectionHeader(section) }
                 ForEach(options.sources.filter { $0.section == section }) { choice in
-                    choiceRow(choice.title, selected: choice.id == options.selectedSource,
-                              trailing: choice.trailing, scrolls: true) {
-                        if choice.unavailable {
-                            showUnavailable = true
-                            return
-                        }
-                        options.onSelectSource(choice.id)
-                        onClose()
-                    }
-                    .opacity(choice.unavailable ? 0.45 : 1)
+                    sourceRow(choice)
                 }
             }
         }
         .padding(.horizontal, 6)
+        .fullScreenCover(item: $shownDetail) { model in
+            SourceDetailView(model: model, onPlayed: onClose)
+        }
         .alert("Unavailable", isPresented: $showUnavailable) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(options.unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+        }
+    }
+
+    @ViewBuilder private func sourceRow(_ choice: PlayerOptions.Choice) -> some View {
+        let tap = {
+            if choice.unavailable {
+                showUnavailable = true
+                return
+            }
+            if let entry = choice.entry, entry.isRecommendedRow {
+                options.onSelectRecommended(choice.index)
+            } else {
+                options.onSelectSource(choice.index)
+            }
+            onClose()
+        }
+        if let entry = choice.entry {
+            SourceListRow(entry: entry, selected: isSelected(choice), onDark: true, onTap: tap,
+                          onInfo: { shownDetail = options.sourceDetail?(choice.index) })
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+        } else {
+            choiceRow(choice.title, selected: isSelected(choice), trailing: choice.trailing, scrolls: true, action: tap)
+                .opacity(choice.unavailable ? 0.45 : 1)
         }
     }
 

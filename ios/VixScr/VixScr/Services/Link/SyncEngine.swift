@@ -64,6 +64,8 @@ struct SyncDoc: Codable, Equatable, Sendable {
     /// The source last chosen for a movie / show; `server` is the server's address.
     struct SourcePrefRec: Codable, Equatable, Sendable {
         var key: String; var server: String; var name: String; var release: String; var at: Double; var del: Bool?
+        /// Play what is recommended, not one file (absent when off, so older apps read the record as before).
+        var recommended: Bool?
     }
     /// A download started through Vela, keyed by the torrent's hash: which title it's for (see `DownloadLibrary`).
     struct DownloadRec: Codable, Equatable, Sendable {
@@ -284,7 +286,7 @@ enum SyncMerge {
             lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\(jsNumber($0.start))|\(jsNumber($0.end))|\($0.title)" })
         }, at: \.at, del: { $0.del == true })
         out.sourcePrefs = prune(mergeList(a.sourcePrefs, b.sourcePrefs, key: \.key) { p, q in
-            lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\($0.server)|\($0.name)|\($0.release)" })
+            lww(p, q, at: \.at, del: { $0.del == true }, tie: { "\($0.server)|\($0.name)|\($0.release)\($0.recommended == true ? "|recommended" : "")" })
         }, at: \.at, del: { $0.del == true })
         out.downloads = prune(mergeList(a.downloads, b.downloads, key: \.key) { p, q in
             lww(p, q, at: \.at, del: { $0.del == true }, tie: downloadTie)
@@ -529,11 +531,12 @@ final class SyncEngine {
         let oldS = Dictionary(p.sourcePrefs.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         let prefs = SourcePreferences.all()
         for (key, pref) in prefs.sorted(by: { $0.key < $1.key }) {
-            if let old = oldS[key], old.del != true, old.server == pref.server, old.name == pref.name, old.release == pref.release {
+            if let old = oldS[key], old.del != true, old.server == pref.server, old.name == pref.name, old.release == pref.release,
+               (old.recommended == true) == (pref.recommended == true) {
                 doc.sourcePrefs.append(old)
             } else {
                 doc.sourcePrefs.append(.init(key: key, server: pref.server, name: pref.name, release: pref.release,
-                                             at: first ? 1 : now, del: nil))
+                                             at: first ? 1 : now, del: nil, recommended: pref.recommended == true ? true : nil))
             }
         }
         for o in p.sourcePrefs where prefs[o.key] == nil {
@@ -594,7 +597,7 @@ final class SyncEngine {
         if overrides != store.introOverrides { store.introOverrides = overrides }
         // Oldest first, so the newest survive the cap.
         SourcePreferences.replaceAll(doc.sourcePrefs.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
-            ($0.key, SourcePreference(server: $0.server, name: $0.name, release: $0.release))
+            ($0.key, SourcePreference(server: $0.server, name: $0.name, release: $0.release, recommended: $0.recommended == true ? true : nil))
         })
         DownloadLibrary.replaceAll(doc.downloads.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
             ($0.key, DownloadInfo(type: $0.type, tmdbId: $0.tmdbId, title: $0.title, poster: $0.poster,

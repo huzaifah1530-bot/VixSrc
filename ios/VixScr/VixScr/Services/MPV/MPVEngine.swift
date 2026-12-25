@@ -84,7 +84,9 @@ final class MPVEngine: @unchecked Sendable {
             ("alang", "en,eng,en-US,en-GB"),
             ("user-agent", StreamURLExtractor.userAgent),
             ("cache", "yes"), ("demuxer-max-bytes", "150MiB"), ("demuxer-max-back-bytes", "50MiB"),
-            ("network-timeout", "30"),
+            // A connection that died while the app was away is opened again instead of waited on for half a minute.
+            ("network-timeout", "15"),
+            ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"),
             ("input-default-bindings", "no"), ("input-vo-keyboard", "no"), ("ytdl", "no"),
             ("audio-fallback-to-null", "yes")
         ]
@@ -116,6 +118,8 @@ final class MPVEngine: @unchecked Sendable {
         withHandle { h in
             mpv_set_property_string(h, "start", start > 0 ? String(format: "%.3f", start) : "none")
             mpv_set_property_string(h, "pause", "no")
+            // Through the resume cache the next bytes can be waiting on the file's link to be found.
+            if url.host == "127.0.0.1" { mpv_set_property_string(h, "network-timeout", "60") }
         }
         command(["loadfile", url.absoluteString, "replace"])
     }
@@ -173,6 +177,18 @@ final class MPVEngine: @unchecked Sendable {
             var value = 0.0
             guard mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0, value.isFinite else { return nil }
             return value
+        } ?? nil
+    }
+
+    /// How far (seconds) mpv has the file read ahead, and how many bytes it holds ahead of the playhead (for the resume
+    /// cache, which keeps what was downloaded and not yet played). Nil before the file has started.
+    var cacheAhead: (until: Double, bytes: Int64?)? {
+        withHandle { h -> (until: Double, bytes: Int64?)? in
+            var until = 0.0
+            guard mpv_get_property(h, "demuxer-cache-time", MPV_FORMAT_DOUBLE, &until) >= 0, until.isFinite else { return nil }
+            var bytes: Int64 = 0
+            let known = mpv_get_property(h, "demuxer-cache-state/fw-bytes", MPV_FORMAT_INT64, &bytes) >= 0
+            return (until, known ? bytes : nil)
         } ?? nil
     }
 

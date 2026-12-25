@@ -73,6 +73,19 @@ final class RemuxService: @unchecked Sendable {
         return sessions[id]?.session
     }
 
+    /// Bytes the session has read from the network so far, or nil when it is closed.
+    func downloadedBytes(_ id: String) -> Int64? {
+        session(id: id)?.downloadedBytes
+    }
+
+    /// Resume cache: how far (seconds) the playing file has been made ahead of `t`, or nil when nothing is playing.
+    func playbackMadeUntil(_ t: Double) -> Double? {
+        lock.lock()
+        let playing = sessions.values.first { $0.role == .playback }?.session
+        lock.unlock()
+        return playing?.madeUntil(t)
+    }
+
     func close(_ id: String) {
         lock.lock()
         let entry = sessions.removeValue(forKey: id)

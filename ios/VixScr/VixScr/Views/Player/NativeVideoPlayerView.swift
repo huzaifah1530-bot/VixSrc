@@ -592,7 +592,7 @@ private struct PlayerSurface: View {
 
     /// The 2× speed badge and the zoom indicator share the top-center slot.
     private var topBadges: some View {
-        VStack {
+        VStack(spacing: 8) {
             HStack(spacing: 8) {
                 if playerManager.isSpeedBoosted && showSpeedBadge {
                     HStack(spacing: 6) {
@@ -611,9 +611,27 @@ private struct PlayerSurface: View {
                 ZoomBadge(zoom: zoom)
             }
             .padding(.top, isFullscreen ? 24 : 12)
+            // Resume cache: the connection may not keep up once the saved part runs out. Said once, then it slides away.
+            if let warning = playerManager.resumeWarning {
+                HStack(spacing: 6) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.caption.weight(.bold))
+                    Text(warning)
+                        .font(.footnote.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .vixGlass(.strong, cornerRadius: 999)
+                .padding(.horizontal, 24)
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
+                .accessibilityAddTraits(.isStaticText)
+            }
             Spacer()
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.65), value: playerManager.isSpeedBoosted && showSpeedBadge)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: playerManager.resumeWarning)
         .allowsHitTesting(false)
     }
 
@@ -1020,7 +1038,10 @@ private struct SkipButton: View {
 /// and a next-episode action. Everything is optional.
 struct PlayerOptions {
     struct Choice: Identifiable {
-        let id: Int
+        /// Unique in the list: a Torrentio file can be listed twice (as Recommended, and among all files).
+        let id: String
+        /// Where the stream this row plays sits in the player's list.
+        let index: Int
         let title: String
         /// Menu group, e.g. "Subtitled" / "Dubbed", or "Source".
         let section: String
@@ -1028,12 +1049,20 @@ struct PlayerOptions {
         var trailing: String? = nil
         /// A file the viewer's Vela Tunnel password is capped below: tapping it only shows `unavailableMessage`.
         var unavailable = false
+        /// Torrentio files: the whole row (resolution, description, indicators).
+        var entry: SourceMenuEntry? = nil
     }
 
     var sources: [Choice] = []
     var selectedSource = 0
+    /// The title is on Recommended: that row is the selected one, not the file it happens to play.
+    var recommendedSelected = false
     var sourceLabel = "Quality"
     var onSelectSource: (Int) -> Void = { _ in }
+    /// The Recommended row was picked (the argument is the file it plays).
+    var onSelectRecommended: (Int) -> Void = { _ in }
+    /// The page about one file (its position in the list), for the info button.
+    var sourceDetail: ((Int) -> SourceDetailModel?)?
     /// Why the "Unavailable" files can't be played (the password's cap).
     var unavailableMessage: String?
 
