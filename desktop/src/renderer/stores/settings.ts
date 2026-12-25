@@ -58,6 +58,8 @@ export interface SettingsState {
   introOverrides: Record<string, IntroOverride>
   /** Direction of the player's Rotate button. */
   rotateClockwise: boolean
+  /** Keep what was buffered when leaving a title, so it starts at once next time. On by default; this device only. */
+  resumeCache: boolean
   /** Last source chosen per movie / show, keyed `movie:<tmdbId>` or `tv:<tmdbId>`. */
   sourcePrefs: Record<string, SourcePreference>
   /** Titles downloaded to Real-Debrid through Vela, keyed by torrent hash (synced). */
@@ -88,6 +90,7 @@ export const useSettings = create<SettingsState>()(
       autoSkipIntro: false,
       introOverrides: {},
       rotateClockwise: true,
+      resumeCache: true,
       sourcePrefs: {},
       downloads: {},
       ...(fresh ? legacySettings() : {}),

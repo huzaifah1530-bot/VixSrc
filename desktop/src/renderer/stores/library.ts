@@ -42,10 +42,15 @@ export const useLibrary = create<LibraryState>()(
         const snap: MediaItem = { ...item, resumeSeason: season, resumeEpisode: episode, resumeTitle: episodeTitle, updatedAt: new Date().toISOString() }
         set(s => ({ recents: [snap, ...s.recents.filter(r => itemKey(r) !== itemKey(item))].slice(0, 24) }))
       },
-      removeFromHistory: item => set(s => ({
-        recents: s.recents.filter(r => itemKey(r) !== itemKey(item)),
-        watchProgress: s.watchProgress.filter(p => item.type === 'movie' ? p.id !== `movie:${item.tmdbId}` : !p.id.startsWith(`tv:${item.tmdbId}:`))
-      })),
+      removeFromHistory: item => {
+        // What was saved for it (Resume cache) goes too: the movie, or every episode of the show.
+        if (item.type === 'movie') window.vela?.resumeCache?.remove(`movie:${item.tmdbId}`)
+        else window.vela?.resumeCache?.removePrefix(`tv:${item.tmdbId}:`)
+        set(s => ({
+          recents: s.recents.filter(r => itemKey(r) !== itemKey(item)),
+          watchProgress: s.watchProgress.filter(p => item.type === 'movie' ? p.id !== `movie:${item.tmdbId}` : !p.id.startsWith(`tv:${item.tmdbId}:`))
+        }))
+      },
       saveProgress: p => set(s => ({ watchProgress: [p, ...s.watchProgress.filter(x => x.id !== p.id)].slice(0, 300) })),
       addSearch: (q, anime) => {
         const clean = q.trim()

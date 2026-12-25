@@ -135,6 +135,12 @@
 .play-icon { display: grid; place-items: center; animation: icon-swap .18s var(--ease); }
 @keyframes icon-swap { from { opacity: 0; transform: scale(.7); } }
 .fast-badge { position: absolute; z-index: 6; top: 64px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 6px 14px; border-radius: 999px; font-weight: 700; animation: rise-in .26s var(--ease); }
+/* Resume cache: a slow connection, said once, sliding down from the top like the 2× badge. */
+.resume-warning { position: absolute; z-index: 6; top: 64px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: min(560px, 88%); padding: 8px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; pointer-events: none; animation: drop-in .32s var(--ease); transition: opacity .35s ease, transform .35s var(--ease); }
+.resume-warning.is-lower { top: 104px; }
+.resume-warning.is-leaving { opacity: 0; transform: translate(-50%, -14px); }
+@keyframes drop-in { from { opacity: 0; transform: translate(-50%, -14px) scale(.96); } }
+.player.is-mini .resume-warning { display: none; }
 /* Skip indicator: a curved highlight hugging the edge (like the iOS app),
    fades in, pulses on each extra press, then fades out. */
 .skip-fx {

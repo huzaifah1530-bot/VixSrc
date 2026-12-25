@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import type { DebridStatus, DownloadCandidate, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
+import { closeRemux, embeddedSubtitles, focusFile, openRemux, remuxKeyframes, retagRemux } from '../media/remux'
+import { beginFileCache, takeOverSaved } from '../resumeCache/files'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
@@ -305,7 +306,7 @@ function placeholderError(path: string): string {
   return 'Real-Debrid couldn’t prepare this file.'
 }
 
-export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> {
+export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promise<TorrentioPlayable> {
   const entry = typeof id === 'string' ? links.get(id) : undefined
   const conn = connection()
   if (!entry || !conn) throw new Error('This stream has expired. Reload to try again.')
@@ -321,26 +322,47 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // Through the tunnel the file is on the tunnel itself (plain http until it has https); direct, it must be https.
   if (conn.tunnel ? target.origin !== conn.origin : target.protocol !== 'https:') throw new Error(conn.tunnel ? 'The tunnel sent a link that isn’t its own.' : 'Real-Debrid returned an insecure link.')
 
+  // Resume cache: this episode is already playing from what was saved last time, from this same file. The file takes
+  // over without the player noticing (same local address).
+  const key = typeof resumeKey === 'string' && resumeKey.length > 0 && resumeKey.length <= 200 ? resumeKey : undefined
+  const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
+  const restored = key ? takeOverSaved(key, entry.release, target.href) : null
+  if (restored) {
+    if (restored.format === 'hls') {
+      retagRemux(restored.url, target.href)
+      lastDirect = { local: restored.url, file: target.href }
+    }
+    const subs = restored.format === 'hls' && restored.plan ? await embeddedSubtitles(target.href, restored.plan).catch(() => []) : []
+    return { url: restored.url, format: restored.format as ResolvedStream['format'], subtitles: [...subs, ...external], resumeId: restored.id }
+  }
+
   // Read the file's real tracks. Chromium plays it directly when it can
   // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
   // converts just the audio into a local HLS stream.
   focusFile(target.href)
-  const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
-  if (!ffmpegDir()) return { url: target.href, format: entry.format, subtitles: external }
+  // With the resume cache on, the player (or FFmpeg) reads the file through it, which keeps what it downloads.
+  const cached = key ? await beginFileCache(key, target.href, entry.release) : null
+  const read = cached?.url ?? target.href
+  const direct = (format: ResolvedStream['format']) => {
+    cached?.setFormat(format ?? 'mp4')
+    if (cached) lastDirect = { local: read, file: target.href }
+    return { url: read, format, subtitles: external, ...(cached ? { resumeId: cached.id } : {}) }
+  }
+  if (!ffmpegDir()) return direct(entry.format)
   let plan: PlaybackPlan
-  try { plan = planPlayback(await probe(target.href)) } catch (err) {
+  try { plan = planPlayback(await probe(read)) } catch (err) {
     // An unplayable codec is final; a failed probe still gets a direct try.
-    if (/can’t play|no video/.test((err as Error).message)) throw err
-    return { url: target.href, format: entry.format, subtitles: external }
+    if (/can’t play|no video/.test((err as Error).message)) { cached?.discard(); throw err }
+    return direct(entry.format)
   }
   // The file's own subtitle tracks first (timed for it), then third-party ones.
   const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
-  if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
-  const local = await openRemux(target.href, plan)
+  if (plan.direct) return { ...direct(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }
+  const local = await openRemux(read, plan, { fileKey: target.href })
   lastDirect = { local, file: target.href }
-  return { url: local, format: 'hls', subtitles }
+  if (cached) cached.setConverted(local, plan, remuxKeyframes(local) ?? null)
+  return { url: local, format: 'hls', subtitles, ...(cached ? { resumeId: cached.id } : {}) }
 }
-
 /** The Real-Debrid file behind the local stream last opened, so readers that
  *  aren't the player (segment matching) can use it instead of the converter. */
 let lastDirect: { local: string; file: string } | null = null

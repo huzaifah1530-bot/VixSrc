@@ -150,7 +150,14 @@ class RemuxSession {
   lastActivity = Date.now()
   disposed = false
 
-  constructor(readonly url: string, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string) {
+  /**
+   * The file this session is for, when FFmpeg reads it through another address (the resume cache's local server):
+   * subtitle reads and `focusFile` go by this.
+   */
+  fileKey: string
+
+  constructor(readonly url: string, readonly plan: PlaybackPlan, readonly keyframes: number[] | null, readonly ffmpeg: string, root: string, fileKey?: string) {
+    this.fileKey = fileKey ?? url
     this.segments = buildSegments(plan.duration, keyframes)
     this.dir = join(root, this.id)
     mkdirSync(this.dir, { recursive: true })
@@ -165,6 +172,13 @@ class RemuxSession {
   }
 
   isReady(n: number) { return this.ready.has(n) }
+
+  /** The end (seconds) of the segments made, unbroken, from the one holding `t`. */
+  madeUntil(t: number): number {
+    let n = Math.max(0, this.segments.findLastIndex(s => s.start <= t))
+    while (n < this.segments.length && this.ready.has(n)) n++
+    return n > 0 ? this.segments[n - 1].end : 0
+  }
 
   segmentReady(n: number, file: string) {
     if (this.disposed) return
@@ -441,24 +455,46 @@ export function stopRemux() {
  * Local HLS playlist URL for a remote file. One playback at a time: any other
  * stream is stopped. The same file reuses its session (and ready segments).
  */
-export async function openRemux(url: string, plan: PlaybackPlan): Promise<string> {
+export async function openRemux(url: string, plan: PlaybackPlan, opts: { fileKey?: string; keyframes?: number[] | null } = {}): Promise<string> {
   const ffmpeg = ffmpegDir()
   if (!ffmpeg) throw new Error('FFmpeg is missing from this install.')
   if (!plan.duration) throw new Error('Couldn’t read this file’s length.')
   await ensureServer()
-  focusFile(url)
+  const fileKey = opts.fileKey ?? url
+  focusFile(fileKey)
   let session = [...sessions.values()].find(x => x.url === url && !x.disposed)
   if (!session) {
-    const keyframes = await keyframeTimes(url, plan.container)
-    session = new RemuxSession(url, plan, keyframes, ffmpeg, root())
+    const keyframes = opts.keyframes !== undefined ? opts.keyframes : await keyframeTimes(url, plan.container)
+    session = new RemuxSession(url, plan, keyframes, ffmpeg, root(), fileKey)
     sessions.set(session.id, session)
   }
   return `http://127.0.0.1:${port}/${secret}/${session.id}/index.m3u8`
 }
 
+/** The converter behind a local playlist address, if it is still open. */
+function sessionFor(playlist: string): RemuxSession | undefined {
+  const id = /\/([\w-]+)\/index\.m3u8$/.exec(playlist)?.[1]
+  return id ? sessions.get(id) : undefined
+}
+
+/** The keyframes a converter cuts on, so the same file can be converted again without reading its index. */
+export function remuxKeyframes(playlist: string): number[] | null | undefined {
+  return sessionFor(playlist)?.keyframes
+}
+
+/** How far (seconds) the converter has made the video, unbroken, from `t`: what it has downloaded ahead of the viewer. */
+export function remuxMadeUntil(playlist: string, t: number): number | null {
+  return sessionFor(playlist)?.madeUntil(t) ?? null
+}
+
+/** The file a converter is for has a new identity (it was opened before its real address was known). */
+export function retagRemux(playlist: string, fileKey: string) {
+  const s = sessionFor(playlist)
+  if (s) s.fileKey = fileKey
+}
 /** Stops streams and subtitle reads for every file except `url`. */
 export function focusFile(url: string) {
-  for (const [id, x] of sessions) if (x.url !== url) { x.dispose(); sessions.delete(id) }
+  for (const [id, x] of sessions) if (x.fileKey !== url) { x.dispose(); sessions.delete(id) }
   for (const [id, x] of subtitles) if (x.url !== url) { x.dispose(); subtitles.delete(id) }
 }
 

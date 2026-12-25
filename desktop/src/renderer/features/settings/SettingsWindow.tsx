@@ -347,6 +347,16 @@ function Playback() {
           <Toggle label="Automatically skip intros" checked={!!s.autoSkipIntro} onChange={v => s.set({ autoSkipIntro: v })} />
         </Field>
       </Group>
+      <Group title="Resume cache" footer="Keeps what was buffered when you leave a movie, episode or anime, so it starts at once next time (subtitles aren't kept). A saved copy is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. Works for movies, shows and anime, and for Torrentio files that Vela converts. This PC only.">
+        <Field label="Resume cache" hint="On by default">
+          <Toggle label="Resume cache" checked={s.resumeCache !== false} onChange={v => { s.set({ resumeCache: v }); if (!v) window.vela.resumeCache.clear() }} />
+        </Field>
+        {s.resumeCache !== false && (
+          <Field label="Clear saved copies">
+            <button className="btn small" onClick={() => window.vela.resumeCache.clear()}>Clear</button>
+          </Field>
+        )}
+      </Group>
       <Group title="Captions" footer="Text colour, font, background and edge follow Windows caption style. Changes there apply as soon as you return to Vela.">
         <Field label="Caption size" hint="On top of the Windows caption size">
           <div className="segmented small">{CAPTION_SIZES.map(c => <button key={c.v} className={cx('seg', (s.captionScale ?? 1) === c.v && 'is-active')} onClick={() => s.set({ captionScale: c.v })}>{c.label}</button>)}</div>

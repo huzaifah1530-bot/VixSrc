@@ -15,6 +15,7 @@ import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 import { titleSettingsOf } from './titleSettings'
 import { showKey } from '@shared/introSkip'
 import { useDock } from './dock'
+import { looksLikeHls } from '@shared/resumeHls'
 
 /** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
 export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
@@ -61,6 +62,8 @@ interface PlayerState {
   loadToken: number
   /** Megabits a second this Vela Tunnel password may stream (Torrentio); null when there's no cap. Files above it are unavailable. */
   capMbps: number | null
+  /** Resume cache: this episode's saved copy is playing while its stream is being found. */
+  instant: { id: string; url: string; key: string; release: string; format: string } | null
 
   playTmdb: (item: MediaItem, tv?: TvContext | null, serverIndex?: number) => void
   playAnime: (item: MediaItem, details: AnimeDetails, episode: AnimeEpisode, serverIndex?: number, slugs?: Record<number, string>) => void
@@ -68,6 +71,11 @@ interface PlayerState {
   /** `recommended`: the Recommended row was picked, so the title stays on whatever is recommended. */
   selectSource: (index: number, recommended?: boolean) => void
   rejectCurrent: (reason?: string) => void
+  /**
+   * The resume cache couldn't play the current source: delete the saved copy and play the stream itself, from where
+   * the viewer is. False when the source wasn't going through the cache.
+   */
+  bypassCache: () => boolean
   adoptSniffed: (url: string, referer?: string) => void
   reload: () => void
   next: () => void
@@ -83,6 +91,8 @@ interface PlayerState {
 }
 
 let generation = 0
+/** Torrentio files that failed while being read through the resume cache: played directly from then on. */
+const cacheBypassed = new Set<string>()
 let preferredAudio: 'Sub' | 'Dub' = 'Sub'
 let preferredQuality = 'Auto'
 
@@ -154,7 +164,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     generation++
     window.vela.setPlaybackHeaders(null)
     window.vela.torrentio.release()
-    return { sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false, status: null, error: null, rejected: [] }
+    return { sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false, status: null, error: null, rejected: [], instant: null }
   }
 
   /** Looks up third-party subtitles in the background: playback never waits for them, and a failed lookup just leaves the list empty. */
@@ -167,11 +177,95 @@ export const usePlayer = create<PlayerState>((set, get) => {
     } catch { /* none */ }
   }
 
+  const resumeOn = () => useSettings.getState().resumeCache !== false
+
+  /** A stream or file from a server or anime: plays through the resume cache. (Torrentio files go through it in main.) */
+  const cacheable = (src: ResolvedStream) => resumeOn() && !src.debrid && !src.resumeId && !!get().progressId && /^https?:/i.test(src.url)
+
+  /** What a file plays as, from its address when the server didn't say. */
+  const fileFormat = (src: ResolvedStream) => src.format ?? (/\.webm(\?|$)/i.test(src.url) ? 'webm' : /\.mkv(\?|$)/i.test(src.url) ? 'mkv' : 'mp4')
+
+  /**
+   * Plays a stream or file through the resume cache, which keeps what is downloaded. When this episode's saved copy is
+   * already playing (see `startInstant`), the stream is handed to it and nothing restarts. If the cache can't be used
+   * the stream plays directly.
+   */
+  const loadCached = async (index: number, src: ResolvedStream) => {
+    const gen = generation
+    const { progressId: key, resumeAt, instant } = get()
+    const hls = src.format === 'hls' || looksLikeHls(src.url)
+    if (instant && instant.key === key) {
+      // A saved copy of the same kind carries on into the stream; another kind can't, and stops.
+      if ((instant.format === 'hls') === hls) {
+        window.vela.resumeCache.attach(instant.id, src.url, src.requestHeaders)
+        // The player keeps the local address, so it doesn't reload.
+        set(s => ({
+          sourceIndex: index, error: null, instant: null,
+          sources: s.sources.map((x, i) => (i === index ? { ...x, url: instant.url, format: instant.format as ResolvedStream['format'], resumeId: instant.id, saved: true, origin: { url: src.url, headers: src.requestHeaders } } : x))
+        }))
+        return
+      }
+      dropInstant()
+    }
+    set({ sourceIndex: index, error: null })
+    const format = hls ? 'hls' as const : fileFormat(src)
+    const started = hls
+      ? await window.vela.resumeCache.begin(key, src.url, src.requestHeaders, resumeAt).catch(() => null)
+      : await window.vela.resumeCache.beginFile(key, src.url, src.requestHeaders, resumeAt, format).catch(() => null)
+    // Another source or title was chosen while this was starting.
+    if (gen !== generation || get().sourceIndex !== index || get().sources[index]?.id !== src.id) {
+      if (started) window.vela.resumeCache.finish(started.id, resumeAt, 0)
+      return
+    }
+    set(s => ({
+      loadToken: s.loadToken + 1,
+      sources: started ? s.sources.map((x, i) => (i === index ? { ...x, url: started.url, format, resumeId: started.id, origin: { url: src.url, headers: src.requestHeaders } } : x)) : s.sources
+    }))
+  }
+
+  /** Plays this episode's saved copy at once (any server, any kind of stream), while its stream is being found. */
+  const startInstant = async (gen: number) => {
+    if (!resumeOn()) return
+    const { progressId: key, resumeAt, kind, serverIndex } = get()
+    if (!key) return
+    const saved = await window.vela.resumeCache.instant(key, resumeAt).catch(() => null)
+    if (!saved) return
+    // A Torrentio server's copy is a particular file (it has a release name); any other server's isn't.
+    const torrentio = kind === 'tmdb' && isTorrentio(useSettings.getState().servers[serverIndex])
+    const fits = torrentio === !!saved.release
+    // The stream was found first, or something else was chosen: the saved copy is not wanted now.
+    if (!fits || gen !== generation || get().sources.length > 0 || get().embedUrl || get().error) { window.vela.resumeCache.finish(saved.id, resumeAt, 0); return }
+    set(s => ({
+      instant: { id: saved.id, url: saved.url, key, release: saved.release, format: saved.format },
+      sources: [{
+        id: 'resume-cache', name: 'Saved copy', url: saved.url, requestHeaders: {}, subtitles: [], format: saved.format as ResolvedStream['format'],
+        resumeId: saved.id, saved: true, ...(torrentio ? { debrid: true, release: saved.release } : {})
+      }],
+      sourceIndex: 0, error: null, loadToken: s.loadToken + 1
+    }))
+  }
+
+  /** The stream couldn't be found while its saved copy played (or it's another kind): stop the copy, which would only play out and stall. */
+  const dropInstant = () => {
+    const inst = get().instant
+    if (!inst) return
+    window.vela.resumeCache.finish(inst.id, get().resumeAt, 0)
+    set(s => ({ instant: null, sources: s.sources.filter(x => x.resumeId !== inst.id), loadToken: s.loadToken + 1 }))
+  }
+
   const loadSource = (index: number) => {
     const src = get().sources[index]
     if (!src) return
     // Main injects these on every media/xhr request from the UI while playing.
     window.vela.setPlaybackHeaders(Object.keys(src.requestHeaders).length ? src.requestHeaders : null)
+    if (cacheable(src)) { void loadCached(index, src); return }
+    // The saved segments of this very file are playing: find the file without stopping them.
+    const saved = get().instant
+    if (saved && src.debrid && !!saved.release && src.release === saved.release && sourcePending(src)) {
+      set({ sourceIndex: index, error: null })
+      prepareDebrid(index, src.id)
+      return
+    }
     // Bumping loadToken also stops whatever was playing while the link is fetched.
     set(s => ({ sourceIndex: index, error: null, loadToken: s.loadToken + 1 }))
     if (sourcePending(src)) prepareDebrid(index, src.id)
@@ -183,11 +277,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const still = () => gen === generation && get().sourceIndex === index && get().sources[index]?.id === id
     set({ resolving: true, status: 'Getting the file from Real-Debrid…' })
     try {
-      const { url, format, subtitles } = await window.vela.torrentio.resolve(id)
+      const { url, format, subtitles, resumeId } = await window.vela.torrentio.resolve(id, resumeOn() && !cacheBypassed.has(id) ? get().progressId : undefined)
       if (!still()) return
+      // The file took over the saved segments that were already playing (same local address): nothing to reload.
+      const saved = get().instant
+      const tookOver = !!saved && saved.url === url
       set(s => ({
-        resolving: false, status: null, loadToken: s.loadToken + 1,
-        sources: s.sources.map((x, i) => (i === index ? { ...x, url, format, subtitles } : x))
+        resolving: false, status: null, instant: null,
+        loadToken: tookOver ? s.loadToken : s.loadToken + 1,
+        // Another file than the saved one: carry on from where the viewer got to, not where the title was opened.
+        ...(saved && !tookOver ? { resumeAt: resumeFor(s.progressId) } : {}),
+        sources: s.sources.map((x, i) => (i === index ? { ...x, url, format, subtitles, resumeId, saved: tookOver } : x))
       }))
     } catch (err) {
       if (!still()) return
@@ -222,9 +322,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ capMbps: cap })
       if (cap !== null && sources.every(s => s.capped)) throw new Error(` Every file for this title is above that, so none can play.`)
       set({ resolving: false, status: null, sources })
-      loadSource(preferredIndex(sources))
+      // Saved segments are playing: carry on with the file they came from, if it is still listed.
+      const saved = get().instant
+      const same = saved?.release ? sources.findIndex(s => s.release === saved.release && !s.capped) : -1
+      if (saved && same < 0) dropInstant()
+      loadSource(same >= 0 ? same : preferredIndex(sources))
     } catch (err) {
-      if (gen === generation) set({ resolving: false, status: null, error: `${name}: ${ipcMessage(err)}` })
+      if (gen === generation) { dropInstant(); set({ resolving: false, status: null, error: `${name}: ${ipcMessage(err)}` }) }
     }
   }
 
@@ -249,6 +353,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ resolving: false, status: null, sources })
       loadSource(preferredIndex(sources))
     } else {
+      dropInstant()
       set({ resolving: false, status: null, embedUrl: url })
     }
   }
@@ -282,6 +387,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       loadSource(idx)
     } catch (err) {
       if (gen !== generation) return
+      dropInstant()
       set({ resolving: false, status: null, error: `${server.name}: ${(err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}` })
     }
   }
@@ -289,7 +395,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   return {
     open: false, minimized: false, docked: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
     serverIndex: 0, sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false,
-    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0, capMbps: null,
+    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0, capMbps: null, instant: null,
 
     playTmdb: (item, tv = null, serverIndex) => {
       const progressId = item.type === 'movie' || !tv ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${tv.season}:${tv.episode}`
@@ -305,6 +411,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })
       resolveTmdb()
+      void startInstant(generation)
     },
 
     playAnime: (item, details, episode, serverIndex = 0, slugs) => {
@@ -320,6 +427,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         progressId, resumeAt: resumeFor(progressId)
       })
       resolveAnime()
+      void startInstant(generation)
     },
 
     selectServer: async index => {
@@ -380,6 +488,29 @@ export const usePlayer = create<PlayerState>((set, get) => {
       } else {
         set({ sources: [], error: 'None of the streams would play. Try another server.' })
       }
+    },
+
+    bypassCache: () => {
+      const { sources, sourceIndex, progressId } = get()
+      const cur = sources[sourceIndex]
+      if (!cur?.resumeId) return false
+      window.vela.resumeCache.discard(cur.resumeId)
+      // A Torrentio file: ask for its link again; it plays without the saved copy.
+      if (cur.debrid && cur.id !== 'resume-cache') {
+        cacheBypassed.add(cur.id)
+        set(s => ({ resumeAt: resumeFor(progressId), instant: null, error: null, sources: s.sources.map((x, i) => (i === sourceIndex ? { ...x, url: x.id, resumeId: undefined, saved: undefined, origin: undefined } : x)) }))
+        loadSource(sourceIndex)
+        return true
+      }
+      if (!cur.origin) {
+        // A saved copy that never had its stream: drop it, and the stream plays normally when it is found.
+        set(s => ({ instant: null, sources: s.sources.filter(x => x.resumeId !== cur.resumeId), loadToken: s.loadToken + 1 }))
+        return true
+      }
+      const direct: ResolvedStream = { ...cur, url: cur.origin.url, requestHeaders: cur.origin.headers, resumeId: undefined, saved: undefined, origin: undefined }
+      // From where the viewer is (the player saves its position before it asks), not where the title was opened.
+      set(s => ({ resumeAt: resumeFor(progressId), instant: null, error: null, sources: s.sources.map((x, i) => (i === sourceIndex ? direct : x)), loadToken: s.loadToken + 1 }))
+      return true
     },
 
     /** The embed played an HLS stream — take it over with the native player. */

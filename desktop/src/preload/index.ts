@@ -25,9 +25,22 @@ const api: VelaApi & { account: AccountApi } = {
   },
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
-    resolve: id => ipcRenderer.invoke('torrentio:resolve', id),
+    resolve: (id, resumeKey) => ipcRenderer.invoke('torrentio:resolve', id, resumeKey),
     release: () => ipcRenderer.send('torrentio:release'),
     downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
+  },
+  resumeCache: {
+    begin: (key, url, headers, position) => ipcRenderer.invoke('resume:begin', key, url, headers, position),
+    beginFile: (key, url, headers, position, format) => ipcRenderer.invoke('resume:begin-file', key, url, headers, position, format),
+    instant: (key, position) => ipcRenderer.invoke('resume:instant', key, position),
+    status: id => ipcRenderer.invoke('resume:status', id),
+    attach: (id, url, headers) => ipcRenderer.send('resume:attach', id, url, headers),
+    note: (id, position, bufferedTo) => ipcRenderer.send('resume:note', id, position, bufferedTo),
+    finish: (id, position, duration) => ipcRenderer.send('resume:finish', id, position, duration),
+    discard: id => ipcRenderer.send('resume:discard', id),
+    remove: key => ipcRenderer.send('resume:remove', key),
+    removePrefix: prefix => ipcRenderer.send('resume:remove-prefix', prefix),
+    clear: () => ipcRenderer.send('resume:clear')
   },
   subtitles: {
     thirdParty: query => ipcRenderer.invoke('subtitles:third-party', query)
