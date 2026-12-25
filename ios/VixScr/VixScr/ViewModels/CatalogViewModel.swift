@@ -1047,6 +1047,13 @@ final class CatalogViewModel {
     /// `id` is the file session; `link` the file's address once found; `player` is "mpv" or "apple" (the phone's converter reading the saved bytes).
     @ObservationIgnored private var restoredFile: (id: String, release: String, player: String, link: URL?)?
     @ObservationIgnored private var restoredTask: Task<Void, Never>?
+    /// Subtitles for the saved copy: the file's own tracks (Apple's player), and the ones that come with its link.
+    @ObservationIgnored private var restoredSubtitles: (file: [ExternalSubtitle], extra: [ExternalSubtitle]) = ([], [])
+
+    private func applyRestoredSubtitles() {
+        let all = restoredSubtitles.file + restoredSubtitles.extra
+        if !all.isEmpty { playerManager.setExternalSubtitles(all, autoSelect: false) }
+    }
 
     /// Files that failed while being read through the resume cache: played directly from then on.
     @ObservationIgnored private var cacheBypassURLs: Set<URL> = []
@@ -1065,6 +1072,7 @@ final class CatalogViewModel {
         restoredTask?.cancel()
         restoredTask = nil
         restoredFile = nil
+        restoredSubtitles = ([], [])
         guard ResumeCacheSetting.enabled, let item = selected else { return }
         let key = currentProgressID
         let start = playbackResumePosition
@@ -1109,8 +1117,8 @@ final class CatalogViewModel {
                 }
                 self.remuxSessionID = sessionID
                 self.currentNativeVideoURL = link ?? opened.playlist
-                let tracks = opened.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") }
-                if !tracks.isEmpty { self.playerManager.setExternalSubtitles(tracks, autoSelect: false) }
+                self.restoredSubtitles.file = opened.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") }
+                self.applyRestoredSubtitles()
                 self.configureIntroSkip(progressID: key)
             } catch {
                 RemuxLog.shared.add("resume cache: the saved copy couldn’t be opened (\(error.localizedDescription))")
@@ -1134,7 +1142,8 @@ final class CatalogViewModel {
         isResolvingStream = false
         streamErrorMessage = nil
         // The rest of the file's subtitles (SubDL / OpenSubtitles) come with its link.
-        if !source.subtitles.isEmpty, restored.player == "mpv" { playerManager.setExternalSubtitles(source.subtitles, autoSelect: false) }
+        restoredSubtitles.extra = source.subtitles
+        if playerManager.fileCacheID == restored.id { applyRestoredSubtitles() }
         playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
         RemuxLog.shared.add("resume cache: the saved copy’s file was found; it carries on from it")
         // If it turns out not to be the same file, the saved bytes stop and the file plays normally.
