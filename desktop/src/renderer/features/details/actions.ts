@@ -1,12 +1,13 @@
 import type { MediaItem } from '@shared/types'
 import { tmdb, type TvDetails } from '@/lib/tmdb'
-import { airedSeasons } from '@shared/released'
+import { airedSeasonsBy, type Schedule } from '@shared/released'
+import { tvSchedule } from '@/lib/schedule'
 import { usePlayer, type TvContext } from '@/stores/player'
 import { toast } from '@/stores/ui'
 
-/** The seasons that are out, with the episodes that have aired (not the ones TMDB lists for later). */
-export const seasonsOf = (d: TvDetails) =>
-  airedSeasons(d.seasons, d.last_episode_to_air).filter(s => s.season_number > 0 && s.episode_count > 0).map(s => ({ seasonNumber: s.season_number, episodeCount: s.episode_count }))
+/** The seasons that are out, with the episodes that have aired (not the ones TMDB lists for later). TVmaze's dates, when there are any, decide that. */
+export const seasonsOf = (d: TvDetails, schedule?: Schedule | null) =>
+  airedSeasonsBy(d.seasons, d.last_episode_to_air, schedule).filter(s => s.season_number > 0 && s.episode_count > 0).map(s => ({ seasonNumber: s.season_number, episodeCount: s.episode_count }))
 
 /** Play straight from a card or the hero: movies start, shows resume. */
 export async function quickPlay(item: MediaItem) {
@@ -18,8 +19,8 @@ export async function quickPlay(item: MediaItem) {
 async function startQuickPlay(item: MediaItem) {
   if (item.type === 'movie') { usePlayer.getState().playTmdb(item); return }
   try {
-    const d = await tmdb<TvDetails>(`/tv/${item.tmdbId}`)
-    const seasons = seasonsOf(d)
+    const [d, schedule] = await Promise.all([tmdb<TvDetails>(`/tv/${item.tmdbId}`), tvSchedule(item.tmdbId)])
+    const seasons = seasonsOf(d, schedule)
     if (!seasons.length) { toast('No episodes listed for this show yet'); return }
     const ctx: TvContext = {
       seasons,

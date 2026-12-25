@@ -11,6 +11,7 @@ import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/ui'
 import { tmdb, type TvDetails } from '@/lib/tmdb'
 import { seasonsOf } from '@/features/details/actions'
+import { tvSchedule } from './schedule'
 import { canonicalItem } from './sync'
 import { partyHooks, playerHandle } from './remote'
 
@@ -101,8 +102,8 @@ async function loadMedia(media: PartyMedia | null) {
     if (media.kind === 'tmdb') {
       const item = media.item as unknown as MediaItem
       if (item.type === 'movie') { usePlayer.getState().playTmdb(item, null, byName(s.servers, media.server)); return }
-      const d = await tmdb<TvDetails>(`/tv/${item.tmdbId}`)
-      usePlayer.getState().playTmdb(item, { seasons: seasonsOf(d), season: media.season ?? 1, episode: media.episode ?? 1, episodeTitle: media.episodeTitle ?? null }, byName(s.servers, media.server))
+      const [d, schedule] = await Promise.all([tmdb<TvDetails>(`/tv/${item.tmdbId}`), tvSchedule(item.tmdbId)])
+      usePlayer.getState().playTmdb(item, { seasons: seasonsOf(d, schedule), season: media.season ?? 1, episode: media.episode ?? 1, episodeTitle: media.episodeTitle ?? null }, byName(s.servers, media.server))
       return
     }
     const base = s.animeServers[byName(s.animeServers, media.server)]?.base ?? s.animeServers[0]?.base

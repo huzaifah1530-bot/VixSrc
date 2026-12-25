@@ -10,6 +10,9 @@ const api: VelaApi & { account: AccountApi } = {
   platform: process.platform,
   version: process.argv.find(a => a.startsWith('--vela-version='))?.split('=')[1] ?? '',
   tmdb: (path, params, credential) => ipcRenderer.invoke('tmdb', path, params, credential),
+  tvmaze: {
+    episodes: imdbId => ipcRenderer.invoke('tvmaze:episodes', imdbId)
+  },
   resolveStreams: url => ipcRenderer.invoke('resolve-streams', url),
   debrid: {
     status: () => ipcRenderer.invoke('debrid:status'),

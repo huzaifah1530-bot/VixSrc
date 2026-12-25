@@ -10,7 +10,8 @@ import { serverKey } from '@shared/sync'
 import { Icon } from '@/components/Icon'
 import { cx } from '@/lib/format'
 import { imageUrl, runtimeMinutes, tmdb, type TvEpisode } from '@/lib/tmdb'
-import { airedEpisodes, airedSeasons } from '@shared/released'
+import { airedEpisodesBy, airedSeasonsBy } from '@shared/released'
+import { tvSchedule } from '@/lib/schedule'
 import { TORRENTIO_BASE, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/ui'
 import { SourceLabel } from '../player/sourceMenu'
@@ -139,17 +140,19 @@ function DownloadDialog({ item, startSeason, startEpisode, onClose }: { item: Me
         let ref: number | null = null
         let numbers: number[] = []
         if (isTV) {
+          // The same release dates the show's page uses (TVmaze's, else TMDB's).
+          const schedule = await tvSchedule(item.tmdbId, imdb.current)
           let list = seasons
           if (!list.length) {
             const show = await tmdb<{ seasons?: { season_number: number; episode_count: number; air_date?: string | null }[]; last_episode_to_air?: { season_number: number; episode_number: number } | null }>(`/tv/${item.tmdbId}`)
-            list = airedSeasons(show?.seasons ?? [], show?.last_episode_to_air).filter(x => x.season_number > 0 && x.episode_count > 0).map(x => x.season_number)
+            list = airedSeasonsBy(show?.seasons ?? [], show?.last_episode_to_air, schedule).filter(x => x.season_number > 0 && x.episode_count > 0).map(x => x.season_number)
             if (g !== gen.current) return
             setSeasons(list)
           }
           const s = season ?? list[0]
           if (s === undefined) throw new Error('This show has no seasons to download.')
           if (season === null) { setSeason(s); return }
-          const eps = airedEpisodes((await tmdb<{ episodes?: TvEpisode[] }>(`/tv/${item.tmdbId}/season/${s}`))?.episodes ?? [])
+          const eps = airedEpisodesBy((await tmdb<{ episodes?: TvEpisode[] }>(`/tv/${item.tmdbId}/season/${s}`))?.episodes ?? [], schedule)
             .sort((a, b) => a.episode_number - b.episode_number)
           if (g !== gen.current) return
           if (!eps.length) throw new Error(`TMDB lists no episodes for season ${s}.`)
