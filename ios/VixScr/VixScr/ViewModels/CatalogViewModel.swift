@@ -79,6 +79,7 @@ final class CatalogViewModel {
         let credential = store.credential
         let loadedSeason = selectedSeason?.seasonNumber
         let loadedEpisodes = episodes
+        let schedule = tvDetails?.schedule
         var remembered = SourcePreferences.load("\(item.type.rawValue):\(item.tmdbId)")
         if remembered?.server != SourcePreferences.serverKey(Torrentio.base) { remembered = nil }
         return DownloadRequest(
@@ -89,7 +90,7 @@ final class CatalogViewModel {
             imdbID: { await client.imdbID(type: item.type, tmdbId: item.tmdbId, credential: credential) },
             episodes: { season in
                 if season == loadedSeason, !loadedEpisodes.isEmpty { return loadedEpisodes }
-                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential))?.episodes ?? []
+                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential, schedule: schedule))?.episodes ?? []
             },
             runtime: { await client.runtimeMinutes(type: item.type, tmdbId: item.tmdbId, credential: credential) },
             remembered: remembered
@@ -656,7 +657,7 @@ final class CatalogViewModel {
         episodes = []
 
         do {
-            let seasonDetails = try await client.season(tvId: tvId, seasonNumber: seasonNumber, credential: store.credential)
+            let seasonDetails = try await client.season(tvId: tvId, seasonNumber: seasonNumber, credential: store.credential, schedule: details.schedule)
             // Inject seasonNumber into each episode so the NextEpisodeButton
             // can display "S2E1" without re-querying the season number.
             let fetchedEpisodes = (seasonDetails.episodes ?? []).map { ep -> Episode in
@@ -764,7 +765,7 @@ final class CatalogViewModel {
         if selectedSeason?.seasonNumber != s,
            let meta = tvDetails?.usableSeasons.first(where: { $0.seasonNumber == s }) {
             selectedSeason = meta
-            if let details = try? await client.season(tvId: item.tmdbId, seasonNumber: s, credential: store.credential) {
+            if let details = try? await client.season(tvId: item.tmdbId, seasonNumber: s, credential: store.credential, schedule: tvDetails?.schedule) {
                 episodes = (details.episodes ?? []).map { ep -> Episode in
                     var x = ep
                     x.seasonNumber = s
@@ -1237,6 +1238,7 @@ final class CatalogViewModel {
         }
         let loadedSeason = selectedSeason?.seasonNumber
         let loadedEpisodes = episodes
+        let schedule = tvDetails?.schedule
         let webServer = webServerStream(item: item)
         return TitleContext(
             key: item.id,
@@ -1255,7 +1257,7 @@ final class CatalogViewModel {
                 if season == loadedSeason, !loadedEpisodes.isEmpty {
                     list = loadedEpisodes
                 } else {
-                    list = (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: store.credential))?.episodes ?? []
+                    list = (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: store.credential, schedule: schedule))?.episodes ?? []
                 }
                 return list.map { Self.episodeRef(item: item, season: season, episode: $0) }
             },

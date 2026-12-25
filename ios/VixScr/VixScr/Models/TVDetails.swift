@@ -16,6 +16,10 @@ struct TVDetails: Codable {
     var originalLanguage: String?
     var originCountry: [String]?
 
+    /// TVmaze's release dates for this show, attached after loading (not part of TMDB's JSON). When there are some,
+    /// they decide which seasons and episodes are out (see Released).
+    var schedule: Released.Schedule? = nil
+
     var isAnime: Bool {
         AnimeClassifier.isAnime(genreIds: genres?.map(\.id), originalLanguage: originalLanguage, originCountry: originCountry)
     }
@@ -44,12 +48,13 @@ struct TVDetails: Codable {
     /// Mirrors `getUsableSeasons()`: only seasons with a positive number and
     /// at least one episode are shown (this hides "Season 0" specials).
     /// Only seasons that are out are listed, and the season being broadcast only offers the episodes that have aired
-    /// (see Released).
+    /// (see Released; TVmaze's dates decide that when `schedule` has them).
     var usableSeasons: [SeasonSummary] {
         let all = seasons ?? []
         let aired = Released.airedSeasons(
             all.map { Released.Season(number: $0.seasonNumber, episodeCount: $0.episodeCount ?? 0, airDate: $0.airDate) },
-            last: lastEpisodeToAir.map { Released.LastAired(season: $0.seasonNumber, episode: $0.episodeNumber) })
+            last: lastEpisodeToAir.map { Released.LastAired(season: $0.seasonNumber, episode: $0.episodeNumber) },
+            schedule: schedule)
         let counts = Dictionary(aired.map { ($0.number, $0.episodeCount) }, uniquingKeysWith: { first, _ in first })
         return all
             .compactMap { season -> SeasonSummary? in

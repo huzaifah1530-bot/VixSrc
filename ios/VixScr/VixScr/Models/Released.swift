@@ -57,4 +57,65 @@ enum Released {
         }
         return out
     }
+    // MARK: - TVmaze dates
+    //
+    // TMDB dates a show's episodes by one broadcast; for a streaming-first show that can be days after the episodes
+    // were actually released (Dexter: Resurrection is dated for Showtime's Sunday, but arrives on Paramount+ on
+    // Friday). Once a show is open, TVmaze's date for an episode decides whether it is out. Anything TVmaze has no
+    // date for falls back to TMDB's rule above, and with no TVmaze data at all nothing changes. Lists of titles
+    // (home, search) stay on TMDB. Mirrors the same section of desktop/src/shared/released.ts.
+
+    /// One episode's release date from TVmaze.
+    struct ScheduleEpisode: Equatable, Sendable {
+        var season: Int
+        var number: Int
+        var airdate: String
+    }
+
+    /// TVmaze's dates by season number, then episode number.
+    typealias Schedule = [Int: [Int: String]]
+
+    private static func isFullDate(_ date: String) -> Bool {
+        date.range(of: "^\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) != nil
+    }
+
+    /// The dates indexed for lookup, or nil when there are none to go by.
+    static func schedule(_ list: [ScheduleEpisode]) -> Schedule? {
+        var out: Schedule = [:]
+        for episode in list where isFullDate(episode.airdate) {
+            out[episode.season, default: [:]][episode.number] = episode.airdate
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    /// `airedSeasons`, with TVmaze's dates deciding which episodes of a season are out. For each season TVmaze knows,
+    /// the count is the last episode (up to TMDB's own count, since TMDB is what lists them) that TVmaze dates today
+    /// or earlier; an episode TVmaze has no date for is out when TMDB's rule says so. A season with no episode out is
+    /// hidden. Seasons TVmaze knows nothing of, and season 0, follow `airedSeasons`.
+    static func airedSeasons(_ seasons: [Season], last: LastAired?, schedule: Schedule?, today: String = Released.today()) -> [Season] {
+        guard let schedule else { return airedSeasons(seasons, last: last, today: today) }
+        var out: [Season] = []
+        for var season in seasons {
+            guard season.number >= 1, let dates = schedule[season.number] else {
+                out += airedSeasons([season], last: last, today: today)
+                continue
+            }
+            let byTMDB = airedSeasons([season], last: last, today: today).first?.episodeCount ?? 0
+            var count = 0
+            for n in stride(from: 1, through: season.episodeCount, by: 1) {
+                let outToday = dates[n].map { !isFuture($0, today: today) } ?? (n <= byTMDB)
+                if outToday { count = n }
+            }
+            if count > 0 {
+                season.episodeCount = count
+                out.append(season)
+            }
+        }
+        return out
+    }
+
+    /// Whether an episode is out: TVmaze's date for it when there is one, else TMDB's.
+    static func episodeIsOut(season: Int, number: Int, airDate: String?, schedule: Schedule?, today: String = Released.today()) -> Bool {
+        !isFuture(schedule?[season]?[number] ?? airDate, today: today)
+    }
 }

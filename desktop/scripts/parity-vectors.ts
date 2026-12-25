@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
-import { airedSeasons, isFutureDate, isOut } from '../src/shared/released'
+import { airedEpisodesBy, airedSeasons, airedSeasonsBy, indexSchedule, isFutureDate, isOut } from '../src/shared/released'
 import { pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate } from '../src/shared/recommended'
 import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, type Network } from '../src/shared/sourceRating'
 
@@ -162,8 +162,46 @@ function releasedCases() {
     { seasons: [season(1, 22, null), season(2, 22, '1999-01-01')], last: null },
     { seasons: [season(1, 4, '2026-06-15'), season(2, 4, '2026-06-16')], last: { season: 1, episode: 9 } },
   ]
+  // TVmaze's dates (the show is open): they decide which episodes are out, TMDB's rule covers what they don't.
+  const weekly = (seasonNumber: number, first: string, count: number) => Array.from({ length: count }, (_, i) => {
+    const d = new Date(Date.UTC(+first.slice(0, 4), +first.slice(5, 7) - 1, +first.slice(8, 10) + 7 * i))
+    return { season: seasonNumber, number: i + 1, airdate: d.toISOString().slice(0, 10) }
+  })
+  type Dated = { season: number; number: number; airdate: string }
+  const scheduled: { seasons: ReturnType<typeof season>[]; last: { season: number; episode: number } | null; schedule: Dated[] }[] = [
+    // Streaming-first: TMDB's last aired is E8, TVmaze has E9 out today.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-04-26')], last: { season: 2, episode: 8 }, schedule: weekly(2, '2026-04-20', 10) },
+    // TVmaze dates it later than TMDB does.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: weekly(2, '2026-06-10', 10) },
+    // TVmaze knows one episode; the rest follow TMDB.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [{ season: 2, number: 9, airdate: '2026-06-15' }] },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [{ season: 2, number: 9, airdate: '2026-07-01' }] },
+    // A season TMDB dates for later starts when TVmaze says so, and stays hidden when TVmaze dates every episode later.
+    { seasons: [season(1, 10, '2024-01-01'), season(3, 8, '2026-06-17')], last: null, schedule: weekly(3, '2026-06-15', 8) },
+    { seasons: [season(1, 10, '2024-01-01'), season(3, 8, '2026-06-01')], last: null, schedule: weekly(3, '2026-06-16', 8) },
+    // Never more than TMDB lists; specials untouched.
+    { seasons: [season(0, 3, null), season(1, 10, '2020-01-01')], last: null, schedule: weekly(1, '2020-01-01', 12) },
+    // Nothing from TVmaze: exactly TMDB's answer.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [] },
+  ]
+  const asSeasons = (s: { seasons: ReturnType<typeof season>[] }) => s.seasons.map(x => ({ season_number: x.number, episode_count: x.count, air_date: x.air }))
+  const episodeCases: { season: number; schedule: Dated[]; episodes: { number: number; air: string | null }[] }[] = [
+    { season: 2, schedule: weekly(2, '2026-04-20', 10), episodes: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, air: weekly(2, '2026-04-22', 10)[i].airdate })) },
+    { season: 2, schedule: [{ season: 2, number: 3, airdate: '2026-06-20' }], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }, { number: 3, air: '2026-06-01' }, { number: 4, air: null }, { number: 5, air: '' }] },
+    { season: 2, schedule: [{ season: 1, number: 1, airdate: '2030-01-01' }], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }] },
+    { season: 2, schedule: [], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }] },
+  ]
   return {
     today,
+    scheduledSeasons: scheduled.map(s => ({
+      ...s,
+      aired: airedSeasonsBy(asSeasons(s), s.last ? { season_number: s.last.season, episode_number: s.last.episode } : null, indexSchedule(s.schedule), today)
+        .map(x => [x.season_number, x.episode_count]),
+    })),
+    scheduledEpisodes: episodeCases.map(c => ({
+      ...c,
+      out: airedEpisodesBy(c.episodes.map(e => ({ season_number: c.season, episode_number: e.number, air_date: e.air })), indexSchedule(c.schedule), today).map(e => e.episode_number),
+    })),
     future: dates.map(date => ({ date, future: isFutureDate(date, today) })),
     out: titles.map(([release, first]) => ({ release, first, out: isOut({ release_date: release, first_air_date: first }, today) })),
     seasons: shows.map(s => ({

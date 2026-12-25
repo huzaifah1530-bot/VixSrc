@@ -14,11 +14,27 @@ final class ReleasedParityTests: XCTestCase {
             let last: Last?
             let aired: [[Int]]
         }
+        struct Dated: Decodable { let season: Int; let number: Int; let airdate: String }
+        struct ScheduledShow: Decodable {
+            let seasons: [Season]
+            let last: Last?
+            let schedule: [Dated]
+            let aired: [[Int]]
+        }
+        struct ScheduledEpisode: Decodable { let number: Int; let air: String? }
+        struct ScheduledEpisodes: Decodable {
+            let season: Int
+            let schedule: [Dated]
+            let episodes: [ScheduledEpisode]
+            let out: [Int]
+        }
         struct Released: Decodable {
             let today: String
             let future: [Future]
             let out: [Out]
             let seasons: [Show]
+            let scheduledSeasons: [ScheduledShow]
+            let scheduledEpisodes: [ScheduledEpisodes]
         }
         let released: Released
     }
@@ -52,6 +68,34 @@ final class ReleasedParityTests: XCTestCase {
             let last = show.last.map { Released.LastAired(season: $0.season, episode: $0.episode) }
             let result = Released.airedSeasons(input, last: last, today: data.today).map { [$0.number, $0.episodeCount] }
             XCTAssertEqual(result, show.aired, "\(show.seasons)")
+        }
+    }
+
+    private func schedule(_ list: [Vectors.Dated]) -> Released.Schedule? {
+        Released.schedule(list.map { Released.ScheduleEpisode(season: $0.season, number: $0.number, airdate: $0.airdate) })
+    }
+
+    func testSeasonsWithTVmazeDatesMatchDesktop() throws {
+        let data = try released()
+        XCTAssertFalse(data.scheduledSeasons.isEmpty)
+        for show in data.scheduledSeasons {
+            let input = show.seasons.map { Released.Season(number: $0.number, episodeCount: $0.count, airDate: $0.air) }
+            let last = show.last.map { Released.LastAired(season: $0.season, episode: $0.episode) }
+            let result = Released.airedSeasons(input, last: last, schedule: schedule(show.schedule), today: data.today)
+                .map { [$0.number, $0.episodeCount] }
+            XCTAssertEqual(result, show.aired, "\(show.seasons) \(show.schedule)")
+        }
+    }
+
+    func testEpisodesWithTVmazeDatesMatchDesktop() throws {
+        let data = try released()
+        XCTAssertFalse(data.scheduledEpisodes.isEmpty)
+        for group in data.scheduledEpisodes {
+            let dates = schedule(group.schedule)
+            let out = group.episodes
+                .filter { Released.episodeIsOut(season: group.season, number: $0.number, airDate: $0.air, schedule: dates, today: data.today) }
+                .map(\.number)
+            XCTAssertEqual(out, group.out, "season \(group.season) \(group.schedule)")
         }
     }
 
