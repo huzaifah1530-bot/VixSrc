@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export type EntryKind = 'hls' | 'remux'
+/** hls: segments of an HLS stream. file: byte ranges of a file (any container, any player). */
+export type EntryKind = 'hls' | 'file'
 
 export interface CacheEntry {
   /** The watch-progress id: "movie:<tmdb>" or "tv:<tmdb>:<season>:<episode>" (anime uses season 1). */

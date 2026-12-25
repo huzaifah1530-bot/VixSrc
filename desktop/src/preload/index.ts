@@ -28,10 +28,11 @@ const api: VelaApi & { account: AccountApi } = {
   },
   resumeCache: {
     begin: (key, url, headers, position) => ipcRenderer.invoke('resume:begin', key, url, headers, position),
+    beginFile: (key, url, headers, position, format) => ipcRenderer.invoke('resume:begin-file', key, url, headers, position, format),
     instant: (key, position) => ipcRenderer.invoke('resume:instant', key, position),
-    instantFile: (key, position) => ipcRenderer.invoke('resume:instant-file', key, position),
+    status: id => ipcRenderer.invoke('resume:status', id),
     attach: (id, url, headers) => ipcRenderer.send('resume:attach', id, url, headers),
-    note: (id, position) => ipcRenderer.send('resume:note', id, position),
+    note: (id, position, bufferedTo) => ipcRenderer.send('resume:note', id, position, bufferedTo),
     finish: (id, position, duration) => ipcRenderer.send('resume:finish', id, position, duration),
     discard: id => ipcRenderer.send('resume:discard', id),
     remove: key => ipcRenderer.send('resume:remove', key),

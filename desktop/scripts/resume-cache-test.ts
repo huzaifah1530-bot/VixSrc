@@ -1,7 +1,7 @@
 // npm run test:resume - the resume cache (src/shared/resumeHls.ts, src/main/resumeCache): the playlist rewriting, and
 // the whole record / replay / hand-over path against a fake HLS host.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -9,8 +9,7 @@ import { join } from 'node:path'
 import { attribute, looksLikeHls, ownerOf, parsePlaylist, reduceMaster, segmentAt } from '../src/shared/resumeHls'
 import { ResumeCacheService } from '../src/main/resumeCache/service'
 import { ResumeStore, MAX_AGE_MS } from '../src/main/resumeCache/store'
-import { chooseRun, loadRemux, restoreRemuxFiles, sameCut, saveRemux, type SavedCut, type SavedPlan } from '../src/main/resumeCache/remuxStore'
-import { writeFileSync } from 'node:fs'
+import { slowWarning } from '../src/shared/resumeWarning'
 
 let passed = 0
 const tests: { name: string; fn: () => Promise<void> | void }[] = []
@@ -267,59 +266,205 @@ test('the viewer finishing the episode keeps nothing', async () => {
   service.close(); host.close()
 })
 
-// ── Torrentio files: the converter's segments ──────────────────────
-const cuts: SavedCut[] = Array.from({ length: 12 }, (_, i) => ({ start: i * 4, end: i * 4 + 4 }))
-const savedPlan: SavedPlan = { container: 'matroska,webm', duration: 48, video: { index: 0, codec_name: 'h264' }, audio: { index: 1, codec_name: 'dts', channels: 6 }, convertAudio: true }
-/** Segment files as the converter leaves them. */
-function converted(have: number[]): Map<number, string> {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-conv-')); dirs.push(dir)
-  const ready = new Map<number, string>()
-  for (const n of have) { const f = join(dir, `j1_${String(n).padStart(6, '0')}.ts`); writeFileSync(f, Buffer.alloc(1000 + n, n)); ready.set(n, f) }
-  return ready
+// ── Files: byte ranges, any container, any player ─────────────────
+const MB = 1024 * 1024
+const FILE_SIZE = 200 * MB
+/** The byte at `offset` of the fake file (so any range can be checked). */
+const byteAt = (offset: number) => (offset * 7 + 3) & 255
+const expected = (from: number, length: number) => { const b = Buffer.alloc(length); for (let i = 0; i < length; i++) b[i] = byteAt(from + i); return b }
+
+interface FileHost { base: string; requests: number[]; close(): void }
+async function startFileHost(size = FILE_SIZE): Promise<FileHost> {
+  const host: FileHost = { base: '', requests: [], close() { server.close(); server.closeAllConnections() } }
+  const server = createServer((req, res) => {
+    const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
+    if (!m) { res.writeHead(200, { 'Content-Length': size }).end(); return }
+    const from = Number(m[1])
+    const to = m[2] ? Math.min(size - 1, Number(m[2])) : size - 1
+    host.requests.push(from)
+    res.writeHead(206, { 'Content-Range': `bytes ${from}-${to}/${size}`, 'Content-Length': to - from + 1, 'Content-Type': 'video/x-matroska' })
+    let pos = from
+    const pump = () => {
+      while (pos <= to) {
+        const n = Math.min(256 * 1024, to - pos + 1)
+        const ok = res.write(expected(pos, n))
+        pos += n
+        if (!ok) { res.once('drain', pump); return }
+      }
+      res.end()
+    }
+    res.on('close', () => { pos = to + 1 })
+    pump()
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  host.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/file.mkv`
+  return host
 }
 
-test('the run kept starts at the viewer’s segment and has no gaps', () => {
-  const ready = converted([3, 4, 5, 7, 8])
-  assert.deepEqual(chooseRun(cuts, 13, ready), [3, 4, 5])
-  assert.deepEqual(chooseRun(cuts, 9, ready), [], 'segment 2 is gone, so a copy could not start at the viewer')
-  assert.deepEqual(chooseRun(cuts, 29, converted([7, 8])), [7, 8])
+/** What a player does: reads `length` bytes from `from`, then hangs up (it has what it needs for now). */
+async function readRange(url: string, from: number, length: number): Promise<Buffer> {
+  const res = await fetch(url, { headers: { Range: `bytes=${from}-` } })
+  if (res.status !== 206) throw new Error(`HTTP ${res.status}`)
+  const reader = res.body!.getReader()
+  const parts: Buffer[] = []
+  let got = 0
+  while (got < length) {
+    const { done, value } = await reader.read()
+    if (done) break
+    parts.push(Buffer.from(value)); got += value.length
+  }
+  await reader.cancel().catch(() => {})
+  return Buffer.concat(parts).subarray(0, length)
+}
+
+/** A first viewing: opens the file (header, index at the end), plays from 1000 s (100 MB) and leaves at 1400 s. */
+async function firstViewing(service: ResumeCacheService, key: string, host: FileHost) {
+  const s = await service.beginFile(key, host.base, {}, 1000, 'Film.2020.1080p', 'mkv')
+  assert.ok(expected(0, 2 * MB).equals(await readRange(s.url, 0, 2 * MB)), 'header bytes are passed on unchanged')
+  assert.ok(expected(FILE_SIZE - MB, MB).equals(await readRange(s.url, FILE_SIZE - MB, MB)), 'index bytes are passed on unchanged')
+  // The player reports where it is and how far it has the video every few seconds, as it plays.
+  service.note(s.id, 1000, 1000)
+  assert.ok(expected(100 * MB, 30 * MB).equals(await readRange(s.url, 100 * MB, 30 * MB)))
+  service.note(s.id, 1050, 1300)
+  assert.ok(expected(130 * MB, 30 * MB).equals(await readRange(s.url, 130 * MB, 30 * MB)))
+  service.note(s.id, 1400, 1600)
+  service.finish(s.id, 1400, 2000)
+  return s
+}
+
+test('a file is kept as the player read it: header, index, and what was downloaded ahead of the viewer', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  await firstViewing(service, 'movie:20', host)
+  // Nothing was asked for that the player didn't ask for: every request starts inside one of the player's.
+  const asked = [[0, 2 * MB], [FILE_SIZE - MB, FILE_SIZE], [100 * MB, 130 * MB], [130 * MB, 160 * MB]]
+  for (const r of host.requests) assert.ok(asked.some(([a, b]) => r >= a && r < b), `request at ${r} was the player's`)
+  const names = folderFiles(store, 'movie:20')
+  const ranges = names.filter(n => n.endsWith('.bin')).map(n => /^([co])(\d+)-(\d+)\.bin$/.exec(n)!).map(m => [m[1], Number(m[2]), Number(m[3])] as const)
+  const covered = (kind: string, from: number, to: number) => {
+    let at = from
+    for (const [k, s, e] of ranges.filter(r => r[0] === kind).sort((x, y) => x[1] - y[1])) if (s <= at && e > at) at = e
+    return at >= to
+  }
+  if (process.env.RESUME_DEBUG) console.log("      ranges", ranges.map(r => r[0] + (r[1] / MB).toFixed(1) + "-" + (r[2] / MB).toFixed(1)).join(" "), "requests", host.requests.map(r => (r / MB).toFixed(1)).join(" "))
+  if (process.env.RESUME_DEBUG) { const cs = ranges.filter(r => r[0] === "c").sort((x, y) => x[1] - y[1]); const gaps = []; for (let i = 1; i < cs.length; i++) if (cs[i][1] !== cs[i - 1][2]) gaps.push(cs[i - 1][2] + ">" + cs[i][1]); console.log("      c-first", cs[0]?.[1], "c-last", cs[cs.length - 1]?.[2], "gaps", gaps.join(" ") || "none", "120MB=", 120 * MB) }
+  assert.ok(covered('o', 0, 2 * MB), 'the header is kept')
+  assert.ok(covered('o', FILE_SIZE - MB, FILE_SIZE), 'the index is kept')
+  assert.ok(covered('c', 120 * MB, 160 * MB), 'what was ahead of the viewer is kept')
+  assert.ok(!ranges.some(([k, s]) => k === 'c' && s < 110 * MB), 'what the viewer had watched long ago is not')
+  const meta = JSON.parse(readFileSync(join(store.folder(store.entry('movie:20')!), 'file.json'), 'utf8'))
+  assert.equal(meta.size, FILE_SIZE); assert.equal(meta.savedUntil, 1600); assert.equal(meta.release, 'Film.2020.1080p')
+  assert.ok(Math.abs(meta.runEnd - 160 * MB) < MB, 'the saved run ends where the download had got')
+  service.close(); host.close()
 })
-test('saved segments come back whole, and only when they hold the viewer’s segment', async () => {
-  const store = newStore()
-  const ready = converted([3, 4, 5, 6])
-  assert.equal(await saveRemux(store, 'tv:1:1:1', 'Show.S01E01.1080p.WEB', savedPlan, cuts, 13, ready), true)
-  assert.equal(store.entry('tv:1:1:1')?.kind, 'remux')
-  assert.equal(store.entry('tv:1:1:1')?.position, 13)
-  assert.equal(loadRemux(store, 'tv:1:1:1', 40), null, 'segment 10 was not saved')
-  assert.equal(loadRemux(store, 'tv:9:9:9', 13), null)
-  const loaded = loadRemux(store, 'tv:1:1:1', 14)!
-  assert.ok(loaded)
-  assert.equal(loaded.snapshot.release, 'Show.S01E01.1080p.WEB')
-  assert.deepEqual(loaded.snapshot.segments, [3, 4, 5, 6])
-  const session = mkdtempSync(join(tmpdir(), 'vela-session-')); dirs.push(session)
-  const files = await restoreRemuxFiles(loaded, session)
-  assert.deepEqual([...files.keys()].sort(), [3, 4, 5, 6])
-  assert.equal(readdirSync(session).length, 4)
-  // The session deleting what the viewer has passed must not touch the saved copy.
-  rmSync(files.get(3)!)
-  assert.ok(loadRemux(store, 'tv:1:1:1', 13))
+
+test('played again, the file starts from disk with no server at all, then carries on from the real file in the same request', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  await firstViewing(service, 'movie:21', host)
+  host.close()
+  const again = (await service.instantFile('movie:21', 1400))!
+  assert.ok(again, 'a copy that reaches past the viewer starts at once')
+  assert.equal(again.release, 'Film.2020.1080p'); assert.equal(again.format, 'mkv'); assert.equal(again.savedUntil, 1600)
+  // The player opens the file and seeks, all from disk.
+  assert.ok(expected(0, 2 * MB).equals(await readRange(again.url, 0, 2 * MB)))
+  assert.ok(expected(FILE_SIZE - MB, MB).equals(await readRange(again.url, FILE_SIZE - MB, MB)))
+  service.note(again.id, 1400, 1400)
+  // It plays on past the saved bytes: that part waits for the real file, which turns up a moment later.
+  const fresh = await startFileHost()
+  const playing = readRange(again.url, 140 * MB, 30 * MB)
+  await sleep(300)
+  service.attach(again.id, fresh.base, {})
+  const data = await playing
+  assert.ok(expected(140 * MB, 30 * MB).equals(data), 'the saved bytes and the real file join up exactly')
+  if (process.env.RESUME_DEBUG) console.log('      fresh requests', fresh.requests.map(r => (r / MB).toFixed(2)).join(' '))
+  assert.equal(fresh.requests.length, 1, 'one request carries the stream on')
+  assert.ok(Math.abs(fresh.requests[0] - 160 * MB) < MB, 'from where the saved bytes end')
+  const status = service.status(again.id)!
+  assert.equal(status.attached, true); assert.equal(status.savedFrom, 1400); assert.equal(status.savedUntil, 1600)
+  assert.ok(status.rate !== null && status.rate > 1.1, 'a fast connection keeps up')
+  assert.equal(slowWarning(status, 1500), null)
+  service.close(); fresh.close()
 })
-test('a finished episode keeps nothing, and a new copy replaces the old one', async () => {
-  const store = newStore()
-  await saveRemux(store, 'movie:3', 'Film.2020', savedPlan, cuts, 5, converted([1, 2, 3]))
-  assert.deepEqual(loadRemux(store, 'movie:3', 5)!.snapshot.segments, [1, 2, 3])
-  await saveRemux(store, 'movie:3', 'Film.2020', savedPlan, cuts, 21, converted([5, 6]))
-  assert.equal(loadRemux(store, 'movie:3', 5), null)
-  assert.deepEqual(loadRemux(store, 'movie:3', 21)!.snapshot.segments, [5, 6])
-  assert.equal(await saveRemux(store, 'movie:3', 'Film.2020', savedPlan, cuts, 47, converted([11])), false)
-  assert.equal(store.entry('movie:3'), null)
+
+test('another file under the same link is never played from the saved bytes', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  await firstViewing(service, 'movie:22', host)
+  host.close()
+  const again = (await service.instantFile('movie:22', 1400))!
+  const other = await startFileHost(FILE_SIZE + 4096)
+  const playing = readRange(again.url, 150 * MB, 20 * MB).then(() => 'played', () => 'stopped')
+  await sleep(200)
+  service.attach(again.id, other.base, {})
+  assert.equal(await playing, 'stopped')
+  assert.match(service.failure(again.id) ?? '', /isn’t this file/)
+  service.finish(again.id, 1450, 2000)
+  assert.equal(store.entry('movie:22'), null, 'the saved copy of the other file is deleted')
+  service.close(); other.close()
 })
-test('the same file is cut the same way; another file is not', () => {
-  assert.ok(sameCut(cuts, cuts.map(c => ({ ...c }))))
-  assert.ok(sameCut(cuts, cuts.map(c => ({ start: c.start + 0.02, end: c.end + 0.02 }))))
-  assert.ok(!sameCut(cuts, cuts.slice(0, 11)))
-  assert.ok(!sameCut(cuts, cuts.map((c, i) => (i === 6 ? { ...c, start: c.start + 1 } : c))), 'a different keyframe somewhere in the middle')
-  assert.ok(!sameCut(cuts, cuts.map(c => ({ start: c.start * 1.1, end: c.end * 1.1 }))))
+
+/** A player that reads in bounded pieces (the iOS converter asks for up to 8 MB at a time). */
+async function readPieces(url: string, from: number, to: number, piece = 8 * MB): Promise<Buffer> {
+  const parts: Buffer[] = []
+  for (let at = from; at < to; at += piece) {
+    const end = Math.min(to, at + piece) - 1
+    const res = await fetch(url, { headers: { Range: `bytes=${at}-${end}` } })
+    if (res.status !== 206) throw new Error(`HTTP ${res.status}`)
+    parts.push(Buffer.from(await res.arrayBuffer()))
+  }
+  return Buffer.concat(parts)
+}
+
+test('a player that reads in bounded pieces is followed the same way', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  const s = await service.beginFile('movie:25', host.base, {}, 1000, 'Show.S01E01', 'mkv')
+  assert.ok(expected(0, 2 * MB).equals(await readPieces(s.url, 0, 2 * MB, 256 * 1024)))
+  assert.ok(expected(FILE_SIZE - 4 * MB, 4 * MB).equals(await readPieces(s.url, FILE_SIZE - 4 * MB, FILE_SIZE, MB)))
+  service.note(s.id, 1000, 1000)
+  assert.ok(expected(100 * MB, 32 * MB).equals(await readPieces(s.url, 100 * MB, 132 * MB)))
+  service.note(s.id, 1050, 1320)
+  assert.ok(expected(132 * MB, 32 * MB).equals(await readPieces(s.url, 132 * MB, 164 * MB)))
+  service.note(s.id, 1400, 1640)
+  service.finish(s.id, 1400, 2000)
+  const meta = JSON.parse(readFileSync(join(store.folder(store.entry('movie:25')!), 'file.json'), 'utf8'))
+  assert.equal(meta.runEnd, 164 * MB, 'one run, from the first piece to the last')
+  const names = folderFiles(store, 'movie:25').filter(n => n.endsWith('.bin'))
+  const kept = names.map(n => /^([co])(\d+)-(\d+)\.bin$/.exec(n)!).reduce((sum, m) => sum + Number(m[3]) - Number(m[2]), 0)
+  assert.ok(kept < 80 * MB, `only what was ahead of the viewer (and the header and index) is kept: ${(kept / MB).toFixed(1)} MB`)
+  const again = (await service.instantFile('movie:25', 1400))!
+  assert.ok(again)
+  assert.ok(expected(140 * MB, 16 * MB).equals(await readPieces(again.url, 140 * MB, 156 * MB)), 'and plays again from disk')
+  service.close(); host.close()
+})
+test('a file watched to the end keeps nothing, and one left before playing keeps nothing', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  const s = await service.beginFile('movie:23', host.base, {}, 0, '', 'mp4')
+  await readRange(s.url, 0, MB)
+  service.finish(s.id, 0, 0)
+  assert.equal(store.entry('movie:23'), null)
+  const s2 = await service.beginFile('movie:24', host.base, {}, 0, '', 'mp4')
+  await readRange(s2.url, 0, MB); service.note(s2.id, 1900, 1990); await readRange(s2.url, 190 * MB, 9 * MB)
+  service.finish(s2.id, 1950, 2000)
+  assert.equal(store.entry('movie:24'), null)
+  service.close(); host.close()
+})
+
+// ── The slow-connection warning ────────────────────────────────────
+test('the warning waits for the halfway point, then speaks only when the stream will not keep up', () => {
+  const base = { savedFrom: 100, savedUntil: 200, attached: true, rate: 3, failed: null }
+  assert.equal(slowWarning(base, 120), undefined, 'not before halfway')
+  assert.equal(slowWarning(base, 150), null, 'fast enough: nothing')
+  assert.match(slowWarning({ ...base, rate: 0.8 }, 150)!, /slower than this video/)
+  assert.match(slowWarning({ ...base, rate: 1.05 }, 150)!, /slower/, 'just barely is not enough')
+  assert.equal(slowWarning({ ...base, attached: false }, 150), undefined, 'still connecting: give it until three quarters')
+  assert.match(slowWarning({ ...base, attached: false }, 180)!, /Still connecting/)
+  assert.equal(slowWarning({ ...base, rate: null }, 160), undefined)
+  assert.match(slowWarning({ ...base, rate: null }, 176)!, /slow to get going/)
+  assert.equal(slowWarning({ ...base, failed: 'x' }, 180), null)
+  assert.equal(slowWarning({ ...base, savedUntil: 101 }, 150), null, 'nothing saved to speak of')
 })
 ;(async () => {
   for (const t of tests) {

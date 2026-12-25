@@ -95,8 +95,26 @@ export interface IntroOverride {
 export interface ResumeSession {
   id: string
   url: string
-  /** Torrentio: the release name of the file the saved segments came from. */
-  release?: string
+}
+
+/** A saved copy playing at once: what it is played as, the file it came from (Torrentio), and how far it reaches. */
+export interface ResumeInstant extends ResumeSession {
+  /** hls (a stream's segments, or a converted file), or mp4 / mkv / webm (a file played as it is). */
+  format: string
+  release: string
+  /** Seconds the saved part reaches. */
+  savedUntil: number
+}
+
+/** How a saved copy is doing, for the slow-connection warning. */
+export interface ResumeStatus {
+  savedFrom: number
+  savedUntil: number
+  /** The real stream has been found (and is the same one). */
+  attached: boolean
+  /** Seconds of video the real stream downloads per second; null until measured. */
+  rate: number | null
+  failed: string | null
 }
 
 export interface ResolvedStream {
@@ -130,6 +148,8 @@ export interface ResolvedStream {
    */
   resumeId?: string
   origin?: { url: string; headers: Record<string, string> }
+  /** Started from the saved copy (the slow-connection warning applies). */
+  saved?: boolean
 }
 
 /**
@@ -333,14 +353,16 @@ export interface VelaApi {
   resumeCache: {
     /** Starts keeping an HLS stream as it plays. Returns the local address to play instead, or null (play it directly). */
     begin(key: string, url: string, headers: Record<string, string>, position: number): Promise<ResumeSession | null>
-    /** The saved copy of an episode, playing at once, before its stream is found. Null when nothing usable is saved. */
-    instant(key: string, position: number): Promise<ResumeSession | null>
-    /** Torrentio: the saved segments of an episode, playing at once, before the file is opened. Null when nothing usable is saved. */
-    instantFile(key: string, position: number): Promise<ResumeSession | null>
+    /** Starts keeping a file (not HLS) from a server as it plays. Returns the local address to play instead, or null. */
+    beginFile(key: string, url: string, headers: Record<string, string>, position: number, format?: string): Promise<ResumeSession | null>
+    /** The saved copy of an episode (any kind), playing at once, before its stream is found. Null when nothing usable is saved. */
+    instant(key: string, position: number): Promise<ResumeInstant | null>
+    /** For the slow-connection warning. */
+    status(id: string): Promise<ResumeStatus | null>
     /** The stream's real address, for a session that started from the saved copy. */
     attach(id: string, url: string, headers: Record<string, string>): void
-    /** Where the viewer is, as the video plays. */
-    note(id: string, position: number): void
+    /** Where the viewer is, and how far the player has the video buffered, as it plays. */
+    note(id: string, position: number, bufferedTo?: number): void
     /** The viewer left (or the stream was replaced): keep what is buffered ahead. */
     finish(id: string, position: number, duration: number): void
     /** The saved copy couldn't be played: delete it. */

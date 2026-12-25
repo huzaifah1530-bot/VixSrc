@@ -18,8 +18,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { DESKTOP_UA } from '../http'
-import { resumeStore } from '../resumeCache/instance'
-import { loadRemux, restoreRemuxFiles, sameCut, saveRemux, saveRemuxSync, type LoadedRemux, type SavedPlan } from '../resumeCache/remuxStore'
 import { ffmpegBin, ffmpegDir, type PlaybackPlan } from './ffmpeg'
 import { keyframeTimes } from './keyframes'
 
@@ -82,7 +80,7 @@ class Job {
       // the keyframe; any less lands on the keyframe before, and the whole
       // timeline (and subtitles) end up one keyframe gap early.
       ...(at > 0 ? ['-noaccurate_seek', '-ss', (at + 0.2).toFixed(3)] : []),
-      '-i', session.url!,
+      '-i', session.url,
       '-copyts', '-avoid_negative_ts', 'disabled',
       ...(stopAt !== null ? ['-to', (stopAt + 2).toFixed(3)] : []),
       '-map', `0:${plan.video.index}`, ...(audio ? ['-map', `0:${audio.index}`] : []),
@@ -152,107 +150,17 @@ class RemuxSession {
   lastActivity = Date.now()
   disposed = false
 
-  /** The file. A session restored from the resume cache has none until `attach`. */
-  url: string | null
-  // Resume cache: the episode and file this session is for, and where the viewer last said they were.
-  key: string | null = null
-  release = ''
-  resumePosition = 0
-  /** The saved copy has been written (so closing doesn't write it again). */
-  private resumeSaved = false
-  /** A restored session waits here for its file. */
-  awaitingFile = false
-  private attached: Promise<void> | null = null
-  private resolveAttached: (() => void) | null = null
-  private attachFailed = false
+  /**
+   * The file this session is for, when FFmpeg reads it through another address (the resume cache's local server):
+   * subtitle reads and `focusFile` go by this.
+   */
+  fileKey: string
 
-  constructor(url: string | null, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string, cuts?: Segment[]) {
-    this.url = url
-    this.segments = cuts ?? buildSegments(plan.duration, keyframes)
+  constructor(readonly url: string, readonly plan: PlaybackPlan, readonly keyframes: number[] | null, readonly ffmpeg: string, root: string, fileKey?: string) {
+    this.fileKey = fileKey ?? url
+    this.segments = buildSegments(plan.duration, keyframes)
     this.dir = join(root, this.id)
     mkdirSync(this.dir, { recursive: true })
-  }
-
-  /** A session that plays saved segments straight away; the file is given later by `attach`. */
-  static async restored(saved: LoadedRemux, key: string, ffmpeg: string, root: string): Promise<RemuxSession> {
-    const p = saved.snapshot.plan
-    const plan: PlaybackPlan = {
-      direct: false, container: p.container, duration: p.duration, convertAudio: p.convertAudio, subtitles: [],
-      video: { index: p.video.index, codec_type: 'video', codec_name: p.video.codec_name },
-      audio: p.audio ? { index: p.audio.index, codec_type: 'audio', codec_name: p.audio.codec_name, channels: p.audio.channels } : null
-    }
-    const session = new RemuxSession(null, plan, null, ffmpeg, root, saved.snapshot.cuts)
-    session.key = key
-    session.release = saved.snapshot.release
-    session.resumePosition = saved.snapshot.position
-    session.awaitingFile = true
-    session.attached = new Promise<void>(resolve => { session.resolveAttached = resolve })
-    try {
-      for (const [n, file] of await restoreRemuxFiles(saved, session.dir)) session.ready.set(n, file)
-    } catch (err) { session.attachFailed = true; session.dispose(); throw err }
-    return session
-  }
-
-  /**
-   * Gives a restored session its file. False when the file isn't the one the saved segments came from (another
-   * length, or cut on other keyframes), in which case nothing of the saved copy may be played.
-   */
-  attach(url: string, plan: PlaybackPlan, keyframes: number[] | null): boolean {
-    if (!this.awaitingFile || this.disposed) return false
-    const now = buildSegments(plan.duration, keyframes)
-    const same = sameCut(this.segments, now) && plan.container === this.plan.container && plan.video.index === this.plan.video.index &&
-      (plan.audio?.index ?? -1) === (this.plan.audio?.index ?? -1) && plan.convertAudio === this.plan.convertAudio &&
-      Math.abs(plan.duration - this.plan.duration) < 2
-    if (!same) { this.attachFailed = true; return false }
-    this.url = url
-    this.awaitingFile = false
-    this.resolveAttached?.()
-    // Carry on making what comes after the saved segments.
-    let next = this.firstUnready(Math.max(0, this.segments.findLastIndex(s => s.start <= this.resumePosition)))
-    if (next < this.segments.length) this.keepAhead(next)
-    return true
-  }
-
-  private firstUnready(from: number): number {
-    let n = from
-    while (n < this.segments.length && this.ready.has(n)) n++
-    return n
-  }
-
-  // MARK: Resume cache
-
-  private savable(): { plan: SavedPlan } | null {
-    if (!this.key || this.awaitingFile || this.attachFailed || !this.ready.size) return null
-    const { video, audio, container, duration, convertAudio } = this.plan
-    return {
-      plan: {
-        container, duration, convertAudio,
-        video: { index: video.index, codec_name: video.codec_name },
-        audio: audio ? { index: audio.index, codec_name: audio.codec_name, channels: audio.channels } : null
-      }
-    }
-  }
-
-  /** Keeps the segments the viewer hasn't reached for next time (Settings › Resume cache). */
-  saveResume(position: number, sync = false): Promise<void> {
-    const ok = this.savable()
-    if (!ok || !this.key || this.resumeSaved) return Promise.resolve()
-    this.resumeSaved = true
-    this.resumePosition = position
-    const args = [resumeStore(), this.key, this.release, ok.plan, this.segments, position, new Map(this.ready)] as const
-    if (sync) { try { saveRemuxSync(...args) } catch { /* quitting */ } return Promise.resolve() }
-    return saveRemux(...args).then(() => {}, () => {})
-  }
-
-  /** Nothing of this session is to be saved (its saved copy was found bad). */
-  markNotSavable() { this.attachFailed = true }
-
-  /** Waits for the file to be attached (restored sessions); false if it never will be. */
-  private async haveFile(): Promise<boolean> {
-    if (this.url !== null) return true
-    if (!this.attached) return false
-    await Promise.race([this.attached, new Promise<void>(resolve => setTimeout(resolve, SEGMENT_TIMEOUT_MS))])
-    return this.url !== null && !this.disposed
   }
 
   playlist(): string {
@@ -264,6 +172,13 @@ class RemuxSession {
   }
 
   isReady(n: number) { return this.ready.has(n) }
+
+  /** The end (seconds) of the segments made, unbroken, from the one holding `t`. */
+  madeUntil(t: number): number {
+    let n = Math.max(0, this.segments.findLastIndex(s => s.start <= t))
+    while (n < this.segments.length && this.ready.has(n)) n++
+    return n > 0 ? this.segments[n - 1].end : 0
+  }
 
   segmentReady(n: number, file: string) {
     if (this.disposed) return
@@ -298,7 +213,6 @@ class RemuxSession {
 
   /** Starts a run for the first segment in front of `n` that nothing is making yet. */
   private keepAhead(n: number) {
-    if (this.url === null) return
     const horizon = this.segments[n].start + AHEAD_SECONDS
     for (let m = n; m < this.segments.length && this.segments[m].start < horizon; m++) {
       if (this.ready.has(m) || this.jobs.some(j => j.covers(m))) continue
@@ -326,7 +240,6 @@ class RemuxSession {
     let file = this.ready.get(n)
     if (!file) {
       const s = this.segments
-      if (!(await this.haveFile())) return null
       const near = this.jobs.find(j => j.covers(n) && s[n].start - s[j.next].start <= WAIT_AHEAD_SECONDS)
       const job = near ?? this.startJob(n)
       job.lastUsed = Date.now()
@@ -351,8 +264,7 @@ class RemuxSession {
     for (const j of this.jobs) j.stop()
     for (const n of [...this.waiters.keys()]) this.wake(n, false)
     // FFmpeg may still hold the last file open for a moment after being killed.
-    // What the viewer hasn't reached is kept for next time (Resume cache) before the folder goes.
-    void this.saveResume(this.resumePosition).finally(() => setTimeout(() => rmSync(this.dir, { recursive: true, force: true }), 1500))
+    setTimeout(() => rmSync(this.dir, { recursive: true, force: true }), 1500)
   }
 }
 
@@ -543,84 +455,46 @@ export function stopRemux() {
  * Local HLS playlist URL for a remote file. One playback at a time: any other
  * stream is stopped. The same file reuses its session (and ready segments).
  */
-export async function openRemux(url: string, plan: PlaybackPlan, meta?: { key?: string; release?: string }): Promise<{ url: string; id: string }> {
+export async function openRemux(url: string, plan: PlaybackPlan, opts: { fileKey?: string; keyframes?: number[] | null } = {}): Promise<string> {
   const ffmpeg = ffmpegDir()
   if (!ffmpeg) throw new Error('FFmpeg is missing from this install.')
   if (!plan.duration) throw new Error('Couldn’t read this file’s length.')
   await ensureServer()
-  focusFile(url)
-  const playlist = (s: RemuxSession) => ({ url: `http://127.0.0.1:${port}/${secret}/${s.id}/index.m3u8`, id: s.id })
-  // This episode's saved segments are already playing: the file takes over from them, when it is the same file.
-  const waiting = meta?.key ? [...sessions.values()].find(x => x.awaitingFile && x.key === meta.key && !x.disposed) : undefined
-  if (waiting) {
-    if (waiting.release === (meta?.release ?? '') && waiting.attach(url, plan, await keyframeTimes(url, plan.container))) {
-      console.log('resume cache: file matches the saved segments; carrying on from where they end')
-      return playlist(waiting)
-    }
-    // Not the saved file: nothing of the saved copy is played, and the file plays as usual.
-    console.log('resume cache: the file isn’t the one the saved segments came from; dropping them')
-    waiting.dispose()
-    sessions.delete(waiting.id)
-    resumeStore().remove(meta!.key!)
-  }
+  const fileKey = opts.fileKey ?? url
+  focusFile(fileKey)
   let session = [...sessions.values()].find(x => x.url === url && !x.disposed)
   if (!session) {
-    const keyframes = await keyframeTimes(url, plan.container)
-    session = new RemuxSession(url, plan, keyframes, ffmpeg, root())
+    const keyframes = opts.keyframes !== undefined ? opts.keyframes : await keyframeTimes(url, plan.container)
+    session = new RemuxSession(url, plan, keyframes, ffmpeg, root(), fileKey)
     sessions.set(session.id, session)
   }
-  if (meta?.key && !session.key) { session.key = meta.key; session.release = meta.release ?? '' }
-  return playlist(session)
+  return `http://127.0.0.1:${port}/${secret}/${session.id}/index.m3u8`
 }
 
-// ── Resume cache ─────────────────────────────────────────────────────
-/**
- * A session made from the segments saved for `key`, playable at once, before the file has been looked up. The file is
- * handed over later by `openRemux`. Null when nothing usable is saved.
- */
-export async function restoreRemuxSession(key: string, position: number): Promise<{ id: string; url: string; release: string } | null> {
-  const ffmpeg = ffmpegDir()
-  if (!ffmpeg) return null
-  const saved = loadRemux(resumeStore(), key, position)
-  if (!saved) return null
-  await ensureServer()
-  // One playback at a time: whatever else was converting stops.
-  for (const [id, x] of sessions) { x.dispose(); sessions.delete(id) }
-  const session = await RemuxSession.restored(saved, key, ffmpeg, root()).catch(() => null)
-  if (!session) return null
-  sessions.set(session.id, session)
-  console.log(`resume cache: file segments restored (${saved.snapshot.segments.length} of ${session.segments.length}), playing before the file is opened`)
-  return { id: session.id, url: `http://127.0.0.1:${port}/${secret}/${session.id}/index.m3u8`, release: session.release }
+/** The converter behind a local playlist address, if it is still open. */
+function sessionFor(playlist: string): RemuxSession | undefined {
+  const id = /\/([\w-]+)\/index\.m3u8$/.exec(playlist)?.[1]
+  return id ? sessions.get(id) : undefined
 }
 
-/** Where the viewer is, as the video plays. */
-export function resumeNoteRemux(id: string, position: number) {
-  const s = sessions.get(id)
-  if (s) s.resumePosition = position
+/** The keyframes a converter cuts on, so the same file can be converted again without reading its index. */
+export function remuxKeyframes(playlist: string): number[] | null | undefined {
+  return sessionFor(playlist)?.keyframes
 }
 
-/** The player is done with this file: what the viewer hasn't reached is kept. */
-export function resumeFinishRemux(id: string, position: number, _duration: number) {
-  void sessions.get(id)?.saveResume(position)
+/** How far (seconds) the converter has made the video, unbroken, from `t`: what it has downloaded ahead of the viewer. */
+export function remuxMadeUntil(playlist: string, t: number): number | null {
+  return sessionFor(playlist)?.madeUntil(t) ?? null
 }
 
-/** The saved segments couldn't be played: forget them, and stop the session that was playing them. */
-export function resumeDiscardRemux(id: string) {
-  const s = sessions.get(id)
-  if (!s) return
-  if (s.key) resumeStore().remove(s.key)
-  s.markNotSavable()
-  s.dispose()
-  sessions.delete(id)
-}
-
-/** The app is quitting: keep every conversion's segments where the viewer last was (synchronously: there is no later). */
-export function saveRemuxOnQuit() {
-  for (const s of sessions.values()) void s.saveResume(s.resumePosition, true)
+/** The file a converter is for has a new identity (it was opened before its real address was known). */
+export function retagRemux(playlist: string, fileKey: string) {
+  const s = sessionFor(playlist)
+  if (s) s.fileKey = fileKey
 }
 /** Stops streams and subtitle reads for every file except `url`. */
 export function focusFile(url: string) {
-  for (const [id, x] of sessions) if (x.url !== url && !x.awaitingFile) { x.dispose(); sessions.delete(id) }
+  for (const [id, x] of sessions) if (x.fileKey !== url) { x.dispose(); sessions.delete(id) }
   for (const [id, x] of subtitles) if (x.url !== url) { x.dispose(); subtitles.delete(id) }
 }
 

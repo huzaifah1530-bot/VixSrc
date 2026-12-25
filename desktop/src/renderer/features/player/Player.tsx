@@ -35,6 +35,7 @@ import { useDockLayout } from './useDockLayout'
 import { SourceDetails, torrentioSections } from './sourceMenu'
 import { currentConnection } from '@/lib/recommend'
 import { serverKey } from '@shared/sync'
+import { slowWarning } from '@shared/resumeWarning'
 
 type Caption =
   | { kind: 'off' }
@@ -68,6 +69,14 @@ const generatedLabel = (language: CaptionLanguage, translate: boolean) =>
   language === 'ja' ? (translate ? 'Auto-generated · Japanese → English' : 'Auto-generated · Japanese') : 'Auto-generated · English'
 
 /** Probed streams say what they are; others are guessed from the URL. */
+/** How far the video is buffered, unbroken, from where it is playing: what has been downloaded and not yet played. */
+function bufferedEnd(v: HTMLVideoElement): number {
+  const t = v.currentTime
+  let end = t
+  for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= end + 0.5 && v.buffered.end(i) > end) end = v.buffered.end(i)
+  return end
+}
+
 function sourceIsHls(source: { format?: string; url: string }): boolean {
   return source.format
     ? source.format === 'hls'
@@ -103,6 +112,8 @@ export function Player() {
   const [fullscreen, setFullscreen] = useState(false)
   const [fast, setFast] = useState(false)
   const [fastBadge, setFastBadge] = useState(false)
+  /** The resume cache's slow-connection warning, sliding in from the top like the 2× badge. */
+  const [slow, setSlow] = useState<{ text: string; leaving: boolean } | null>(null)
   // Each side has its own skip indicator, so a left skip never slides into a
   // right one: they fade in and out independently.
   const [skipFx, setSkipFx] = useState<Record<SkipSide, SkipFxState | null>>({ left: null, right: null })
@@ -247,7 +258,7 @@ export function Player() {
       h.on(Hls.Events.ERROR, (_e, d) => {
         if (!d.fatal) return
         // Through the resume cache: if it can't serve the stream, play the stream itself from where the viewer is.
-        if (source.resumeId && (source.origin || source.id === 'resume-cache')) { save(); if (usePlayer.getState().bypassCache()) return }
+        if (source.resumeId && (!started.current || source.saved)) { save(); if (usePlayer.getState().bypassCache()) return }
         if (started.current && d.type === Hls.ErrorTypes.NETWORK_ERROR) { h.startLoad(); return }
         if (started.current && d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return }
         fail(d.details)
@@ -258,7 +269,12 @@ export function Player() {
     } else {
       v.src = source.url
     }
-    v.onerror = () => { if (!hls.current) fail('Video failed to load') }
+    v.onerror = () => {
+      if (hls.current) return
+      // Through the resume cache: a saved copy that can't play, or a file the cache couldn't start, plays without it.
+      if (source.resumeId && (!started.current || source.saved)) { save(); if (usePlayer.getState().bypassCache()) return }
+      fail('Video failed to load')
+    }
     v.play().catch(() => {})
 
     // Torrent releases often carry AC3 / E-AC3 / DTS audio, which Chromium
@@ -384,9 +400,35 @@ export function Player() {
     if (v && started.current && v.duration) recordProgress(usePlayer.getState().progressId, v.currentTime, v.duration)
     const { sources, sourceIndex } = usePlayer.getState()
     const resumeId = sources[sourceIndex]?.resumeId
-    if (v && started.current && resumeId) window.vela.resumeCache.note(resumeId, v.currentTime)
+    if (v && started.current && resumeId) window.vela.resumeCache.note(resumeId, v.currentTime, bufferedEnd(v))
   }, [])
   useEffect(() => () => save(), [save, p.loadToken])
+
+  // Started from the saved copy: halfway through it, warn if the real stream won't keep up (see slowWarning). Once.
+  const savedId = source?.saved ? source.resumeId : undefined
+  useEffect(() => {
+    setSlow(null)
+    if (!savedId) return
+    let done = false
+    let hide: number | undefined
+    const timer = window.setInterval(async () => {
+      const v = video.current
+      if (done || !v || v.paused) return
+      const s = await window.vela.resumeCache.status(savedId).catch(() => null)
+      if (done || !s) return
+      const verdict = slowWarning(s, v.currentTime)
+      if (verdict === undefined) return
+      done = true
+      window.clearInterval(timer)
+      if (!verdict) return
+      setSlow({ text: verdict, leaving: false })
+      hide = window.setTimeout(() => {
+        setSlow(x => (x ? { ...x, leaving: true } : x))
+        hide = window.setTimeout(() => setSlow(null), 400)
+      }, 6000)
+    }, 2000)
+    return () => { done = true; window.clearInterval(timer); window.clearTimeout(hide) }
+  }, [savedId])
 
   useEffect(() => {
     if (!p.item || !('mediaSession' in navigator)) return
@@ -961,6 +1003,7 @@ export function Player() {
       {partyStatus === 'reconnecting' && <div className="party-banner glass-strong" role="status">Reconnecting to the party…</div>}
       {captionStatus && <div className="caption-status glass-strong" role="status">{captionStatus}</div>}
       {fastBadge && <div className="fast-badge glass-strong">2× <Icon name="next" size={12} fill /></div>}
+      {slow && <div className={cx('resume-warning glass-strong', fastBadge && 'is-lower', slow.leaving && 'is-leaving')} role="status"><Icon name="info" size={14} />{slow.text}</div>}
       {(['left', 'right'] as const).map(side => skipFx[side] && (
         <SkipIndicator key={side} side={side} fx={skipFx[side]!}
           onLeave={key => setSkipFx(fx => (fx[side]?.key === key ? { ...fx, [side]: { ...fx[side]!, leaving: true } } : fx))}

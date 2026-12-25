@@ -10,7 +10,7 @@
 // Only complete (VOD) HLS is handled. Anything else (live, byte ranges, encryption other than AES-128) makes the
 // session fail, and the player plays the stream directly instead.
 import { randomBytes } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   contentTypeFor, MASTER_NAME, ownerOf, parsePlaylist, reduceMaster, segmentAt, stemOf, type ParsedPlaylist
@@ -99,12 +99,67 @@ export class HlsCacheSession {
     this.folder = o.store.folder(this.entry)
     this.manifest = readManifest(this.folder) ?? emptyManifest()
     this.scanFolder()
+    if (o.instant) this.savedSpan = this.computeSavedSpan(o.position)
   }
 
   get hasOrigin() { return this.origin !== null }
   get failureReason() { return this.failure }
   get isClosed() { return this.closed }
   get stats() { return { fromCache: this.fromCache, fromHost: this.fromHost } }
+
+  /** Where the saved part began and ends (seconds), for the speed warning. Set for instant sessions. */
+  private savedSpan: { from: number; until: number; bps: number } | null = null
+  private prefetch = { bytes: 0, firstAt: 0, lastAt: 0 }
+
+  /** The saved segments of the quality being watched, unbroken from `position`: where they end, and their bitrate. */
+  private computeSavedSpan(position: number) {
+    const played = this.manifest.played
+    const lengths = played ? this.manifest.durations[played] : undefined
+    if (!played || !lengths?.length) return null
+    const files = this.segmentFiles.get(stemOf(played))
+    if (!files) return null
+    const first = segmentAt(position, lengths)
+    const segStart = lengths.slice(0, first).reduce((a, b) => a + b, 0)
+    let n = first
+    let until = segStart
+    let bytes = 0
+    while (n < lengths.length && files.has(n)) {
+      try { bytes += statSync(join(this.folder, files.get(n)!)).size } catch { break }
+      until += lengths[n]
+      n++
+    }
+    return until > position ? { from: position, until, bps: bytes / Math.max(1, until - segStart), next: n } : null
+  }
+
+  /** What the speed warning needs (same shape as a file session's). */
+  status() {
+    const s = this.savedSpan
+    const p = this.prefetch
+    const seconds = (p.lastAt - p.firstAt) / 1000
+    const rate = s && s.bps > 0 && p.bytes >= 256 * 1024 && seconds >= 0.5 ? p.bytes / seconds / s.bps : null
+    return { savedFrom: s?.from ?? 0, savedUntil: s?.until ?? 0, attached: this.origin !== null && !this.failure, rate, failed: this.failure }
+  }
+
+  /** The next few segments after the saved ones: what the player asks for next, so the stream is going when it does. */
+  private async prefetchAfterSaved() {
+    const played = this.manifest.played
+    const span = this.computeSavedSpan(this.lastPosition)
+    if (!played || !span) return
+    const lengths = this.manifest.durations[played]
+    const stem = stemOf(played)
+    let seconds = 0
+    for (let n = span.next; n < lengths.length && seconds < 30 && !this.closed && !this.failure; n++) {
+      const name = [...this.urls.keys()].find(k => k.startsWith(`${stem}-s${n}.`))
+      if (!name) break
+      const started = Date.now()
+      const got = await this.resource(name)
+      if (!got) break
+      if (!this.prefetch.firstAt) this.prefetch.firstAt = started
+      this.prefetch.bytes += got.data.length
+      this.prefetch.lastAt = Date.now()
+      seconds += lengths[n]
+    }
+  }
 
   /** The stream's real address, found while it was already playing from the saved copy. */
   attachOrigin(url: string, headers: Record<string, string>) {
@@ -116,7 +171,9 @@ export class HlsCacheSession {
     void (async () => {
       if (!(await this.learn(MASTER_NAME))) return
       const played = this.manifest.played
-      if (played && played !== MASTER_NAME) await this.learn(played)
+      if (played && played !== MASTER_NAME && !(await this.learn(played))) return
+      // The stream carries on where the saved segments end; this also measures whether it can keep up.
+      await this.prefetchAfterSaved()
     })()
   }
 
