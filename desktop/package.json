@@ -13,6 +13,7 @@
     "test:sync": "npx --yes esbuild@0.25.0 scripts/sync-test.ts --bundle --platform=node --outfile=scripts/sync-test.cjs --log-level=warning && node scripts/sync-test.cjs",
     "test:parity": "npx --yes esbuild@0.25.0 scripts/parity-vectors.ts --bundle --platform=node --outfile=scripts/parity-vectors.cjs --log-level=warning && node scripts/parity-vectors.cjs",
     "test:segments": "npx --yes esbuild@0.25.0 scripts/segment-test.ts --bundle --platform=node --outfile=scripts/segment-test.cjs --log-level=warning && node scripts/segment-test.cjs",
+    "test:resume": "npx --yes esbuild@0.25.0 scripts/resume-cache-test.ts --bundle --platform=node --outfile=scripts/resume-cache-test.cjs --log-level=warning && node scripts/resume-cache-test.cjs",
     "test:tunnel": "npx --yes esbuild@0.25.0 scripts/tunnel-test.ts --bundle --platform=node --outfile=scripts/tunnel-test.cjs --log-level=warning && node scripts/tunnel-test.cjs",
     "test:recommended": "npx --yes esbuild@0.25.0 scripts/recommended-test.ts --bundle --platform=node --outfile=scripts/recommended-test.cjs --log-level=warning && node scripts/recommended-test.cjs",
     "test:released": "npx --yes esbuild@0.25.0 scripts/released-test.ts --bundle --platform=node --outfile=scripts/released-test.cjs --log-level=warning && node scripts/released-test.cjs",

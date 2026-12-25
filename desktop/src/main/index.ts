@@ -20,6 +20,7 @@ import { mergeSegmentSources } from '@shared/introSkip'
 import { accountCall, accountStatus } from './account'
 import { openSystemCaptionSettings, systemCaptionStyle } from './captionStyle'
 import { cancelRead, readFeatures, segmentReaderAvailable } from './segments/reader'
+import { registerResumeCache } from './resumeCache'
 
 const DEFAULT_TMDB_CREDENTIAL = 'ce5e1892fe2fdf9006a6b4dfabe1fea4'
 const PROTOCOLS = ['vela', 'vixscr'] // vixscr:// kept so old links still open
@@ -183,13 +184,14 @@ function registerIpc() {
   ipcMain.handle('debrid:clear', () => clearDebridToken())
   ipcMain.handle('debrid:set-tunnel', (_e, address: unknown, password: unknown) => setTunnelConnection(address, password))
   ipcMain.handle('torrentio:streams', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioStreams(imdbId, season, episode))
-  ipcMain.handle('torrentio:resolve', (_e, id: unknown) => torrentioResolve(id))
+  ipcMain.handle('torrentio:resolve', (_e, id: unknown, resumeKey: unknown) => torrentioResolve(id, resumeKey))
   ipcMain.on('torrentio:release', () => torrentioRelease())
 ipcMain.handle('torrentio:download-candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioDownloadCandidates(imdbId, season, episode))
 ipcMain.handle('debrid:torrents', () => debridTorrents())
 ipcMain.handle('debrid:start-downloads', (_e, items: unknown) => debridStartDownloads(items))
 ipcMain.handle('debrid:delete-torrent', (_e, id: unknown) => debridDeleteTorrent(id))
   ipcMain.handle('subtitles:third-party', (_e, query: unknown) => thirdPartyFor(query).catch(() => []))
+registerResumeCache()
 ipcMain.handle('subdl:status', () => subdlStatus())
   ipcMain.handle('subdl:set-key', (_e, key: unknown) => setSubdlKey(key))
   ipcMain.handle('subdl:clear', () => clearSubdlKey())

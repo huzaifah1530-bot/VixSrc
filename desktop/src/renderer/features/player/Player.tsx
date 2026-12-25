@@ -222,7 +222,7 @@ export function Player() {
       // Torrentio's local stream makes segments on request: start loading at
       // the resume point, not at 0:00 followed by a seek.
       const resumeAt = usePlayer.getState().resumeAt
-      const h = new Hls({ enableWorker: true, maxBufferLength: 45, startFragPrefetch: true, ...(source.debrid && resumeAt > 0 ? { startPosition: resumeAt } : {}) })
+      const h = new Hls({ enableWorker: true, maxBufferLength: 45, startFragPrefetch: true, ...((source.debrid || source.resumeId) && resumeAt > 0 ? { startPosition: resumeAt } : {}) })
       hls.current = h
       h.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_e, d) => {
         const names = d.subtitleTracks.map(t => t.name || t.lang || 'Subtitles')
@@ -246,6 +246,8 @@ export function Player() {
       })
       h.on(Hls.Events.ERROR, (_e, d) => {
         if (!d.fatal) return
+        // Through the resume cache: if it can't serve the stream, play the stream itself from where the viewer is.
+        if (source.resumeId && (source.origin || source.id === 'resume-cache')) { save(); if (usePlayer.getState().bypassCache()) return }
         if (started.current && d.type === Hls.ErrorTypes.NETWORK_ERROR) { h.startLoad(); return }
         if (started.current && d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return }
         fail(d.details)
@@ -300,7 +302,12 @@ export function Player() {
       setCaption(source.audio === 'Sub' && source.subtitles.length ? { kind: 'external', index: Math.max(0, english) } : { kind: 'off' })
     }
 
-    return () => { window.clearInterval(audioCheck); h_destroy() }
+    return () => {
+      window.clearInterval(audioCheck)
+      // The resume cache keeps what is buffered ahead of where the viewer is.
+      if (source.resumeId) window.vela.resumeCache.finish(source.resumeId, started.current ? v.currentTime : usePlayer.getState().resumeAt, Number.isFinite(v.duration) ? v.duration : 0)
+      h_destroy()
+    }
     function h_destroy() { hls.current?.destroy(); hls.current = null; v!.removeAttribute('src'); v!.load() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p.loadToken])
@@ -375,6 +382,9 @@ export function Player() {
   const save = useCallback(() => {
     const v = video.current
     if (v && started.current && v.duration) recordProgress(usePlayer.getState().progressId, v.currentTime, v.duration)
+    const { sources, sourceIndex } = usePlayer.getState()
+    const resumeId = sources[sourceIndex]?.resumeId
+    if (v && started.current && resumeId) window.vela.resumeCache.note(resumeId, v.currentTime)
   }, [])
   useEffect(() => () => save(), [save, p.loadToken])
 
@@ -913,7 +923,7 @@ export function Player() {
 
       {caption_text && <div className={cx('caption', controls && 'is-raised')}>{caption_text.split('\n').map((l, i) => <span key={i}>{l}</span>)}</div>}
 
-      {(p.resolving || (native && waiting && !p.error)) && (
+      {((p.resolving && !p.instant) || (native && waiting && !p.error)) && (
         <div className="player-center-status"><div className="spinner" />{p.status && <span>{p.status}</span>}</div>
       )}
       {p.error && (

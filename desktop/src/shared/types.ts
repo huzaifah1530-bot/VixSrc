@@ -91,6 +91,14 @@ export interface IntroOverride {
   end: number | null
 }
 
+/** A stream playing through the resume cache: the id to report progress against, and the local address to play. */
+export interface ResumeSession {
+  id: string
+  url: string
+  /** Torrentio: the release name of the file the saved segments came from. */
+  release?: string
+}
+
 export interface ResolvedStream {
   id: string
   name: string
@@ -116,6 +124,12 @@ export interface ResolvedStream {
   mbps?: number
   /** Torrentio through a Vela Tunnel: the password's cap is below this file's bitrate, so it can't be played. Set by the player. */
   capped?: boolean
+  /**
+   * Playing through the resume cache (set by the player, never by a resolver): `url` is the local address, `resumeId`
+   * the session, and `origin` the stream itself, to play directly if the cache can't.
+   */
+  resumeId?: string
+  origin?: { url: string; headers: Record<string, string> }
 }
 
 /**
@@ -179,6 +193,8 @@ export interface DownloadStartItem { hash: string; filenames: string[] }
 export interface TorrentioPlayable {
   url: string
   format: ResolvedStream['format']
+  /** The converter's session, when the resume cache keeps this file's segments (pass it to resumeCache.note / finish). */
+  resumeId?: string
   /**
    * The file's own subtitle tracks (local WebVTT, still being read while the
    * text ends with "NOTE vela-incomplete"), then OpenSubtitles matches.
@@ -303,11 +319,38 @@ export interface VelaApi {
      * Playable link for a source returned by `streams`: the file itself when
      * Chromium can play it, else a local HLS stream (FFmpeg converts the audio).
      */
-    resolve(id: string): Promise<TorrentioPlayable>
+    resolve(id: string, resumeKey?: string): Promise<TorrentioPlayable>
     /** Stops the local HLS stream, if any. */
     release(): void
     /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */
     downloadCandidates(imdbId: string, season?: number, episode?: number): Promise<DownloadCandidate[]>
+  }
+  /**
+   * Resume cache (Settings › Resume cache): what the player had buffered when the viewer left is kept on disk, so
+   * the same episode starts at once next time. HLS streams play through a local cache server in main; Torrentio
+   * files keep the segments the converter made.
+   */
+  resumeCache: {
+    /** Starts keeping an HLS stream as it plays. Returns the local address to play instead, or null (play it directly). */
+    begin(key: string, url: string, headers: Record<string, string>, position: number): Promise<ResumeSession | null>
+    /** The saved copy of an episode, playing at once, before its stream is found. Null when nothing usable is saved. */
+    instant(key: string, position: number): Promise<ResumeSession | null>
+    /** Torrentio: the saved segments of an episode, playing at once, before the file is opened. Null when nothing usable is saved. */
+    instantFile(key: string, position: number): Promise<ResumeSession | null>
+    /** The stream's real address, for a session that started from the saved copy. */
+    attach(id: string, url: string, headers: Record<string, string>): void
+    /** Where the viewer is, as the video plays. */
+    note(id: string, position: number): void
+    /** The viewer left (or the stream was replaced): keep what is buffered ahead. */
+    finish(id: string, position: number, duration: number): void
+    /** The saved copy couldn't be played: delete it. */
+    discard(id: string): void
+    /** An episode or movie was removed from the watch history. */
+    remove(key: string): void
+    /** A whole show was removed ("tv:<tmdb>:"). */
+    removePrefix(prefix: string): void
+    /** The setting was turned off, or Clear was pressed. */
+    clear(): void
   }
   subtitles: {
     /** SubDL and OpenSubtitles subtitles for a title, for streams that don't come from Torrentio. Empty on any failure. */

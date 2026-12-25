@@ -305,7 +305,7 @@ function placeholderError(path: string): string {
   return 'Real-Debrid couldn’t prepare this file.'
 }
 
-export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> {
+export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promise<TorrentioPlayable> {
   const entry = typeof id === 'string' ? links.get(id) : undefined
   const conn = connection()
   if (!entry || !conn) throw new Error('This stream has expired. Reload to try again.')
@@ -336,9 +336,11 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // The file's own subtitle tracks first (timed for it), then third-party ones.
   const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
   if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
-  const local = await openRemux(target.href, plan)
-  lastDirect = { local, file: target.href }
-  return { url: local, format: 'hls', subtitles }
+  // With a resume key (the episode, when the resume cache is on) the converter keeps what it makes for next time.
+  const key = typeof resumeKey === 'string' && resumeKey.length > 0 && resumeKey.length <= 200 ? resumeKey : undefined
+  const local = await openRemux(target.href, plan, key ? { key, release: entry.release } : undefined)
+  lastDirect = { local: local.url, file: target.href }
+  return { url: local.url, format: 'hls', subtitles, ...(key ? { resumeId: local.id } : {}) }
 }
 
 /** The Real-Debrid file behind the local stream last opened, so readers that
