@@ -28,21 +28,26 @@
   input[type=checkbox] { width:auto; accent-color:var(--accent); }
   input:focus, select:focus { outline:2px solid #bcd3f5; border-color:var(--accent); }
   button { cursor:pointer; } button:hover { background:var(--panel2); } button.primary { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; } button.primary:hover { background:#003f99; } button.danger { color:var(--bad); } button:disabled { opacity:.45; cursor:default; }
+  button.small, select.small, input.small { padding:3px 8px; font-size:12px; }
   main { padding:18px 22px 60px; max-width:1560px; width:100%; }
-  .grid { display:grid; gap:12px; } .kpis { grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); margin-bottom:12px; }
-  .two { grid-template-columns:repeat(auto-fit,minmax(480px,1fr)); }
+  .grid { display:grid; gap:12px; } .kpis { grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); margin-bottom:12px; }
+  .two { grid-template-columns:repeat(auto-fit,minmax(480px,1fr)); } .three { grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); }
   .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
   .card h2 { margin:0 0 8px; font-size:12.5px; font-weight:500; color:var(--text); display:flex; align-items:center; gap:8px; }
-  .kpi { padding-bottom:6px; } .kpi h2 { color:var(--muted); font-weight:500; } .kpi .v { font-size:24px; font-weight:600; margin-top:0; letter-spacing:-.2px; } .kpi .s { color:var(--muted); font-size:12px; }
+  .card h2 .hint { color:var(--muted); font-weight:400; font-size:12px; }
+  .kpi { padding-bottom:6px; } .kpi h2 { color:var(--muted); font-weight:500; } .kpi .v { font-size:24px; font-weight:600; margin-top:0; letter-spacing:-.2px; } .kpi .s { color:var(--muted); font-size:12px; min-height:17px; }
   .kpi .spark { margin:6px -4px 0; height:42px; } .kpi .spark svg { width:100%; height:42px; display:block; }
   table { width:100%; border-collapse:collapse; } th { text-align:left; color:var(--muted); font-weight:500; font-size:12px; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; background:#fafafa; }
-  td { padding:8px 10px; border-bottom:1px solid var(--line2); vertical-align:top; } tr:last-child td { border-bottom:0; } tr.click { cursor:pointer; } tr.click:hover td { background:#f7f9fc; }
+  td { padding:7px 10px; border-bottom:1px solid var(--line2); vertical-align:top; } tr:last-child td { border-bottom:0; } tr.click { cursor:pointer; } tr.click:hover td { background:#f7f9fc; }
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; } .mono { font-family:ui-monospace,Consolas,monospace; font-size:12px; } .muted { color:var(--muted); } .small { font-size:12px; }
+  .clip { max-width:340px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .scroll { overflow:auto; max-height:420px; }
   .pill { display:inline-block; padding:0 7px; border-radius:99px; font-size:11.5px; line-height:19px; border:1px solid var(--line); color:var(--muted); background:var(--panel); } .pill.good { color:var(--accent); border-color:#a9c4ee; background:#eef4fd; } .pill.warn { color:var(--warn); border-color:#e7cf91; background:#fdf7e6; } .pill.bad { color:var(--bad); border-color:#efb3ae; background:#fdf0ef; }
   .banner { border-radius:8px; padding:9px 12px; margin-bottom:10px; border:1px solid var(--line); background:var(--panel); } .banner.alert { background:#fdf0ef; border-color:#efb3ae; color:#8f1f1a; } .banner.warn { background:#fdf7e6; border-color:#e7cf91; color:#6b4a00; } .banner.good { background:#eef4fd; border-color:#a9c4ee; color:#0a3d8f; }
-  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; } .row.end { justify-content:flex-end; }
-  .chart { position:relative; } .chart svg { width:100%; height:auto; display:block; } .tip { position:absolute; pointer-events:none; background:var(--panel); border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.08); border-radius:6px; padding:6px 9px; font-size:12px; white-space:nowrap; z-index:3; }
-  .legend { display:flex; gap:14px; font-size:12px; color:var(--text); margin:0 0 6px; } .legend i { display:inline-block; width:8px; height:8px; border-radius:99px; margin-right:6px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; } .row.end { justify-content:flex-end; } .row.tight { gap:6px; }
+  .chart { position:relative; } .chart svg { width:100%; height:auto; display:block; touch-action:pan-y; } .chart svg.grab { cursor:grab; } .chart svg.grabbing { cursor:grabbing; }
+  .tip { position:absolute; pointer-events:none; background:var(--panel); border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.08); border-radius:6px; padding:6px 9px; font-size:12px; white-space:nowrap; z-index:3; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--text); margin:0 0 6px; flex-wrap:wrap; } .legend i { display:inline-block; width:8px; height:8px; border-radius:99px; margin-right:6px; }
   details > summary { cursor:pointer; color:var(--muted); } .kv { display:grid; grid-template-columns:150px 1fr; gap:3px 12px; margin-top:6px; } .kv div:nth-child(odd) { color:var(--muted); }
   .center { max-width:380px; margin:12vh auto; } .center .card { padding:22px; } .center input { width:100%; margin:10px 0; }
   .field { display:flex; flex-direction:column; gap:4px; } .field label { color:var(--muted); font-size:12px; }
@@ -50,6 +55,15 @@
   .sec { margin:20px 0 10px; font-size:13.5px; font-weight:600; color:var(--text); display:flex; align-items:center; gap:6px; } .sec::before { content:''; width:7px; height:7px; border-right:1.6px solid #555; border-bottom:1.6px solid #555; transform:rotate(45deg) translate(-2px,-2px); margin-right:4px; }
   .sec .n { color:var(--muted); font-weight:400; font-size:12px; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:20; } .modal .card { max-width:520px; width:92%; box-shadow:0 10px 40px rgba(0,0,0,.18); } .secret { font:20px ui-monospace,Consolas,monospace; color:var(--accent); padding:10px 12px; background:#f5f8fd; border:1px solid #d6e3f8; border-radius:6px; word-break:break-all; margin:10px 0; }
+  /* timeline */
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; } .seg button { border:0; border-radius:0; border-right:1px solid var(--line); padding:4px 9px; font-size:12px; background:var(--panel); } .seg button:last-child { border-right:0; } .seg button.on { background:var(--accent); color:#fff; }
+  .live-dot { display:inline-block; width:8px; height:8px; border-radius:99px; background:#b3b3b3; margin-right:5px; } .live-dot.on { background:#1f9d55; box-shadow:0 0 0 3px rgba(31,157,85,.18); }
+  .readout { display:flex; gap:16px; flex-wrap:wrap; font-size:12.5px; padding:2px 2px 8px; min-height:26px; font-variant-numeric:tabular-nums; } .readout b { font-weight:600; } .readout .t { color:var(--muted); }
+  .breakdown { display:flex; height:14px; border-radius:99px; overflow:hidden; background:#ebebeb; margin:6px 0; } .breakdown > div { height:100%; min-width:0; }
+  .hours { display:flex; align-items:flex-end; gap:3px; height:92px; padding-top:6px; } .hours > div { flex:1; background:#cfe0f8; border-radius:3px 3px 0 0; min-height:2px; } .hours > div.now { background:var(--chart); }
+  .hour-labels { display:flex; gap:3px; color:var(--muted); font-size:10.5px; } .hour-labels span { flex:1; text-align:center; }
+  .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .dim { opacity:.55; }
   @media (max-width: 820px) { .layout { flex-direction:column; } aside.side { width:auto; height:auto; position:static; flex-direction:row; flex-wrap:wrap; align-items:center; border-right:0; border-bottom:1px solid var(--line); } aside .group, aside .foot { display:none; } .two { grid-template-columns:1fr; } }
 </style>
 </head>
@@ -57,6 +71,9 @@
 <div id="app"></div>
 <script>
 'use strict';
+
+// The page is built once per view and then only its numbers change. Nothing here replaces a table, a chart or a form
+// on a timer, so scroll positions, open dropdowns, typing and hover all stay where they are.
 // ---------- small helpers (everything from the tunnel is put in as text, never as markup)
 const NS = 'http://www.w3.org/2000/svg';
 function h(tag, attrs, ...kids) {
@@ -73,16 +90,25 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 const $app = document.getElementById('app');
-const COLORS = ['#2f7be5', '#9aa4b2', '#1f1f1f', '#6b6b6b', '#b8c7dc', '#c8312b'];
 const fmtNum = n => (n ?? 0).toLocaleString();
 function fmtBytes(b) { b = Number(b) || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1000 && i < 4) { b /= 1000; i++; } return (i === 0 ? b : b.toFixed(b < 10 ? 2 : b < 100 ? 1 : 0)) + ' ' + u[i]; }
-const fmtMbps = m => (m < 10 ? m.toFixed(2) : m < 100 ? m.toFixed(1) : Math.round(m)) + ' Mbps';
+const fmtMbps = m => { m = Number(m) || 0; return (m < 10 ? m.toFixed(2) : m < 100 ? m.toFixed(1) : Math.round(m)) + ' Mbps'; };
+const fmtMs = ms => { ms = Number(ms) || 0; return ms >= 10000 ? (ms / 1000).toFixed(0) + ' s' : ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms'; };
+function fmtDur(s) { s = Math.max(0, Math.round(s)); if (s < 60) return s + ' s'; if (s < 3600) return Math.floor(s / 60) + ' min ' + (s % 60) + ' s'; return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min'; }
 const fmtDate = ms => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '–';
+const fmtTime = (ms, sec = true) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(sec ? { second: '2-digit' } : {}) });
+function fmtStamp(ms, bucket) {
+  const d = new Date(ms);
+  return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(bucket < 60000 ? { second: '2-digit' } : {}) });
+}
 function ago(ms) { if (!ms) return 'never'; const s = Math.max(0, (Date.now() - ms) / 1000); if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; return Math.floor(s / 86400) + ' d ago'; }
 const nearest = (gbValue, sizes) => sizes.reduce((best, s) => Math.abs(Math.log(s / gbValue)) < Math.abs(Math.log(best / gbValue)) ? s : best, sizes[0]);
 const sizeText = g => g >= 1000 ? (g / 1000) + ' TB' : g + ' GB';
 const ramLabel = b => b ? sizeText(nearest(b / 1e9, [1, 2, 3, 4, 6, 8, 12, 16, 18, 24, 32, 48, 64, 96, 128, 192, 256])) : '\u2013';
 const diskLabel = b => b ? sizeText(nearest(b / 1e9, [16, 32, 64, 128, 256, 512, 1000, 2000, 4000, 8000])) : '\u2013';
+const mbpsOf = (bytes, bucketMs) => bytes * 8 / 1e6 / (bucketMs / 1000);
+const sum = a => (a || []).reduce((x, y) => x + y, 0);
+const PW_COLORS = ['#2f7be5', '#e5832f', '#2fa56b', '#9b59d0', '#d0467a', '#8a8f98', '#c8a92f', '#2fb5c8'];
 
 // Hardware codes to names. The apps send the code (iPhone18,1); a phone that isn't here shows its code.
 const MODELS = {
@@ -109,264 +135,719 @@ async function api(method, path, body) {
   loggedOut = null;
   return data;
 }
+const qs = o => Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
 
-// ---------- charts: drawn here, no libraries, nothing leaves the page
-function chart({ from, bucket, series, fmt, cap, height = 200, stacked = false }) {
-  const W = 600, H = Math.round(height * 0.72), pad = { l: 62, r: 10, t: 10, b: 22 };
-  const n = Math.max(...series.map(s => s.values.length), 1);
-  const max0 = Math.max(...series.flatMap(s => s.values), cap || 0, 0);
-  const niceMax = v => { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
-  const max = niceMax(max0 * 1.08);
+// ---------- shared state
+const S = {
+  state: null,        // /admin/state, every 5 s
+  live: null,         // /admin/live, every second
+  ring: [],           // the last two minutes of overall speed, for the small graph
+  tz: new Date().getTimezoneOffset(),
+  paused: false,
+};
+const nameOf = id => S.state?.passwords.find(p => p.id === id)?.nickname || (id === '-' ? '(unknown password)' : '(deleted)');
+const pwColor = id => PW_COLORS[Math.max(0, S.state?.passwords.findIndex(p => p.id === id) ?? 0) % PW_COLORS.length];
+const liveOf = id => S.live?.byPw?.[id] || { mbps: 0, streams: 0 };
+
+// ---------- a table whose rows are kept: a row is only touched when something in it changed
+function mkTable({ cols, key, onRow, empty = 'Nothing yet.', rowClass }) {
+  const tbody = h('tbody');
+  const el = h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { class: c.cls }, c.label)))), tbody);
+  const emptyRow = h('tr', {}, h('td', { class: 'muted', colspan: cols.length }, empty));
+  const rows = new Map();
+  function set(list) {
+    const seen = new Set();
+    let prev = null;
+    for (const item of list) {
+      const k = key(item);
+      seen.add(k);
+      let r = rows.get(k);
+      if (!r) {
+        r = { tr: h('tr', { class: onRow ? 'click' : '' }), sig: null, item };
+        if (onRow) r.tr.addEventListener('click', () => onRow(r.item));
+        rows.set(k, r);
+      }
+      r.item = item;
+      const sig = cols.map(c => c.text(item)).join('\u0001') + (rowClass ? rowClass(item) : '');
+      if (r.sig !== sig) {
+        r.sig = sig;
+        r.tr.className = [onRow ? 'click' : '', rowClass ? rowClass(item) : ''].filter(Boolean).join(' ');
+        r.tr.replaceChildren(...cols.map(c => h('td', { class: c.cls, title: c.title ? c.title(item) : null }, c.node ? c.node(item) : c.text(item))));
+      }
+      if (emptyRow.parentNode) emptyRow.remove();
+      const place = prev ? prev.nextSibling : tbody.firstChild;
+      if (r.tr !== place) tbody.insertBefore(r.tr, place);
+      prev = r.tr;
+    }
+    for (const [k, r] of rows) if (!seen.has(k)) { r.tr.remove(); rows.delete(k); }
+    if (!list.length && !emptyRow.parentNode) tbody.append(emptyRow);
+  }
+  set([]);
+  return { el, set, count: () => rows.size };
+}
+
+// ---------- a chart that is drawn once and then given new numbers
+let chartIds = 0;
+function mkChart({ height = 200, width = 900, fontSize = 11, ticks = 5, fmt = v => String(Math.round(v)), stacked = false, area = true, onPan, onPick, onZoom, onHover, grab = false }) {
+  const W = width, H = height, pad = { l: width < 600 ? 50 : 64, r: 12, t: 10, b: 22 }, fs = fontSize;
+  const clipId = 'clip' + (++chartIds);
+  const isStacked = () => typeof stacked === 'function' ? stacked() : stacked;
+  const svg = h('svg:svg', { viewBox: `0 0 ${W} ${H}`, class: grab ? 'grab' : '' });
+  const grid = h('svg:g'), plot = h('svg:g', { 'clip-path': `url(#${clipId})` }), over = h('svg:g');
+  const body = h('svg:g'); plot.append(body);
+  svg.append(h('svg:defs', {}, h('svg:clipPath', { id: clipId }, h('svg:rect', { x: pad.l, y: 0, width: W - pad.l - pad.r, height: H - pad.b }))), grid, plot, over);
+  const guide = h('svg:line', { y1: pad.t, y2: H - pad.b, stroke: '#9a9a9a', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' });
+  const mark = h('svg:line', { y1: pad.t, y2: H - pad.b, stroke: '#c8312b', 'stroke-width': 1.3, visibility: 'hidden' });
+  const capLine = h('svg:line', { stroke: '#c8312b', 'stroke-width': 1.2, 'stroke-dasharray': '5 4', visibility: 'hidden' });
+  const capText = h('svg:text', { fill: '#c8312b', 'font-size': fs, 'text-anchor': 'end' });
+  over.append(capLine, capText, mark, guide);
+  const tip = h('div', { class: 'tip', style: 'display:none' });
+  const el = h('div', { class: 'chart' }, svg, tip);
+  let d = { from: 0, bucket: 1000, series: [], cap: 0 }, n = 0, max = 1, markAt = null;
   const x = i => pad.l + (W - pad.l - pad.r) * (n <= 1 ? 0 : i / (n - 1));
   const y = v => pad.t + (H - pad.t - pad.b) * (1 - v / max);
-  const svg = h('svg:svg', { viewBox: `0 0 ${W} ${H}` });
-  for (let k = 0; k <= 4; k++) {
-    const v = max * k / 4, yy = y(v);
-    svg.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: yy, y2: yy, stroke: '#ebebeb', 'stroke-width': 1 }));
-    svg.append(Object.assign(h('svg:text', { x: pad.l - 8, y: yy + 4, 'text-anchor': 'end', fill: '#6b6b6b', 'font-size': 11 }), { textContent: fmt(v, true) }));
+  const niceMax = v => { if (v <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))); const f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+  const spanMs = () => Math.max(1, (n - 1) * d.bucket);
+  function axisLabel(ts) {
+    const span = spanMs(), t = new Date(ts);
+    if (span <= 2 * 3600000) return t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    if (span <= 2 * 86400000) return t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (span <= 14 * 86400000) return t.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return t.toLocaleDateString([], { month: 'short', day: 'numeric' });
   }
-  const span = n * bucket, short = span <= 2 * 86400000;
-  for (let k = 0; k <= 5; k++) {
-    const i = Math.round((n - 1) * k / 5), t = new Date(from + i * bucket);
-    const label = short ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(span <= 30 * 60000 ? { second: '2-digit' } : {}) }) : t.toLocaleDateString([], { month: 'short', day: 'numeric' });
-    svg.append(Object.assign(h('svg:text', { x: x(i), y: H - 6, 'text-anchor': k === 0 ? 'start' : k === 5 ? 'end' : 'middle', fill: '#6b6b6b', 'font-size': 11 }), { textContent: label }));
+  function stack(series) {
+    if (!isStacked()) return series.map(s => ({ ...s, base: null, top: s.values }));
+    const acc = new Array(n).fill(0);
+    return series.map(s => { const base = acc.slice(); const top = s.values.map((v, i) => (acc[i] += v || 0)); return { ...s, base, top }; });
   }
-  series.forEach((s, si) => {
-    const color = s.color || COLORS[si % COLORS.length];
-    const pts = s.values.map((v, i) => [x(i), y(v)]);
-    if (!pts.length) return;
-    const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-    svg.append(h('svg:path', { d: line + ` L${pts.at(-1)[0].toFixed(1)} ${y(0)} L${pts[0][0].toFixed(1)} ${y(0)} Z`, fill: color, 'fill-opacity': 0.08 }));
-    svg.append(h('svg:path', { d: line, fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-linejoin': 'round' }));
+  function set(next) {
+    d = { from: next.from, bucket: next.bucket, series: next.series || [], cap: next.cap || 0 };
+    n = Math.max(...d.series.map(s => s.values.length), 1);
+    const drawn = stack(d.series);
+    // The scale follows the data. A limit far above it (the tunnel's default is 500 Mbps) would flatten everything, so
+    // it is only drawn once the data comes within reach of it.
+    const peak = Math.max(...drawn.flatMap(s => s.top), 0);
+    max = niceMax(Math.max(peak, d.cap && peak >= d.cap * 0.4 ? d.cap : 0) * 1.08);
+    grid.replaceChildren();
+    for (let k = 0; k <= 4; k++) {
+      const v = max * k / 4, yy = y(v);
+      grid.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: yy, y2: yy, stroke: '#ebebeb', 'stroke-width': 1 }));
+      grid.append(Object.assign(h('svg:text', { x: pad.l - 8, y: yy + 4, 'text-anchor': 'end', fill: '#6b6b6b', 'font-size': fs }), { textContent: fmt(v, true) }));
+    }
+    for (let k = 0; k <= ticks; k++) {
+      const i = Math.round((n - 1) * k / ticks);
+      grid.append(Object.assign(h('svg:text', { x: x(i), y: H - 6, 'text-anchor': k === 0 ? 'start' : k === ticks ? 'end' : 'middle', fill: '#6b6b6b', 'font-size': fs }), { textContent: axisLabel(d.from + i * d.bucket) }));
+    }
+    body.replaceChildren();
+    body.removeAttribute('transform');
+    [...drawn].reverse().forEach(s => {
+      const color = s.color || '#2f7be5';
+      const pts = s.top.map((v, i) => [x(i), y(v)]);
+      if (!pts.length) return;
+      const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+      if (area) {
+        const lower = s.base ? s.base.map((v, i) => [x(i), y(v)]).reverse().map(p => 'L' + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ') : `L${pts.at(-1)[0].toFixed(1)} ${y(0)} L${pts[0][0].toFixed(1)} ${y(0)}`;
+        body.append(h('svg:path', { d: line + ' ' + lower + ' Z', fill: color, 'fill-opacity': isStacked() ? 0.55 : 0.1 }));
+      }
+      body.append(h('svg:path', { d: line, fill: 'none', stroke: color, 'stroke-width': isStacked() ? 1 : 1.6, 'stroke-linejoin': 'round' }));
+    });
+    if (d.cap && d.cap <= max) {
+      capLine.setAttribute('x1', pad.l); capLine.setAttribute('x2', W - pad.r); capLine.setAttribute('y1', y(d.cap)); capLine.setAttribute('y2', y(d.cap)); capLine.setAttribute('visibility', 'visible');
+      capText.setAttribute('x', W - pad.r - 4); capText.setAttribute('y', y(d.cap) - 5); capText.textContent = 'limit ' + fmt(d.cap, true);
+    } else { capLine.setAttribute('visibility', 'hidden'); capText.textContent = ''; }
+    placeMark();
+  }
+  function placeMark() {
+    if (markAt == null || n < 1) { mark.setAttribute('visibility', 'hidden'); return; }
+    const i = (markAt - d.from) / d.bucket;
+    if (i < 0 || i > n - 1) { mark.setAttribute('visibility', 'hidden'); return; }
+    mark.setAttribute('x1', x(i)); mark.setAttribute('x2', x(i)); mark.setAttribute('visibility', 'visible');
+  }
+  const indexAt = ev => { const r = svg.getBoundingClientRect(); const px = (ev.clientX - r.left) / r.width * W; return { i: Math.max(0, Math.min(n - 1, Math.round((px - pad.l) / (W - pad.l - pad.r) * (n - 1)))), r }; };
+  let drag = null;
+  svg.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return;
+    drag = { x0: ev.clientX, dx: 0, moved: false };
+    try { svg.setPointerCapture(ev.pointerId); } catch { /* not capturable */ }
   });
-  if (cap) {
-    svg.append(h('svg:line', { x1: pad.l, x2: W - pad.r, y1: y(cap), y2: y(cap), stroke: '#c8312b', 'stroke-width': 1.2, 'stroke-dasharray': '5 4' }));
-    svg.append(Object.assign(h('svg:text', { x: W - pad.r - 4, y: y(cap) - 5, 'text-anchor': 'end', fill: '#c8312b', 'font-size': 11 }), { textContent: 'limit ' + fmt(cap, true) }));
-  }
-  const guide = h('svg:line', { y1: pad.t, y2: H - pad.b, stroke: '#9a9a9a', 'stroke-width': 1, 'stroke-dasharray': '3 3', visibility: 'hidden' });
-  svg.append(guide);
-  const tip = h('div', { class: 'tip', style: 'display:none' });
-  const box = h('div', { class: 'chart' }, svg, tip);
-  svg.addEventListener('mousemove', ev => {
-    const r = svg.getBoundingClientRect(); const px = (ev.clientX - r.left) / r.width * W;
-    const i = Math.max(0, Math.min(n - 1, Math.round((px - pad.l) / (W - pad.l - pad.r) * (n - 1))));
+  svg.addEventListener('pointermove', ev => {
+    const { i, r } = indexAt(ev);
+    if (drag) {
+      drag.dx = ev.clientX - drag.x0;
+      if (Math.abs(drag.dx) > 4 && onPan) { drag.moved = true; svg.classList.add('grabbing'); body.setAttribute('transform', `translate(${drag.dx / r.width * W},0)`); }
+      tip.style.display = 'none';
+      return;
+    }
     guide.setAttribute('x1', x(i)); guide.setAttribute('x2', x(i)); guide.setAttribute('visibility', 'visible');
-    tip.replaceChildren(h('div', { class: 'muted' }, new Date(from + i * bucket).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(bucket < 60000 ? { second: '2-digit' } : {}) })),
-      ...series.map((s, si) => h('div', {}, h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color || COLORS[si % COLORS.length]}` }), s.label + ': ' + fmt(s.values[i] ?? 0))));
+    tip.replaceChildren(h('div', { class: 'muted' }, fmtStamp(d.from + i * d.bucket, d.bucket)),
+      ...d.series.map(s => h('div', {}, h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color || '#2f7be5'}` }), s.label + ': ' + (s.fmt || fmt)(s.values[i] ?? 0))));
     tip.style.display = 'block';
-    const left = (x(i) / W) * r.width; tip.style.left = Math.min(left + 12, r.width - 170) + 'px'; tip.style.top = '6px';
+    const left = (x(i) / W) * r.width; tip.style.left = Math.min(left + 12, r.width - 190) + 'px'; tip.style.top = '6px';
+    onHover?.(i, d);
   });
-  svg.addEventListener('mouseleave', () => { tip.style.display = 'none'; guide.setAttribute('visibility', 'hidden'); });
-  return box;
+  const finish = ev => {
+    if (!drag) return;
+    const r = svg.getBoundingClientRect(), moved = drag.moved, dx = drag.dx;
+    drag = null; svg.classList.remove('grabbing');
+    if (moved && onPan) {
+      const plotPx = r.width * (W - pad.l - pad.r) / W;
+      onPan(-dx / plotPx * spanMs());
+    } else if (onPick && ev.type === 'pointerup') {
+      const { i } = indexAt(ev); onPick(d.from + i * d.bucket, d);
+    }
+  };
+  svg.addEventListener('pointerup', finish);
+  svg.addEventListener('pointercancel', finish);
+  svg.addEventListener('pointerleave', () => { if (drag) return; tip.style.display = 'none'; guide.setAttribute('visibility', 'hidden'); onHover?.(null, d); });
+  svg.addEventListener('wheel', ev => {
+    if (!onZoom || !ev.ctrlKey) return;   // a plain wheel still scrolls the page
+    ev.preventDefault();
+    const { r } = indexAt(ev);
+    onZoom(ev.deltaY > 0 ? 1.25 : 0.8, Math.max(0, Math.min(1, ((ev.clientX - r.left) / r.width * W - pad.l) / (W - pad.l - pad.r))));
+  }, { passive: false });
+  return { el, set, mark: ts => { markAt = ts; placeMark(); }, data: () => d };
 }
 const legend = items => h('div', { class: 'legend' }, items.map(([c, t]) => h('span', {}, h('i', { style: 'background:' + c }), t)));
-const mbps = (bytes, bucket) => bytes * 8 / 1e6 / (bucket / 1000);
 
-// ---------- app state
-let range = localStorage.getItem('vt-range') || '24h';
-let state = null;          // /admin/state
-let lastBytes = {};        // for live speeds
-let speeds = {};
-let tab = 'overview';
-let busy = false;
-
-function nameOf(id) { return state?.passwords.find(p => p.id === id)?.nickname || (id === '-' ? '(unknown password)' : '(deleted)'); }
-function route() { const hash = location.hash.slice(1); if (hash.startsWith('pw/')) return { page: 'pw', id: hash.slice(3) }; return { page: hash || 'overview' }; }
-
-async function refreshState() {
-  const next = await api('GET', '/admin/state');
-  const now = Date.now();
-  for (const p of next.passwords) {
-    const before = lastBytes[p.id];
-    if (before && now > before.at) speeds[p.id] = Math.max(0, (p.bytesSent - before.bytes) * 8 / 1e6 / ((now - before.at) / 1000));
-    lastBytes[p.id] = { bytes: p.bytesSent, at: now };
-  }
-  state = next;
+// ---------- the small graph in a key number
+function mkSpark() {
+  const W = 200, H = 42;
+  const fill = h('svg:path', { fill: '#2f7be5', 'fill-opacity': 0.10 }), line = h('svg:path', { fill: 'none', stroke: '#2f7be5', 'stroke-width': 1.4, 'vector-effect': 'non-scaling-stroke' });
+  const el = h('div', { class: 'spark' }, h('svg:svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' }, fill, line));
+  return { el, set(values) {
+    const v = (values || []).map(Number), n = v.length;
+    if (n < 2) { fill.setAttribute('d', ''); line.setAttribute('d', ''); return; }
+    const max = Math.max(...v, 0) || 1;
+    const pts = v.map((y, i) => [(i / (n - 1)) * W, H - 3 - (y / max) * (H - 8)]);
+    const dd = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+    line.setAttribute('d', dd); fill.setAttribute('d', dd + ` L${W} ${H} L0 ${H} Z`);
+  } };
+}
+// A key number: its text nodes are kept, only their text changes.
+function mkKpi(label, { spark = false } = {}) {
+  const v = h('div', { class: 'v' }, '–'), s = h('div', { class: 's' }, '\u00a0'), sp = spark ? mkSpark() : null;
+  const el = h('div', { class: 'card kpi' }, h('h2', {}, label), v, s, sp?.el);
+  return { el, set(value, sub, values) { v.textContent = value; s.textContent = sub || '\u00a0'; if (sp && values) sp.set(values); } };
 }
 
-// ---------- pieces
-function spark(values) {
-  const v = (values || []).map(Number), n = v.length;
-  if (n < 2) return null;
-  const W = 200, H = 42, max = Math.max(...v, 0) || 1;
-  const pts = v.map((y, i) => [(i / (n - 1)) * W, H - 3 - (y / max) * (H - 8)]);
-  const d = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
-  return h('div', { class: 'spark' }, h('svg:svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' },
-    h('svg:path', { d: d + ` L${W} ${H} L0 ${H} Z`, fill: '#2f7be5', 'fill-opacity': 0.10 }),
-    h('svg:path', { d, fill: 'none', stroke: '#2f7be5', 'stroke-width': 1.4, 'vector-effect': 'non-scaling-stroke' })));
-}
-const kpi = (label, value, sub, values) => h('div', { class: 'card kpi' }, h('h2', {}, label), h('div', { class: 'v' }, value), h('div', { class: 's' }, sub || '\u00a0'), spark(values));
-function rangePicker() {
-  return h('select', { onchange: e => { range = e.target.value; localStorage.setItem('vt-range', range); render(); } },
-    [['5m', 'Last 5 minutes'], ['10m', 'Last 10 minutes'], ['30m', 'Last 30 minutes'], ['1h', 'Last hour'], ['6h', 'Last 6 hours'], ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days']].map(([v, t]) => h('option', { value: v, selected: v === range }, t)));
-}
+// ---------- small pieces
 function flash(text, kind = 'good') { const el = h('div', { class: 'banner ' + kind, style: 'position:fixed;right:18px;bottom:18px;z-index:30;max-width:420px' }, text); document.body.append(el); setTimeout(() => el.remove(), 4500); }
 function secretBox(title, nickname, password) {
   const modal = h('div', { class: 'modal' }, h('div', { class: 'card' },
     h('h2', {}, title), h('div', {}, 'Password for ', h('b', {}, nickname), '. It is shown only now: copy it before closing this.'),
     h('div', { class: 'secret' }, password),
-    h('div', { class: 'row end' }, h('button', { onclick: async () => { try { await navigator.clipboard.writeText(password); flash('Copied'); } catch { flash('Select it and copy by hand', 'warn'); } } }, 'Copy'), h('button', { class: 'primary', onclick: () => { modal.remove(); render(); } }, 'Done'))));
+    h('div', { class: 'row end' }, h('button', { onclick: async () => { try { await navigator.clipboard.writeText(password); flash('Copied'); } catch { flash('Select it and copy by hand', 'warn'); } } }, 'Copy'), h('button', { class: 'primary', onclick: () => modal.remove() }, 'Done'))));
   document.body.append(modal);
 }
-async function act(fn, done) { try { await fn(); if (done) flash(done); await refreshState(); render(); } catch (e) { if (e.message !== 'login') flash(e.message, 'alert'); else render(); } }
-
-function statusPill(p) { return p.enabled ? h('span', { class: 'pill good' }, 'on') : h('span', { class: 'pill bad' }, 'off'); }
-
-// ---------- overview
-async function overview() {
-  const s = await api('GET', '/admin/stats?range=' + range);
-  const recent = await api('GET', '/admin/recent?limit=60');
-  const b = s.series.bucketMs;
-  const live = state.passwords.reduce((a, p) => a + p.activeStreams, 0);
-  const liveSpeed = state.passwords.reduce((a, p) => a + (speeds[p.id] || 0), 0);
-  const by = Object.fromEntries(s.passwords.map(p => [p.id, p]));
-  return h('div', {},
-    h('div', { class: 'sec', style: 'margin-top:0' }, 'Key metrics', h('span', { class: 'n' }, '5 panels')),
-    h('div', { class: 'grid kpis' },
-      kpi('Requests', fmtNum(s.totals.requests), fmtNum(s.totals.denied) + ' refused', s.series.requests),
-      kpi('Data sent', fmtBytes(s.totals.bytes), 'in this period', s.series.bytes),
-      kpi('Streaming now', String(live), live ? fmtMbps(liveSpeed) : 'nobody', s.series.streams),
-      kpi('Devices', fmtNum(s.totals.devices), 'seen in this period'),
-      kpi('IP addresses', fmtNum(s.totals.ips), 'seen in this period')),
-    h('div', { class: 'sec' }, 'Traffic', h('span', { class: 'n' }, '4 panels')),
-    h('div', { class: 'grid two' },
-      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: s.series.from, bucket: b, fmt: (v, axis) => fmtMbps(v), cap: state.tunnelLimitMbps || 0, series: [{ label: 'Average', values: s.series.bytes.map(v => mbps(v, b)), color: '#2f7be5' }] })),
-      h('div', { class: 'card' }, h('h2', {}, 'Requests'), legend([['#2f7be5', 'Answered'], ['#c8312b', 'Refused']]),
-        chart({ from: s.series.from, bucket: b, fmt: (v) => fmtNum(Math.round(v)), series: [{ label: 'Answered', values: s.series.requests, color: '#2f7be5' }, { label: 'Refused', values: s.series.denied, color: '#c8312b' }] }))),
-    h('div', { class: 'grid two', style: 'margin-top:14px' },
-      h('div', { class: 'card' }, h('h2', {}, 'Streams open at once'), chart({ from: s.series.from, bucket: b, fmt: v => String(Math.round(v)), series: [{ label: 'Streams', values: s.series.streams, color: '#2f7be5' }], height: 160 })),
-      h('div', { class: 'card' }, h('h2', {}, 'Passwords'), passwordTable(by))),
-    h('div', { class: 'sec' }, 'Latest activity'), recentTable(recent, true));
+const statusPill = p => p.enabled ? h('span', { class: 'pill good' }, 'on') : h('span', { class: 'pill bad' }, 'off');
+const resultPill = s => h('span', { class: 'pill ' + (s < 300 ? 'good' : s < 400 ? '' : 'bad') }, String(s));
+const KIND = { hello: 'sign-in', list: 'file list', resolve: 'play link', media: 'video', rd: 'Real-Debrid', denied: 'refused' };
+function download(name, text, type = 'text/csv') {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+const csvCell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s; };
+const toCsv = rows => rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n';
 
-function passwordTable(by) {
-  const rows = state.passwords.map(p => {
-    const u = by[p.id] || {};
-    const sp = speeds[p.id] || 0;
-    return h('tr', { class: 'click', onclick: () => { location.hash = 'pw/' + p.id; } },
-      h('td', {}, h('b', {}, p.nickname), ' ', statusPill(p)),
-      h('td', { class: 'num' }, p.activeStreams ? h('span', { class: 'pill good' }, p.activeStreams + ' · ' + fmtMbps(sp)) : h('span', { class: 'muted' }, 'idle')),
-      h('td', { class: 'num' }, fmtNum(u.requests || 0)), h('td', { class: 'num' }, fmtBytes(u.bytes || 0)),
-      h('td', { class: 'num' }, fmtNum(u.devices || 0)), h('td', { class: 'num' }, fmtNum(u.ips || 0)));
+
+// ---------- the timeline: second-by-second history that can be dragged, zoomed and followed live
+const SPANS = [['1m', 60e3], ['5m', 300e3], ['15m', 900e3], ['1h', 3600e3], ['6h', 6 * 3600e3], ['24h', 86400e3], ['7d', 7 * 86400e3], ['30d', 30 * 86400e3]];
+const NICE = [1, 2, 3, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600].map(s => s * 1000);
+const bucketFor = span => NICE.find(b => span / b <= 400) || NICE.at(-1);
+const MIN_SPAN = 30e3, MAX_SPAN = 90 * 86400e3;
+
+function mkTimeline({ pw = null, onWindow, onPin }) {
+  let span = Number(localStorage.getItem('vt-span')) || 300e3;
+  let to = null;              // null: following the present
+  let split = false, seq = 0, lastFetch = 0, data = null, pinned = null;
+  const bw = mkChart({
+    height: 230, fmt: (v, axis) => axis ? (v >= 10 ? Math.round(v) : +v.toFixed(1)) + ' Mbps' : fmtMbps(v), grab: true,
+    stacked: () => split && !pw, onPan: ms => shift(ms), onZoom: (f, frac) => zoom(f, frac), onPick: ts => pin(ts), onHover: i => readoutAt(i),
   });
-  return h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Password'), h('th', { class: 'num' }, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'))),
-    h('tbody', {}, rows.length ? rows : h('tr', {}, h('td', { class: 'muted', colspan: 6 }, 'No passwords yet. Add one on the Passwords tab.'))));
+  const mkSmall = (fmt) => mkChart({ height: 170, width: 400, fontSize: 12, ticks: 2, fmt, onPan: ms => shift(ms), onZoom: (f, frac) => zoom(f, frac), onPick: ts => pin(ts) });
+  const cStreams = mkSmall((v, axis) => axis ? String(Math.round(v)) : fmtNum(Math.round(v)));
+  const cFirst = mkSmall((v, axis) => axis ? (v >= 1000 ? (v / 1000).toFixed(1) + ' s' : Math.round(v) + ' ms') : fmtMs(v));
+  const cWait = mkSmall((v, axis) => axis ? (v >= 10 ? Math.round(v) : +v.toFixed(1)) + ' s' : v.toFixed(1) + ' s');
+  const charts = [bw, cStreams, cFirst, cWait];
+  const spanButtons = SPANS.map(([label, ms]) => h('button', { onclick: () => { span = ms; changed(); } }, label));
+  const live = h('button', { title: 'Follow the present', onclick: () => { to = null; changed(); } }, h('span', { class: 'live-dot' }), 'Live');
+  const jump = h('input', { type: 'datetime-local', class: 'small', title: 'Jump to a time', onchange: e => { const t = new Date(e.target.value).getTime(); if (t) { to = Math.min(Date.now(), t + span / 2); if (to > Date.now() - 1000) to = null; changed(); } } });
+  const label = h('span', { class: 'muted small' });
+  const readout = h('div', { class: 'readout' });
+  const legendBox = h('div');
+  const splitBox = pw ? null : h('label', { class: 'row tight small' }, h('input', { type: 'checkbox', onchange: e => { split = e.target.checked; draw(); } }), 'Split by password');
+  const controls = h('div', { class: 'row', style: 'margin-bottom:8px' },
+    h('span', { class: 'seg' }, spanButtons),
+    h('span', { class: 'seg' }, h('button', { title: 'Earlier', onclick: () => shift(-span / 2) }, '\u25C0'), live, h('button', { title: 'Later', onclick: () => shift(span / 2) }, '\u25B6')),
+    h('span', { class: 'seg' }, h('button', { title: 'Zoom out', onclick: () => zoom(2, 0.5) }, '\u2212'), h('button', { title: 'Zoom in', onclick: () => zoom(0.5, 0.5) }, '+')),
+    jump, splitBox, h('span', { class: 'spacer' }), label,
+    h('button', { class: 'small', title: 'Save what is in view as a spreadsheet file', onclick: () => exportCsv() }, 'Export CSV'));
+  const el = h('div', {},
+    h('div', { class: 'card' }, controls,
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { style: 'margin:0' }, 'Bandwidth ', h('span', { class: 'hint' }, 'drag to go back in time · Ctrl + wheel to zoom · click to pin a moment')), legendBox),
+      readout, bw.el),
+    h('div', { class: 'grid three', style: 'margin-top:12px' },
+      h('div', { class: 'card' }, h('h2', {}, 'Streams and requests'), legend([['#2f7be5', 'Streams open'], ['#8a8f98', 'Requests'], ['#c8312b', 'Errors']]), cStreams.el),
+      h('div', { class: 'card' }, h('h2', {}, 'Real-Debrid time to first byte'), cFirst.el),
+      h('div', { class: 'card' }, h('h2', {}, 'Where streams wait ', h('span', { class: 'hint' }, 'seconds per bar')), legend([['#e5832f', 'Waiting for Real-Debrid'], ['#2f7be5', 'Waiting for the client']]), cWait.el)));
+
+  const win = () => { const end = to ?? Date.now(); return { from: Math.round(end - span), to: Math.round(end), bucket: bucketFor(span) }; };
+  function changed() {
+    span = Math.max(MIN_SPAN, Math.min(MAX_SPAN, span));
+    localStorage.setItem('vt-span', String(span));
+    paint();
+    refresh();
+    onWindow?.(win());
+  }
+  function paint() {
+    spanButtons.forEach((b, i) => b.classList.toggle('on', Math.abs(SPANS[i][1] - span) < SPANS[i][1] * 0.02));
+    live.classList.toggle('on', to === null);
+    live.firstChild.classList.toggle('on', to === null);
+    const w = win();
+    label.textContent = (to === null ? 'Following now: ' : 'Looking back: ') + fmtStamp(w.from, 60000) + ' \u2013 ' + fmtStamp(w.to, 60000);
+  }
+  function shift(ms) {
+    const end = (to ?? Date.now()) + ms;
+    to = end >= Date.now() - 1000 ? null : end;
+    changed();
+  }
+  function zoom(f, frac) {
+    const end = to ?? Date.now(), from = end - span;
+    const anchor = from + span * (frac ?? 0.5);
+    span = Math.max(MIN_SPAN, Math.min(MAX_SPAN, span * f));
+    const newEnd = anchor + span * (1 - (frac ?? 0.5));
+    to = to === null || newEnd >= Date.now() - 1000 ? null : newEnd;
+    changed();
+  }
+  function pin(ts) {
+    pinned = pinned === ts ? null : ts;
+    charts.forEach(c => c.mark(pinned));
+    onPin?.(pinned, win());
+  }
+  async function refresh() {
+    const w = win(), mine = ++seq;
+    lastFetch = Date.now();
+    try {
+      const r = await api('GET', '/admin/series?' + qs({ from: w.from, to: w.to, bucket: w.bucket, pw, split: split && !pw ? 'true' : '' }));
+      if (mine !== seq) return;   // a newer window was asked for meanwhile
+      data = r; draw();
+    } catch (e) { if (e.message === 'login') loginView(); }
+  }
+  function draw() {
+    if (!data) return;
+    const b = data.bucketMs, from = data.from;
+    const limit = S.state?.tunnelLimitMbps || 0;
+    let series;
+    if (split && !pw && data.byPw) {
+      const ids = Object.keys(data.byPw);
+      series = ids.map(id => ({ label: nameOf(id), color: pwColor(id), values: data.byPw[id].map(v => mbpsOf(v, b)) }));
+      legendBox.replaceChildren(legend(ids.map(id => [pwColor(id), nameOf(id)])));
+    } else {
+      series = [{ label: 'Average', color: '#2f7be5', values: data.bytes.map(v => mbpsOf(v, b)) }];
+      legendBox.replaceChildren();
+    }
+    bw.set({ from, bucket: b, series, cap: limit });
+    cStreams.set({ from, bucket: b, series: [{ label: 'Streams', color: '#2f7be5', values: data.streams }, { label: 'Requests', color: '#8a8f98', values: data.requests }, { label: 'Errors', color: '#c8312b', values: data.errors }] });
+    cFirst.set({ from, bucket: b, series: [{ label: 'First byte', color: '#2f7be5', values: data.firstByteMs }] });
+    cWait.set({ from, bucket: b, series: [{ label: 'Real-Debrid', color: '#e5832f', values: data.upWaitMs.map(v => v / 1000) }, { label: 'Client', color: '#2f7be5', values: data.clientWaitMs.map(v => v / 1000) }] });
+    charts.forEach(c => c.mark(pinned));
+    readoutAt(null);
+    paint();
+  }
+  function readoutAt(i) {
+    if (!data) return;
+    const k = i ?? Math.max(0, data.bytes.length - 1);
+    const b = data.bucketMs, t = data.from + k * b;
+    const part = (name, value) => h('span', {}, h('span', { class: 't' }, name + ' '), h('b', {}, value));
+    readout.replaceChildren(part(i == null ? 'Latest' : 'At', fmtStamp(t, b)), part('speed', fmtMbps(mbpsOf(data.bytes[k] || 0, b))), part('streams', String(data.streams[k] || 0)),
+      part('requests', String(data.requests[k] || 0)), part('errors', String(data.errors[k] || 0)),
+      ...(data.firstByteMs[k] ? [part('first byte', fmtMs(data.firstByteMs[k]))] : []));
+  }
+  function exportCsv() {
+    if (!data) return;
+    const b = data.bucketMs;
+    const rows = [['time', 'mbps', 'bytes', 'streams', 'requests', 'errors', 'first_byte_ms', 'waited_real_debrid_ms', 'waited_client_ms']];
+    data.bytes.forEach((v, i) => rows.push([new Date(data.from + i * b).toISOString(), mbpsOf(v, b).toFixed(3), v, data.streams[i], data.requests[i], data.errors[i], data.firstByteMs[i], data.upWaitMs[i], data.clientWaitMs[i]]));
+    download('vela-tunnel-' + new Date(data.from).toISOString().slice(0, 19).replaceAll(':', '-') + '.csv', toCsv(rows));
+  }
+  paint();
+  refresh();
+  return {
+    el, win, refresh, following: () => to === null, pinned: () => pinned,
+    /// Called every second: while following, the newest bars move on.
+    onLive() {
+      if (to !== null) return;
+      const every = Math.min(10000, Math.max(1000, bucketFor(span)));
+      if (Date.now() - lastFetch >= every) { refresh(); paint(); }
+    },
+    /// The data may have been drawn before the passwords' names were known.
+    redraw: draw,
+  };
 }
 
-function recentTable(list, showPw) {
-  const kind = { hello: 'sign-in', list: 'file list', resolve: 'play link', media: 'video', rd: 'Real-Debrid', denied: 'refused' };
-  return h('div', { class: 'card', style: 'overflow:auto' }, h('table', {},
-    h('thead', {}, h('tr', {}, h('th', {}, 'Time'), showPw && h('th', {}, 'Password'), h('th', {}, 'Device'), h('th', {}, 'IP address'), h('th', {}, 'What'), h('th', {}, 'Detail'), h('th', { class: 'num' }, 'Result'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Took'))),
-    h('tbody', {}, list.length ? list.map(r => h('tr', {},
-      h('td', { class: 'small muted', title: new Date(r.ts).toLocaleString() }, new Date(r.ts).toLocaleTimeString()),
-      showPw && h('td', {}, nameOf(r.pw)),
-      h('td', { class: 'mono small' }, r.device ? r.device.slice(0, 8) : h('span', { class: 'muted' }, 'not sent')),
-      h('td', { class: 'mono small' }, r.ip), h('td', {}, kind[r.kind] || r.kind),
-      h('td', { class: 'small muted', style: 'max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, r.detail || ''),
-      h('td', { class: 'num' }, h('span', { class: 'pill ' + (r.status < 300 ? 'good' : r.status < 400 ? '' : 'bad') }, r.status)),
-      h('td', { class: 'num' }, r.bytes ? fmtBytes(r.bytes) : ''), h('td', { class: 'num small muted' }, r.ms + ' ms'))) : h('tr', {}, h('td', { class: 'muted', colspan: 9 }, 'Nothing yet.')))));
+// ---------- the pieces the overview and a password's page share
+function logCols(showPw) {
+  const t = r => fmtTime(r.ts) + '.' + String(r.ts % 1000).padStart(3, '0');
+  return [
+    { label: 'Time', text: t, cls: 'small muted mono', title: r => new Date(r.ts).toLocaleString() },
+    showPw && { label: 'Password', text: r => nameOf(r.pw) },
+    { label: 'Device', text: r => r.device ? r.device.slice(0, 8) : 'not sent', cls: 'mono small' },
+    { label: 'IP address', text: r => r.ip, cls: 'mono small' },
+    { label: 'What', text: r => KIND[r.kind] || r.kind },
+    { label: 'Detail', text: r => r.detail || '', cls: 'small muted clip', title: r => r.detail || '' },
+    { label: 'Result', cls: 'num', text: r => String(r.status), node: r => resultPill(r.status) },
+    { label: 'Data', cls: 'num', text: r => r.bytes ? fmtBytes(r.bytes) : '' },
+    { label: 'First byte', cls: 'num small muted', text: r => r.firstByteMs ? fmtMs(r.firstByteMs) : '' },
+    { label: 'Waited RD', cls: 'num small muted', text: r => r.upWaitMs ? fmtMs(r.upWaitMs) : '' },
+    { label: 'Waited client', cls: 'num small muted', text: r => r.clientWaitMs ? fmtMs(r.clientWaitMs) : '' },
+    { label: 'Took', cls: 'num small muted', text: r => fmtMs(r.ms) },
+  ].filter(Boolean);
+}
+const pwDot = id => h('i', { style: `display:inline-block;width:8px;height:8px;border-radius:99px;margin-right:6px;background:${pwColor(id)}` });
+
+/// Every video stream that is open right now, with its own speed and where it is waiting.
+function mkStreamsTable(pwFilter = null) {
+  const t = mkTable({
+    key: s => s.id, empty: 'Nobody is streaming.',
+    cols: [
+      { label: 'Password', text: s => nameOf(s.pw), node: s => [pwDot(s.pw), nameOf(s.pw)] },
+      { label: 'Device', text: s => s.deviceLabel || (s.device ? s.device.slice(0, 8) : 'not sent') },
+      { label: 'IP address', text: s => s.ip, cls: 'mono small' },
+      { label: 'File', text: s => s.file, cls: 'small clip', title: s => s.file },
+      { label: 'Speed now', cls: 'num', text: s => fmtMbps(s.mbps) },
+      { label: 'Sent', cls: 'num', text: s => fmtBytes(s.bytes) },
+      { label: 'Open for', cls: 'num', text: s => fmtDur((Date.now() - s.startedAt) / 1000) },
+      { label: 'First byte', cls: 'num small muted', text: s => fmtMs(s.firstByteMs) },
+      { label: 'Waited RD', cls: 'num small muted', text: s => fmtMs(s.upWaitMs) },
+      { label: 'Waited client', cls: 'num small muted', text: s => fmtMs(s.clientWaitMs) },
+    ],
+  });
+  return { el: h('div', { class: 'card scroll' }, t.el), update() { t.set((S.live?.streams || []).filter(s => !pwFilter || s.pw === pwFilter)); } };
 }
 
-// ---------- passwords list and one password
-async function passwords() {
-  const s = await api('GET', '/admin/stats?range=' + range);
-  const by = Object.fromEntries(s.passwords.map(p => [p.id, p]));
-  const nick = h('input', { placeholder: 'Nickname (who it’s for)', style: 'width:200px' });
+/// Peak speeds, how long Real-Debrid takes, where streams wait, busy hours and top lists for one stretch of time.
+function mkInsights({ pw = null, kpis }) {
+  const [kLive, kSpeed, kData, kReq, kFirst, kWait] = kpis;
+  const hours = Array.from({ length: 24 }, () => h('div'));
+  const hourBox = h('div', { class: 'hours' }, hours), hourLabels = h('div', { class: 'hour-labels' }, Array.from({ length: 24 }, (_, i) => h('span', {}, i % 3 === 0 ? String(i) : '')));
+  const bdRd = h('div', { style: 'background:#e5832f' }), bdClient = h('div', { style: 'background:#2f7be5' });
+  const bdText = h('div', { class: 'small muted' });
+  const lat = h('div', { class: 'kv', style: 'grid-template-columns:140px 1fr' });
+  const titles = mkTable({ key: r => r.title, empty: 'None in this period.', cols: [
+    { label: 'Title', text: r => r.title, cls: 'mono', node: r => { const m = /tt\d+/.exec(r.title); return m ? h('a', { href: 'https://www.imdb.com/title/' + m[0], target: '_blank', rel: 'noreferrer noopener' }, r.title) : r.title; } },
+    { label: 'Times', cls: 'num', text: r => String(r.requests) }, { label: 'Last', cls: 'small muted', text: r => ago(r.last) }] });
+  const files = mkTable({ key: r => r.file, empty: 'No video in this period.', cols: [
+    { label: 'File', text: r => r.file, cls: 'small clip', title: r => r.file }, { label: 'Streams', cls: 'num', text: r => String(r.streams) },
+    { label: 'Data', cls: 'num', text: r => fmtBytes(r.bytes) }, { label: 'First byte', cls: 'num small muted', text: r => r.firstByteMs ? fmtMs(r.firstByteMs) : '' }] });
+  const devices = mkTable({ key: r => r.pw + r.device, empty: 'None in this period.', cols: [
+    { label: 'Device', text: r => r.device.slice(0, 8), cls: 'mono small' }, ...(pw ? [] : [{ label: 'Password', text: r => nameOf(r.pw) }]),
+    { label: 'Requests', cls: 'num', text: r => fmtNum(r.requests) }, { label: 'Data', cls: 'num', text: r => fmtBytes(r.bytes) }, { label: 'Last', cls: 'small muted', text: r => ago(r.last) }] });
+  const ips = mkTable({ key: r => r.ip, empty: 'None in this period.', cols: [
+    { label: 'Address', text: r => r.ip, cls: 'mono' }, { label: 'Requests', cls: 'num', text: r => fmtNum(r.requests) },
+    { label: 'Data', cls: 'num', text: r => fmtBytes(r.bytes) }, { label: 'Last', cls: 'small muted', text: r => ago(r.last) }] });
+  const results = h('div', { class: 'row tight' });
+  const kinds = h('div', { class: 'row tight' });
+  const card = (title, ...kids) => h('div', { class: 'card' }, h('h2', {}, title), ...kids);
+  const el = h('div', {},
+    h('div', { class: 'grid three' },
+      card('Busiest hours ', hourBox, hourLabels),
+      card('Where streams spend their time', h('div', { class: 'breakdown' }, bdRd, bdClient), bdText, lat),
+      card('Results', h('div', { class: 'muted small', style: 'margin-bottom:6px' }, 'How calls ended'), results, h('div', { class: 'muted small', style: 'margin:10px 0 6px' }, 'What was asked for'), kinds)),
+    h('div', { class: 'grid two', style: 'margin-top:12px' }, card('Most asked-for titles', h('div', { class: 'scroll' }, titles.el)), card('Biggest files', h('div', { class: 'scroll' }, files.el))),
+    h('div', { class: 'grid two', style: 'margin-top:12px' }, card('Devices by data', h('div', { class: 'scroll' }, devices.el)), card('IP addresses by data', h('div', { class: 'scroll' }, ips.el))));
+  let seq = 0;
+  async function load(w) {
+    const mine = ++seq;
+    let v;
+    try { v = await api('GET', '/admin/insights?' + qs({ from: w.from, to: w.to, pw, tz: S.tz })); } catch (e) { if (e.message === 'login') loginView(); return; }
+    if (mine !== seq) return;
+    const sp = v.speed, la = v.latency;
+    kSpeed.set(fmtMbps(sp.peakMbps), `typical ${fmtMbps(sp.medianMbps)} \u00b7 95% under ${fmtMbps(sp.p95Mbps)} \u00b7 avg ${fmtMbps(sp.avgMbps)}`);
+    kData.set(fmtBytes(sp.bytes), `${la.streams} stream${la.streams === 1 ? '' : 's'} \u00b7 up to ${sp.peakStreams} at once`);
+    kReq.set(fmtNum(v.requests), `${fmtNum(v.errors)} error${v.errors === 1 ? '' : 's'} \u00b7 ${fmtNum(v.denied)} refused`);
+    kFirst.set(la.count ? fmtMs(la.p50Ms) : '–', la.count ? `95% under ${fmtMs(la.p95Ms)} \u00b7 ${la.slow} over 2 s` : 'no video yet');
+    const waited = la.upWaitMs + la.clientWaitMs;
+    kWait.set(waited ? Math.round(la.clientWaitMs / waited * 100) + '% client' : '–', waited ? `${fmtDur(la.upWaitMs / 1000)} on Real-Debrid \u00b7 ${fmtDur(la.clientWaitMs / 1000)} on the client` : 'nothing waited yet');
+    const peak = Math.max(...v.byHour, 1);
+    v.byHour.forEach((b, i) => { hours[i].style.height = Math.max(2, b / peak * 100) + '%'; hours[i].title = `${i}:00  ${fmtBytes(b)}`; hours[i].className = i === new Date().getHours() ? 'now' : ''; });
+    bdRd.style.width = waited ? la.upWaitMs / waited * 100 + '%' : '0'; bdClient.style.width = waited ? la.clientWaitMs / waited * 100 + '%' : '0';
+    bdText.textContent = waited ? `Orange: waiting for Real-Debrid. Blue: waiting for the phone or PC to take the data (its connection).` : 'Nothing has waited in this period.';
+    lat.replaceChildren(...[['First byte, typical', la.count ? fmtMs(la.p50Ms) : '–'], ['First byte, slowest 5%', la.count ? fmtMs(la.p95Ms) : '–'], ['Slowest', la.count ? fmtMs(la.maxMs) : '–'],
+      ['Video streams', fmtNum(la.streams)], ['Average stream', la.streams ? fmtDur(la.avgStreamSeconds) + ' \u00b7 ' + fmtBytes(la.avgStreamBytes) : '–']].flatMap(([k, val]) => [h('div', {}, k), h('div', {}, val)]));
+    results.replaceChildren(...v.statuses.map(s => h('span', { class: 'pill ' + (s.status < 300 ? 'good' : s.status < 400 ? '' : 'bad') }, `${s.status} \u00d7 ${fmtNum(s.requests)}`)), v.statuses.length ? null : h('span', { class: 'muted' }, 'Nothing yet.'));
+    kinds.replaceChildren(...v.kinds.map(k => h('span', { class: 'pill' }, `${KIND[k.kind] || k.kind} \u00d7 ${fmtNum(k.requests)}`)));
+    titles.set(v.titles); files.set(v.files); devices.set(v.devices); ips.set(v.ips);
+  }
+  return { el, load };
+}
+
+/// The live key numbers on top of a page.
+function mkLiveKpis(pw = null) {
+  const kLive = mkKpi('Streaming now', { spark: true });
+  const kpis = [kLive, mkKpi('Peak speed'), mkKpi('Data sent'), mkKpi('Requests'), mkKpi('Real-Debrid first byte'), mkKpi('Where streams wait')];
+  return {
+    kpis, el: h('div', { class: 'grid kpis' }, kpis.map(k => k.el)),
+    update() {
+      const L = S.live; if (!L) return;
+      const mine = pw ? liveOf(pw) : null;
+      const count = pw ? mine.streams : L.openStreams, mbps = pw ? mine.mbps : L.mbps;
+      kLive.set(String(count), count ? fmtMbps(mbps) + ' now' : 'nobody', pw ? undefined : S.ring);
+    },
+  };
+}
+
+
+// ---------- Overview
+function pageOverview() {
+  const live = mkLiveKpis();
+  const events = mkTable({ key: r => r.id, cols: logCols(true), empty: 'No calls in this stretch of time.' });
+  const eventsNote = h('span', { class: 'n' });
+  let insights;
+  let eventSeq = 0;
+  async function loadEvents() {
+    const w = timeline.win(), pin = timeline.pinned(), mine = ++eventSeq;
+    const around = pin ? { from: pin - Math.max(5000, bucketFor(w.to - w.from) * 3), to: pin + Math.max(5000, bucketFor(w.to - w.from) * 3) } : { from: w.from, to: w.to };
+    try {
+      const r = await api('GET', '/admin/log?' + qs({ ...around, limit: 100 }));
+      if (mine !== eventSeq) return;
+      events.set(r.rows);
+      eventsNote.textContent = (pin ? 'around ' + fmtTime(pin) : 'in view') + (r.more ? ' \u00b7 newest 100 shown' : ' \u00b7 ' + r.rows.length);
+    } catch (e) { if (e.message === 'login') loginView(); }
+  }
+  const timeline = mkTimeline({ onWindow: w => { insights.load(w); loadEvents(); }, onPin: () => loadEvents() });
+  insights = mkInsights({ kpis: live.kpis });
+  const streams = mkStreamsTable();
+  const pwTable = mkTable({
+    key: p => p.id, onRow: p => { location.hash = 'pw/' + p.id; }, empty: 'No passwords yet. Add one on the Passwords tab.',
+    cols: [
+      { label: 'Password', text: p => p.nickname + (p.enabled ? '' : ' off'), node: p => [pwDot(p.id), h('b', {}, p.nickname), ' ', statusPill(p)] },
+      { label: 'Now', cls: 'num', text: p => liveOf(p.id).streams ? liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps) : 'idle', node: p => liveOf(p.id).streams ? h('span', { class: 'pill good' }, liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps)) : h('span', { class: 'muted' }, 'idle') },
+      { label: 'Requests', cls: 'num', text: p => fmtNum(day[p.id]?.requests) }, { label: 'Data', cls: 'num', text: p => fmtBytes(day[p.id]?.bytes) },
+      { label: 'Devices', cls: 'num', text: p => fmtNum(day[p.id]?.devices) }, { label: 'IPs', cls: 'num', text: p => fmtNum(day[p.id]?.ips) },
+      { label: 'Last used', cls: 'small muted', text: p => day[p.id]?.last ? ago(day[p.id].last) : 'never' },
+    ],
+  });
+  let day = {}, lastDay = 0;
+  async function loadDay() {
+    lastDay = Date.now();
+    try { const s = await api('GET', '/admin/stats?range=24h'); day = Object.fromEntries(s.passwords.map(p => [p.id, p])); pwTable.set(S.state.passwords); } catch { /* next time */ }
+  }
+  const el = h('div', {},
+    h('div', { class: 'sec', style: 'margin-top:0' }, 'Key numbers ', h('span', { class: 'n' }, 'for the time in view below')), live.el,
+    h('div', { class: 'sec' }, 'Timeline'), timeline.el,
+    h('div', { class: 'sec' }, 'Streaming now'), streams.el,
+    h('div', { class: 'sec' }, 'Passwords ', h('span', { class: 'n' }, 'last 24 hours')), h('div', { class: 'card' }, pwTable.el),
+    h('div', { class: 'sec' }, 'Insights ', h('span', { class: 'n' }, 'for the time in view')), insights.el,
+    h('div', { class: 'sec' }, 'Calls ', eventsNote, h('a', { href: '#log', style: 'margin-left:auto;font-weight:400' }, 'Open the full log')), h('div', { class: 'card scroll' }, events.el));
+  insights.load(timeline.win()); loadEvents(); loadDay();
+  let slow = 0;
+  return {
+    el, crumbs: ['Overview'],
+    onLive() {
+      live.update(); streams.update(); timeline.onLive();
+      pwTable.set(S.state.passwords);
+      // The heavier numbers follow the present every few seconds, but only while the timeline is following it.
+      if (timeline.following() && ++slow >= 10) { slow = 0; insights.load(timeline.win()); loadEvents(); }
+      if (Date.now() - lastDay > 30000) loadDay();
+    },
+    onState() { pwTable.set(S.state.passwords); timeline.redraw(); },
+  };
+}
+
+// ---------- Log
+function pageLog() {
+  const q = h('input', { placeholder: 'Search detail or IP address', style: 'width:230px' });
+  const pwSel = h('select', {}, h('option', { value: '' }, 'Every password'), S.state.passwords.map(p => h('option', { value: p.id }, p.nickname)));
+  const kindSel = h('select', {}, h('option', { value: '' }, 'Every kind'), Object.entries(KIND).map(([k, t]) => h('option', { value: k }, t)));
+  const statusSel = h('select', {}, [['', 'Any result'], ['ok', 'Succeeded'], ['redirect', 'Redirected'], ['error', 'Failed']].map(([v, t]) => h('option', { value: v }, t)));
+  const tail = h('input', { type: 'checkbox', checked: true });
+  const more = h('button', { class: 'small' }, 'Load older');
+  const note = h('span', { class: 'muted small' });
+  const table = mkTable({ key: r => r.id, cols: logCols(true), empty: 'No calls match.' });
+  let rows = [], next = null, seq = 0, debounce = 0;
+  const filter = () => ({ pw: pwSel.value, kind: kindSel.value, status: statusSel.value, q: q.value.trim() });
+  async function load(reset = true) {
+    const mine = ++seq;
+    try {
+      const r = await api('GET', '/admin/log?' + qs({ ...filter(), limit: 100, before: reset ? '' : next }));
+      if (mine !== seq) return;
+      rows = reset ? r.rows : rows.concat(r.rows);
+      next = r.next; more.disabled = !r.more;
+      table.set(rows); note.textContent = fmtNum(rows.length) + ' shown';
+    } catch (e) { if (e.message === 'login') loginView(); }
+  }
+  async function poll() {
+    // Newer calls go on top; what has been scrolled to stays where it is.
+    const mine = seq, newest = rows[0]?.id ?? 0;
+    try {
+      const r = await api('GET', '/admin/log?' + qs({ ...filter(), limit: 100 }));
+      if (mine !== seq) return;
+      const fresh = r.rows.filter(x => x.id > newest);
+      if (!fresh.length) return;
+      rows = fresh.concat(rows); table.set(rows); note.textContent = fmtNum(rows.length) + ' shown';
+    } catch { /* next time */ }
+  }
+  const reload = () => { clearTimeout(debounce); debounce = setTimeout(() => load(true), 200); };
+  [pwSel, kindSel, statusSel].forEach(e => e.addEventListener('change', reload));
+  q.addEventListener('input', reload);
+  more.addEventListener('click', () => load(false));
+  load(true);
+  let n = 0;
+  const el = h('div', {},
+    h('div', { class: 'filters' }, q, pwSel, kindSel, statusSel, h('label', { class: 'row tight small' }, tail, 'Follow new calls'), h('span', { class: 'spacer' }), note,
+      h('button', { class: 'small', onclick: () => download('vela-tunnel-log.csv', toCsv([['time', 'password', 'device', 'ip', 'kind', 'detail', 'status', 'bytes', 'took_ms', 'first_byte_ms', 'waited_real_debrid_ms', 'waited_client_ms']]
+        .concat(rows.map(r => [new Date(r.ts).toISOString(), nameOf(r.pw), r.device || '', r.ip, r.kind, r.detail || '', r.status, r.bytes, r.ms, r.firstByteMs, r.upWaitMs, r.clientWaitMs])))) }, 'Export what is shown')),
+    h('div', { class: 'card scroll', style: 'max-height:none' }, table.el), h('div', { class: 'row', style: 'margin-top:10px' }, more));
+  return { el, crumbs: ['Log'], onLive() { if (tail.checked && ++n % 2 === 0) poll(); } };
+}
+
+// ---------- Passwords
+function pagePasswords() {
+  const nick = h('input', { placeholder: 'Nickname (who it\u2019s for)', style: 'width:200px' });
   const capOn = h('input', { type: 'checkbox', checked: true }), cap = h('input', { type: 'number', value: 10, min: 0.5, step: 0.5, style: 'width:80px' });
   const dl = h('input', { type: 'checkbox' }), dev = h('input', { type: 'number', min: 1, max: 100, placeholder: 'any', style: 'width:70px' });
-  return h('div', {},
+  let day = {}, lastDay = 0;
+  const table = mkTable({
+    key: p => p.id, onRow: p => { location.hash = 'pw/' + p.id; }, empty: 'No passwords yet.',
+    cols: [
+      { label: 'Nickname', text: p => p.nickname + p.enabled + p.allowDownloads, node: p => [pwDot(p.id), h('b', {}, p.nickname), ' ', statusPill(p), p.allowDownloads ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'downloads') : null] },
+      { label: 'Max file bitrate', text: p => (p.capMbps ? fmtMbps(p.capMbps) : 'unlimited') + (p.maxDevices || ''), node: p => [p.capMbps ? fmtMbps(p.capMbps) : h('span', { class: 'muted' }, 'unlimited'), p.maxDevices ? h('span', { class: 'pill', style: 'margin-left:6px' }, p.maxDevices + ' device' + (p.maxDevices > 1 ? 's' : '')) : ''] },
+      { label: 'Now', text: p => liveOf(p.id).streams ? liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps) : 'idle', node: p => liveOf(p.id).streams ? h('span', { class: 'pill good' }, liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps)) : h('span', { class: 'muted' }, 'idle') },
+      { label: 'Requests', cls: 'num', text: p => fmtNum(day[p.id]?.requests) }, { label: 'Data', cls: 'num', text: p => fmtBytes(day[p.id]?.bytes) },
+      { label: 'Devices', cls: 'num', text: p => fmtNum(day[p.id]?.devices) }, { label: 'IPs', cls: 'num', text: p => fmtNum(day[p.id]?.ips) },
+      { label: 'Last used', cls: 'small muted', text: p => day[p.id]?.last ? ago(day[p.id].last) : 'never' },
+    ],
+  });
+  async function loadDay() { lastDay = Date.now(); try { const s = await api('GET', '/admin/stats?range=7d'); day = Object.fromEntries(s.passwords.map(p => [p.id, p])); table.set(S.state.passwords); } catch { /* next time */ } }
+  loadDay(); table.set(S.state.passwords);
+  const el = h('div', {},
     h('div', { class: 'card' }, h('h2', {}, 'Add a password'), h('div', { class: 'row' }, nick,
       h('label', { class: 'row' }, capOn, 'Max file bitrate', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download'), h('label', { class: 'row' }, 'Max devices', dev),
       h('button', { class: 'primary', onclick: () => act(async () => {
+        const name = nick.value.trim();
         const r = await api('POST', '/admin/passwords', { nickname: nick.value, capMbps: capOn.checked ? Number(cap.value) : null, allowDownloads: dl.checked, maxDevices: dev.value ? Number(dev.value) : null });
-        await refreshState(); secretBox('New password', nick.value.trim(), r.password);
+        nick.value = ''; await refreshState(); table.set(S.state.passwords); secretBox('New password', name, r.password);
       }) }, 'Add'))),
-    h('div', { class: 'sec' }, 'Passwords'),
-    h('div', { class: 'card', style: 'overflow:auto' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Nickname'), h('th', {}, 'Max file bitrate'), h('th', {}, 'Now'), h('th', { class: 'num' }, 'Requests'), h('th', { class: 'num' }, 'Data'), h('th', { class: 'num' }, 'Devices'), h('th', { class: 'num' }, 'IPs'), h('th', {}, 'Last used'))),
-      h('tbody', {}, state.passwords.map(p => {
-        const u = by[p.id] || {};
-        return h('tr', { class: 'click', onclick: () => { location.hash = 'pw/' + p.id; } },
-          h('td', {}, h('b', {}, p.nickname), ' ', statusPill(p), p.allowDownloads && h('span', { class: 'pill', style: 'margin-left:6px' }, 'downloads')),
-          h('td', {}, p.capMbps ? fmtMbps(p.capMbps) : h('span', { class: 'muted' }, 'unlimited'), p.maxDevices ? h('span', { class: 'pill', style: 'margin-left:6px' }, p.maxDevices + ' device' + (p.maxDevices > 1 ? 's' : '')) : ''),
-          h('td', {}, p.activeStreams ? h('span', { class: 'pill good' }, p.activeStreams + ' · ' + fmtMbps(speeds[p.id] || 0)) : h('span', { class: 'muted' }, 'idle')),
-          h('td', { class: 'num' }, fmtNum(u.requests || 0)), h('td', { class: 'num' }, fmtBytes(u.bytes || 0)), h('td', { class: 'num' }, fmtNum(u.devices || 0)), h('td', { class: 'num' }, fmtNum(u.ips || 0)),
-          h('td', { class: 'muted small' }, u.last ? ago(u.last) : 'never'));
-      }), state.passwords.length ? null : h('tr', {}, h('td', { class: 'muted', colspan: 8 }, 'No passwords yet.'))))));
+    h('div', { class: 'sec' }, 'Passwords ', h('span', { class: 'n' }, 'last 7 days')), h('div', { class: 'card', style: 'overflow:auto' }, table.el));
+  return { el, crumbs: ['Passwords'], onLive() { table.set(S.state.passwords); if (Date.now() - lastDay > 30000) loadDay(); }, onState() { table.set(S.state.passwords); } };
 }
 
-async function onePassword(id) {
-  const d = await api('GET', `/admin/stats/${encodeURIComponent(id)}?range=${range}`);
-  const recent = await api('GET', `/admin/recent?limit=80&pw=${encodeURIComponent(id)}`);
-  const p = d.password, b = d.series.bucketMs;
-  const cap = 0; // a password's max file bitrate decides which files it is offered; it doesn't slow it down
-  const flags = d.flags.map(f => h('div', { class: 'banner ' + f.level }, f.text));
-  const capUse = cap ? Math.min(100, (speeds[id] || 0) / cap * 100) : 0;
-  const edit = (patch, ok) => act(() => api('PATCH', '/admin/passwords/' + id, patch), ok);
-  const nick = h('input', { value: p.nickname, style: 'width:200px', onchange: e => edit({ nickname: e.target.value }, 'Renamed') });
-  const capIn = h('input', { type: 'number', min: 0.5, step: 0.5, value: p.capMbps ?? '', placeholder: 'none', style: 'width:90px', onchange: e => edit({ capMbps: e.target.value === '' ? null : Number(e.target.value) }, 'Max file bitrate changed') });
-  const devIn = h('input', { type: 'number', min: 1, max: 100, value: p.maxDevices ?? '', placeholder: 'any', style: 'width:80px', onchange: e => edit({ maxDevices: e.target.value === '' ? null : Number(e.target.value) }, 'Device limit changed') });
-  return h('div', {},
-    h('div', { class: 'row', style: 'margin-bottom:12px' }, h('a', { href: '#passwords' }, '← Passwords'), h('span', { class: 'spacer' }),
-      h('button', { onclick: () => act(async () => { const r = await api('POST', `/admin/passwords/${id}/reset`); secretBox('New password', p.nickname, r.password); }) }, 'New password'),
-      h('button', { class: 'danger', onclick: () => { if (confirm('Delete ' + p.nickname + '? Its history is deleted too.')) act(async () => { await api('DELETE', '/admin/passwords/' + id); location.hash = 'passwords'; }, 'Deleted'); } }, 'Delete')),
-    flags,
-    h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'row' },
-      h('div', { class: 'field' }, h('label', {}, 'Nickname'), nick),
-      h('div', { class: 'field' }, h('label', {}, 'Max file bitrate (Mbps)'), capIn),
-      h('div', { class: 'field' }, h('label', {}, 'Max devices'), devIn),
-      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.enabled, onchange: e => edit({ enabled: e.target.checked }) }), 'On'),
-      h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: p.allowDownloads, onchange: e => edit({ allowDownloads: e.target.checked }) }), 'Can download'),
-      h('span', { class: 'spacer' }),
-      p.activeStreams ? h('div', {}, h('span', { class: 'pill good' }, p.activeStreams + ' streaming · ' + fmtMbps(speeds[id] || 0)), cap ? h('div', { class: 'bar', style: 'margin-top:6px' }, h('div', { style: `width:${capUse}%;background:${capUse > 90 ? 'var(--bad)' : 'var(--accent)'}` })) : null) : h('span', { class: 'muted' }, 'idle'))),
-    h('div', { class: 'grid kpis' },
-      kpi('Requests', fmtNum(d.totals.requests), null, d.series.requests), kpi('Data sent', fmtBytes(d.totals.bytes), null, d.series.bytes), kpi('Peak streams', String(d.totals.peakStreams), null, d.series.streams),
-      kpi('Devices', String(d.devices.length), 'ever seen'), kpi('IP addresses', String(d.ips.length), 'ever seen'), kpi('Last request', ago(d.totals.lastSeen), d.totals.lastSeen ? fmtDate(d.totals.lastSeen) : '')),
-    h('div', { class: 'grid two' },
-      h('div', { class: 'card' }, h('h2', {}, 'Bandwidth'), chart({ from: d.series.from, bucket: b, fmt: v => fmtMbps(v), cap, series: [{ label: 'Average', values: d.series.bytes.map(v => mbps(v, b)), color: '#2f7be5' }] })),
-      h('div', { class: 'card' }, h('h2', {}, 'Requests'), chart({ from: d.series.from, bucket: b, fmt: v => fmtNum(Math.round(v)), series: [{ label: 'Answered', values: d.series.requests, color: '#2f7be5' }, { label: 'Refused', values: d.series.denied, color: '#c8312b' }] }))),
-    h('div', { class: 'sec' }, 'Devices'), deviceList(id, d.devices),
-    h('div', { class: 'grid two', style: 'margin-top:14px' },
-      h('div', { class: 'card' }, h('h2', {}, 'IP addresses'), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'First seen'), h('th', {}, 'Last seen'), h('th', { class: 'num' }, 'Requests'))),
-        h('tbody', {}, d.ips.length ? d.ips.map(r => h('tr', {}, h('td', { class: 'mono' }, r.ip), h('td', { class: 'small muted' }, fmtDate(r.first)), h('td', { class: 'small muted' }, ago(r.last)), h('td', { class: 'num' }, fmtNum(r.requests)))) : h('tr', {}, h('td', { class: 'muted', colspan: 4 }, 'None yet.'))))),
-      h('div', { class: 'card' }, h('h2', {}, 'What it asked for'), h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Title'), h('th', { class: 'num' }, 'Times'), h('th', {}, 'Last'))),
-        h('tbody', {}, d.titles.length ? d.titles.map(t => { const m = /tt\d+/.exec(t.title); return h('tr', {}, h('td', { class: 'mono' }, m ? h('a', { href: 'https://www.imdb.com/title/' + m[0], target: '_blank', rel: 'noreferrer noopener' }, t.title) : t.title), h('td', { class: 'num' }, t.requests), h('td', { class: 'small muted' }, ago(t.last))); }) : h('tr', {}, h('td', { class: 'muted', colspan: 3 }, 'Nothing in this period.')))))),
-    h('div', { class: 'grid two', style: 'margin-top:14px' },
-      h('div', { class: 'card' }, h('h2', {}, 'By kind'), h('table', {}, h('tbody', {}, d.kinds.map(k => h('tr', {}, h('td', {}, k.kind), h('td', { class: 'num' }, fmtNum(k.requests)), h('td', { class: 'num muted' }, k.bytes ? fmtBytes(k.bytes) : '')))))),
-      h('div', { class: 'card' }, h('h2', {}, 'By result'), h('table', {}, h('tbody', {}, d.statuses.map(k => h('tr', {}, h('td', {}, h('span', { class: 'pill ' + (k.status < 300 ? 'good' : k.status < 400 ? '' : 'bad') }, k.status)), h('td', { class: 'num' }, fmtNum(k.requests)))))))),
-    h('div', { class: 'sec' }, 'Latest requests'), recentTable(recent, false));
-}
+// ---------- One password
+function pageOnePassword(id) {
+  const p0 = S.state.passwords.find(x => x.id === id);
+  if (!p0) return { el: h('div', { class: 'banner alert' }, 'That password no longer exists.'), crumbs: ['Passwords'] };
+  const edit = (patch, ok) => act(async () => { await api('PATCH', '/admin/passwords/' + id, patch); }, ok);
+  const nick = h('input', { value: p0.nickname, style: 'width:200px', onchange: e => edit({ nickname: e.target.value }, 'Renamed') });
+  const capIn = h('input', { type: 'number', min: 0.5, step: 0.5, value: p0.capMbps ?? '', placeholder: 'none', style: 'width:90px', onchange: e => edit({ capMbps: e.target.value === '' ? null : Number(e.target.value) }, 'Max file bitrate changed') });
+  const devIn = h('input', { type: 'number', min: 1, max: 100, value: p0.maxDevices ?? '', placeholder: 'any', style: 'width:80px', onchange: e => edit({ maxDevices: e.target.value === '' ? null : Number(e.target.value) }, 'Device limit changed') });
+  const onBox = h('input', { type: 'checkbox', checked: p0.enabled, onchange: e => edit({ enabled: e.target.checked }) });
+  const dlBox = h('input', { type: 'checkbox', checked: p0.allowDownloads, onchange: e => edit({ allowDownloads: e.target.checked }) });
+  const nowBox = h('span');
+  const flagsBox = h('div');
+  const live = mkLiveKpis(id);
+  const streams = mkStreamsTable(id);
+  const deviceBox = h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(360px,1fr))' });
+  const devices = new Map();
+  const ips = mkTable({ key: r => r.ip, empty: 'None yet.', cols: [{ label: 'Address', text: r => r.ip, cls: 'mono' }, { label: 'First seen', cls: 'small muted', text: r => fmtDate(r.first) }, { label: 'Last seen', cls: 'small muted', text: r => ago(r.last) }, { label: 'Requests', cls: 'num', text: r => fmtNum(r.requests) }] });
+  const lastReq = mkKpi('Last request'), devCount = mkKpi('Devices'), ipCount = mkKpi('IP addresses');
+  let insights, loadedAt = 0;
+  const events = mkTable({ key: r => r.id, cols: logCols(false), empty: 'No calls in this stretch of time.' });
+  let eventSeq = 0;
+  async function loadEvents() {
+    const w = timeline.win(), mine = ++eventSeq;
+    try { const r = await api('GET', '/admin/log?' + qs({ from: w.from, to: w.to, pw: id, limit: 100 })); if (mine === eventSeq) events.set(r.rows); } catch { /* next time */ }
+  }
+  const timeline = mkTimeline({ pw: id, onWindow: w => { insights.load(w); loadEvents(); }, onPin: () => {} });
+  insights = mkInsights({ pw: id, kpis: live.kpis });
 
-function deviceList(pwId, devices) {
-  if (!devices.length) return h('div', { class: 'card muted' }, 'No device has identified itself yet. Apps that are up to date send their device details with every call.');
-  return h('div', { class: 'grid', style: 'grid-template-columns:repeat(auto-fill,minmax(360px,1fr))' }, devices.map(dv => {
+  function deviceCard(dv) {
     const i = dv.info || {}, ex = i.extra || {};
     const fresh = Date.now() - dv.last < 10 * 60 * 1000;
     const line = (k, v) => v ? [h('div', {}, k), h('div', {}, v)] : null;
     return h('div', { class: 'card' },
       h('div', { class: 'row' }, h('b', { style: 'font-size:15px' }, deviceTitle(dv)), fresh ? h('span', { class: 'pill good' }, 'active') : null, h('span', { class: 'spacer' }),
-        h('button', { class: 'small', title: 'Frees this device’s place on the password', onclick: () => { if (confirm('Free this device’s place?')) act(() => api('DELETE', `/admin/devices/${encodeURIComponent(pwId)}/${encodeURIComponent(dv.id)}`), 'Place freed'); } }, 'Free place')),
+        h('button', { class: 'small', title: 'Frees this device\u2019s place on the password', onclick: () => { if (confirm('Free this device\u2019s place?')) act(() => api('DELETE', `/admin/devices/${encodeURIComponent(id)}/${encodeURIComponent(dv.id)}`), 'Place freed'); } }, 'Free place')),
       h('div', { class: 'muted' }, i.name || 'No name'),
-      h('div', { class: 'kv' },
-        line('System', i.os), line('Vela', i.app), line('Hardware code', i.model),
-        line('Memory', i.ram ? ramLabel(i.ram) : null), line('Storage', i.disk ? diskLabel(i.disk) : null), line('Screen', i.screen),
-        line('Processor', [i.cpu, i.cores ? i.cores + ' cores' : null].filter(Boolean).join(', ') || null),
-        line('Language', i.lang), line('Time zone', i.tz),
+      h('div', { class: 'kv' }, line('System', i.os), line('Vela', i.app), line('Hardware code', i.model), line('Memory', i.ram ? ramLabel(i.ram) : null), line('Storage', i.disk ? diskLabel(i.disk) : null), line('Screen', i.screen),
+        line('Processor', [i.cpu, i.cores ? i.cores + ' cores' : null].filter(Boolean).join(', ') || null), line('Language', i.lang), line('Time zone', i.tz),
         line('First seen', fmtDate(dv.first)), line('Last seen', ago(dv.last)), line('Requests', fmtNum(dv.requests)), line('Data', fmtBytes(dv.bytes)), line('Device ID', dv.id)),
       Object.keys(ex).length ? h('details', {}, h('summary', {}, 'More details'), h('div', { class: 'kv' }, Object.entries(ex).map(([k, v]) => [h('div', {}, k), h('div', { class: 'mono small' }, String(v))]))) : null);
-  }));
+  }
+  async function loadDetails() {
+    loadedAt = Date.now();
+    let d; try { d = await api('GET', `/admin/stats/${encodeURIComponent(id)}?range=7d`); } catch (e) { if (e.message === 'login') loginView(); return; }
+    // Only a banner whose words changed is replaced.
+    const sig = JSON.stringify(d.flags);
+    if (flagsBox.dataset.sig !== sig) { flagsBox.dataset.sig = sig; flagsBox.replaceChildren(...d.flags.map(f => h('div', { class: 'banner ' + f.level }, f.text))); }
+    lastReq.set(ago(d.totals.lastSeen), d.totals.lastSeen ? fmtDate(d.totals.lastSeen) : '');
+    devCount.set(String(d.devices.length), 'ever seen'); ipCount.set(String(d.ips.length), 'ever seen');
+    ips.set(d.ips);
+    // Device cards: a card is only rebuilt when something in it changed, and keeps its "More details" open.
+    const seen = new Set();
+    d.devices.forEach((dv, idx) => {
+      seen.add(dv.id);
+      const sigD = JSON.stringify([dv, Math.floor(Date.now() / 60000)]);
+      let c = devices.get(dv.id);
+      if (!c || c.sig !== sigD) {
+        const open = c?.el.querySelector('details')?.open;
+        const el = deviceCard(dv);
+        if (open) el.querySelector('details')?.setAttribute('open', '');
+        if (c) c.el.replaceWith(el); else deviceBox.append(el);
+        devices.set(dv.id, { el, sig: sigD });
+      }
+    });
+    for (const [k, c] of devices) if (!seen.has(k)) { c.el.remove(); devices.delete(k); }
+    deviceEmpty.style.display = d.devices.length ? 'none' : '';
+  }
+  const deviceEmpty = h('div', { class: 'card muted' }, 'No device has identified itself yet. Apps that are up to date send their device details with every call.');
+  function syncInputs() {
+    const p = S.state.passwords.find(x => x.id === id); if (!p) return;
+    const put = (inp, v) => { if (document.activeElement !== inp) inp.value = v ?? ''; };
+    put(nick, p.nickname); put(capIn, p.capMbps); put(devIn, p.maxDevices);
+    if (document.activeElement !== onBox) onBox.checked = p.enabled;
+    if (document.activeElement !== dlBox) dlBox.checked = p.allowDownloads;
+  }
+  loadDetails(); loadEvents(); insights.load(timeline.win());
+  let slow = 0;
+  const el = h('div', {},
+    h('div', { class: 'row', style: 'margin-bottom:12px' }, h('a', { href: '#passwords' }, '\u2190 Passwords'), h('span', { class: 'spacer' }),
+      h('button', { onclick: () => act(async () => { const r = await api('POST', `/admin/passwords/${id}/reset`); secretBox('New password', p0.nickname, r.password); }) }, 'New password'),
+      h('button', { class: 'danger', onclick: () => { if (confirm('Delete ' + p0.nickname + '? Its history is deleted too.')) act(async () => { await api('DELETE', '/admin/passwords/' + id); location.hash = 'passwords'; }, 'Deleted'); } }, 'Delete')),
+    flagsBox,
+    h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', {}, 'Nickname'), nick), h('div', { class: 'field' }, h('label', {}, 'Max file bitrate (Mbps)'), capIn), h('div', { class: 'field' }, h('label', {}, 'Max devices'), devIn),
+      h('label', { class: 'row' }, onBox, 'On'), h('label', { class: 'row' }, dlBox, 'Can download'), h('span', { class: 'spacer' }), nowBox)),
+    live.el, h('div', { class: 'grid kpis' }, lastReq.el, devCount.el, ipCount.el),
+    h('div', { class: 'sec' }, 'Timeline'), timeline.el,
+    h('div', { class: 'sec' }, 'Streaming now'), streams.el,
+    h('div', { class: 'sec' }, 'Devices'), deviceEmpty, deviceBox,
+    h('div', { class: 'sec' }, 'Insights'), insights.el,
+    h('div', { class: 'grid two', style: 'margin-top:14px' }, h('div', { class: 'card' }, h('h2', {}, 'IP addresses'), h('div', { class: 'scroll' }, ips.el))),
+    h('div', { class: 'sec' }, 'Calls'), h('div', { class: 'card scroll' }, events.el));
+  return {
+    el, crumbs: ['Passwords', p0.nickname],
+    onLive() {
+      live.update(); streams.update(); timeline.onLive();
+      const l = liveOf(id); nowBox.replaceChildren(l.streams ? h('span', { class: 'pill good' }, l.streams + ' streaming \u00b7 ' + fmtMbps(l.mbps)) : h('span', { class: 'muted' }, 'idle'));
+      if (timeline.following() && ++slow >= 10) { slow = 0; insights.load(timeline.win()); loadEvents(); }
+      if (Date.now() - loadedAt > 15000) loadDetails();
+    },
+    onState() { syncInputs(); timeline.redraw(); },
+  };
 }
 
-// ---------- settings
-async function settings() {
-  const s = state;
+
+// ---------- Settings (built once; rebuilt only after something is saved)
+function pageSettings() {
+  const s = S.state;
   const key = h('input', { type: 'password', placeholder: 'Real-Debrid API token', style: 'width:320px' });
   const dom = h('input', { placeholder: 'yourname.duckdns.org', value: s.https.domain || '', style: 'width:240px' }), tok = h('input', { type: 'password', placeholder: 'DuckDNS token', style: 'width:280px' });
   const test = h('input', { type: 'checkbox' });
   const pass = h('input', { type: 'password', placeholder: 'New admin password (10+ characters)', style: 'width:300px' });
   const st = s.https;
-  const stateText = { off: 'Off', issuing: 'Getting a certificate…', ready: 'On', failed: 'Failed' }[st.state];
+  const stateText = { off: 'Off', issuing: 'Getting a certificate\u2026', ready: 'On', failed: 'Failed' }[st.state];
   const days = st.expires ? Math.floor((st.expires * 1000 - Date.now()) / 86400000) : null;
-  return h('div', { class: 'grid two' },
+  const el = h('div', { class: 'grid two' },
     h('div', { class: 'card' }, h('h2', {}, 'Real-Debrid'),
       s.realDebridKeySaved ? h('div', { class: 'banner good' }, 'A key is saved. It stays on this PC, encrypted, and is never sent to Vela.') : h('div', { class: 'banner warn' }, 'No key yet: nobody can stream until one is saved.'),
       h('div', { class: 'row' }, key, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/realdebrid', { key: key.value }), 'Real-Debrid key saved') }, s.realDebridKeySaved ? 'Replace' : 'Save'),
@@ -374,20 +855,28 @@ async function settings() {
     h('div', { class: 'card' }, h('h2', {}, 'HTTPS ', h('span', { class: 'pill ' + (st.state === 'ready' ? 'good' : st.state === 'failed' ? 'bad' : '') }, stateText)),
       st.state === 'ready' ? h('div', { class: 'banner good' }, `https://${st.domain}:${s.port} works. The certificate renews itself` + (days !== null ? ` (${days} days left).` : '.') + (st.testCertificate ? ' This is a practice certificate that nothing trusts: set it up again without the practice box ticked.' : '')) : null,
       st.error ? h('div', { class: 'banner alert' }, st.error) : null,
-      h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'A free certificate from Let’s Encrypt for your DuckDNS name. It needs only your DuckDNS token, no extra ports. The token is stored encrypted on this PC.'),
+      h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'A free certificate from Let\u2019s Encrypt for your DuckDNS name. It needs only your DuckDNS token, no extra ports. The token is stored encrypted on this PC.'),
       h('div', { class: 'row' }, dom, tok, h('label', { class: 'row' }, test, 'Practice certificate'),
-        h('button', { class: 'primary', disabled: st.state === 'issuing', onclick: () => act(() => api('PUT', '/admin/https', { domain: dom.value, token: tok.value, staging: test.checked }), 'Asking Let’s Encrypt (about a minute)') }, 'Get certificate'),
+        h('button', { class: 'primary', disabled: st.state === 'issuing', onclick: () => act(() => api('PUT', '/admin/https', { domain: dom.value, token: tok.value, staging: test.checked }), 'Asking Let\u2019s Encrypt (about a minute)') }, 'Get certificate'),
         st.state !== 'off' ? h('button', { class: 'danger', onclick: () => { if (confirm('Turn HTTPS off and forget the certificate and token?')) act(() => api('DELETE', '/admin/https'), 'HTTPS is off'); } }, 'Remove') : null)),
     h('div', { class: 'card' }, h('h2', {}, 'This admin page'),
-      h('div', { class: 'banner ' + (s.adminPasswordSet ? 'good' : 'warn') }, s.adminPasswordSet ? 'An admin password is set. Other devices on the home network sign in with it.' : 'No admin password yet: other devices can’t use this page until you set one.'),
+      h('div', { class: 'banner ' + (s.adminPasswordSet ? 'good' : 'warn') }, s.adminPasswordSet ? 'An admin password is set. Other devices on the home network sign in with it.' : 'No admin password yet: other devices can\u2019t use this page until you set one.'),
       h('div', { class: 'row' }, pass, h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/password', { password: pass.value }), 'Admin password set') }, s.adminPasswordSet ? 'Change' : 'Set')),
       h('label', { class: 'row', style: 'margin-top:14px' }, h('input', { type: 'checkbox', checked: s.adminRemote, onchange: e => act(() => api('PUT', '/admin/remote', { enabled: e.target.checked }), e.target.checked ? 'The admin page now answers from anywhere, over HTTPS' : 'The admin page is for the home network only') }), 'Allow from anywhere (needs HTTPS and an admin password)'),
       h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Off: only this PC and the home network can open this page.')),
-    tunnelCard(s),
-    updateCard(s),
+    tunnelCard(s), updateCard(s),
     h('div', { class: 'card' }, h('h2', {}, 'About'),
       h('div', { class: 'kv' }, h('div', {}, 'Version'), h('div', {}, s.version), h('div', {}, 'Port'), h('div', {}, String(s.port)), h('div', {}, 'This page is at'), h('div', { class: 'mono' }, location.origin + '/admin'),
-        h('div', {}, 'Recorded'), h('div', {}, 'Every call for 30 days, bandwidth for a year, kept on this PC.'))));
+        h('div', {}, 'Recorded'), h('div', {}, 'Every call for 30 days, bandwidth second by second for 2 days and by the minute for a year, kept on this PC.'))));
+  const sig = () => JSON.stringify([S.state.https, S.state.realDebridKeySaved, S.state.adminPasswordSet, S.state.adminRemote, S.state.tunnelLimitMbps]);
+  const first = sig();
+  return {
+    el, crumbs: ['Settings'], rebuildOnAction: true,
+    // The certificate takes a minute to arrive: show it when it does, unless something is being typed.
+    onState() {
+      if (sig() !== first && !el.contains(document.activeElement)) rebuild();
+    },
+  };
 }
 
 // ---------- the whole tunnel's bandwidth
@@ -427,12 +916,12 @@ function updateCard(s) {
   };
   install.onclick = () => guard(async () => {
     if (!file.files[0]) throw new Error('Choose an update file first (it ends in .velaupdate).');
-    const live = state.passwords.reduce((a, p) => a + p.activeStreams, 0);
+    const live = S.live?.openStreams || 0;
     if (live && !confirm(live + ' stream' + (live > 1 ? 's are' : ' is') + ' playing. They will be cut for a few seconds while the tunnel restarts. Install anyway?')) { install.disabled = false; return; }
     say('Uploading and checking the update (this can take half a minute)...');
     const done = await post('/admin/update' + (older.checked ? '?allowOlder=true' : ''));
     say('Version ' + done.version + ' is installed. The tunnel is restarting; this page reloads when it is back.', 'good');
-    if (!(await waitForRestart(done.version))) say('The tunnel hasn’t come back in 90 seconds. Look at the laptop: a new window should have opened.', 'warn');
+    if (!(await waitForRestart(done.version))) say('The tunnel hasn\u2019t come back in 90 seconds. Look at the laptop: a new window should have opened.', 'warn');
   });
   const rollback = s.update?.rollbackAvailable ? h('button', { class: 'danger', onclick: () => guard(async () => {
     if (!confirm('Go back to the previous version?')) { install.disabled = false; return; }
@@ -440,60 +929,107 @@ function updateCard(s) {
   }) }, 'Go back to the previous version') : null;
   return h('div', { class: 'card' }, h('h2', {}, 'Software update'),
     h('div', { class: 'kv' }, h('div', {}, 'Installed'), h('div', {}, 'Version ' + s.version)),
-    h('div', { class: 'muted small', style: 'margin:8px 0' }, 'Updates are files ending in .velaupdate, made on the PC the tunnel is built on. The tunnel only installs ones signed with the owner’s key, so being signed in here is not enough to put anything else on this computer. It starts the new version, which keeps your passwords, key, certificate and history.'),
+    h('div', { class: 'muted small', style: 'margin:8px 0' }, 'Updates are files ending in .velaupdate, made on the PC the tunnel is built on. The tunnel only installs ones signed with the owner\u2019s key, so being signed in here is not enough to put anything else on this computer. It starts the new version, which keeps your passwords, key, certificate and history.'),
     h('div', { class: 'row' }, file, h('label', { class: 'row small' }, older, 'allow an older version'), install, rollback),
     status);
 }
 
 // ---------- login
 function loginView() {
+  stopTicks();
   const pw = h('input', { type: 'password', placeholder: 'Admin password', autofocus: true });
   const err = h('div', { class: 'banner alert', style: 'display:none' });
   const go = async () => {
-    try { await fetch('/admin/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vela-admin': '1' }, body: JSON.stringify({ password: pw.value }), credentials: 'same-origin' }).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'Couldn’t sign in'); });
+    try { await fetch('/admin/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vela-admin': '1' }, body: JSON.stringify({ password: pw.value }), credentials: 'same-origin' }).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error?.message || 'Couldn\u2019t sign in'); });
       loggedOut = null; await boot(); } catch (e) { err.textContent = e.message; err.style.display = 'block'; }
   };
   pw.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  shell = null; current = null;
   $app.replaceChildren(h('div', { class: 'center' }, h('div', { class: 'card' }, h('h1', { style: 'margin:0 0 4px;font-size:18px' }, 'Vela Tunnel'),
     h('div', { class: 'muted' }, loggedOut || 'Sign in to the admin page.'), pw, err, h('button', { class: 'primary', style: 'width:100%', onclick: go }, 'Sign in'))));
 }
 
-// ---------- shell
-async function render() {
-  if (busy) return; busy = true;
+// ---------- the frame around the pages: built once; only the page inside it changes
+let shell = null, current = null, tickN = 0, ticking = false, timer = null;
+async function refreshState() { S.state = await api('GET', '/admin/state'); }
+
+function buildShell() {
+  const ICONS = {
+    overview: 'M3 13h4v7H3zM10 4h4v16h-4zM17 9h4v11h-4z', log: 'M4 6h16M4 12h16M4 18h10', passwords: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
+    settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  };
+  const link = (k, t) => h('a', { href: '#' + k, class: 'nav', 'data-k': k }, h('svg:svg', { viewBox: '0 0 24 24' }, h('svg:path', { d: ICONS[k] })), t);
+  const side = h('aside', { class: 'side' }, h('div', { class: 'brand' }, h('i', {}, 'V'), 'Vela Tunnel'),
+    link('overview', 'Overview'), link('log', 'Log'), h('div', { class: 'group' }, 'Manage'), link('passwords', 'Passwords'), link('settings', 'Settings'),
+    h('div', { class: 'foot' }, 'Version ' + S.state.version + ' \u00b7 port ' + S.state.port));
+  const crumbs = h('div', { class: 'crumbs' });
+  const https = h('span', { class: 'pill' }, 'HTTP');
+  const dot = h('span', { class: 'live-dot on' });
+  const pause = h('button', { title: 'Stop the numbers moving, to look at something', onclick: () => { S.paused = !S.paused; setConn(true); } }, dot, h('span', {}, 'Pause'));
+  const main = h('main');
+  const top = h('div', { class: 'topbar' }, crumbs, h('span', { class: 'spacer' }), https, pause);
+  $app.replaceChildren(h('div', { class: 'layout' }, side, h('div', { class: 'content' }, top, main)));
+  return { side, crumbs, https, dot, pause, main };
+}
+function setConn(ok) {
+  if (!shell) return;
+  shell.dot.classList.toggle('on', ok && !S.paused);
+  shell.pause.lastChild.textContent = S.paused ? 'Resume' : ok ? 'Pause' : 'Reconnecting\u2026';
+  shell.pause.title = S.paused ? 'The numbers are stopped. Click to carry on.' : 'Stop the numbers moving, to look at something';
+}
+
+function route() { const hash = location.hash.slice(1); if (hash.startsWith('pw/')) return { page: 'pw', id: hash.slice(3) }; return { page: hash || 'overview' }; }
+function mount() {
+  if (!shell) return;
+  const r = route();
+  current?.destroy?.();
+  const make = { overview: pageOverview, log: pageLog, passwords: pagePasswords, settings: pageSettings };
+  current = r.page === 'pw' ? pageOnePassword(r.id) : (make[r.page] || pageOverview)();
+  shell.main.replaceChildren(current.el);
+  const crumbs = current.crumbs || [];
+  shell.crumbs.replaceChildren(h('span', {}, 'Vela Tunnel'), ...crumbs.flatMap((c, i) => [h('span', { class: 'sep' }, '/'), i === crumbs.length - 1 ? h('b', {}, c) : (c === 'Passwords' ? h('a', { href: '#passwords' }, c) : h('span', {}, c))]));
+  const here = r.page === 'pw' ? 'passwords' : (make[r.page] ? r.page : 'overview');
+  shell.side.querySelectorAll('a.nav').forEach(a => a.classList.toggle('on', a.dataset.k === here));
+  shell.https.textContent = S.state.https.state === 'ready' ? 'HTTPS' : 'HTTP';
+  shell.https.className = 'pill' + (S.state.https.state === 'ready' ? ' good' : '');
+  window.scrollTo(0, 0);
+}
+/// After something was saved on a page that shows its settings: build it again, and stay where it was scrolled to.
+function rebuild() { const y = window.scrollY; mount(); window.scrollTo(0, y); }
+
+async function act(fn, done) {
   try {
-    const r = route(); tab = r.page;
-    const body = r.page === 'pw' ? await onePassword(r.id) : r.page === 'passwords' ? await passwords() : r.page === 'settings' ? await settings() : await overview();
-    const ICONS = { overview: 'M3 13h4v7H3zM10 4h4v16h-4zM17 9h4v11h-4z', passwords: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z', settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z' };
-    const titles = { overview: 'Overview', passwords: 'Passwords', settings: 'Settings', pw: 'Passwords' };
-    const link = (k, t) => h('a', { href: '#' + k, class: 'nav' + ((tab === k || (tab === 'pw' && k === 'passwords')) ? ' on' : '') }, h('svg:svg', { viewBox: '0 0 24 24' }, h('svg:path', { d: ICONS[k] })), t);
-    const side = h('aside', { class: 'side' }, h('div', { class: 'brand' }, h('i', {}, 'V'), 'Vela Tunnel'),
-      link('overview', 'Overview'), h('div', { class: 'group' }, 'Manage'), link('passwords', 'Passwords'), link('settings', 'Settings'),
-      h('div', { class: 'foot' }, 'Version ' + state.version + ' \u00b7 port ' + state.port));
-    const here = tab === 'pw' ? (state.passwords.find(p => p.id === r.id)?.nickname || 'Password') : null;
-    const crumbs = h('div', { class: 'crumbs' }, h('span', {}, 'Vela Tunnel'), h('span', { class: 'sep' }, '/'), here ? [h('a', { href: '#passwords' }, 'Passwords'), h('span', { class: 'sep' }, '/'), h('b', {}, here)] : h('b', {}, titles[tab] || 'Overview'));
-    const https = state.https.state === 'ready' ? h('span', { class: 'pill good' }, 'HTTPS') : h('span', { class: 'pill' }, 'HTTP');
-    const top = h('div', { class: 'topbar' }, crumbs, h('span', { class: 'spacer' }), https, tab === 'settings' ? null : rangePicker(),
-      h('button', { title: 'Refresh', onclick: () => render() }, 'Refresh'));
-    $app.replaceChildren(h('div', { class: 'layout' }, side, h('div', { class: 'content' }, top, h('main', {}, body))));
-  } catch (e) { if (e.message === 'login') loginView(); else $app.replaceChildren(h('main', {}, h('div', { class: 'banner alert' }, e.message))); }
-  finally { busy = false; }
+    await fn(); if (done) flash(done);
+    await refreshState();
+    if (current?.rebuildOnAction) rebuild(); else current?.onState?.();
+  } catch (e) { if (e.message !== 'login') flash(e.message, 'alert'); else loginView(); }
 }
-async function boot() { try { await refreshState(); await render(); } catch (e) { if (e.message === 'login') loginView(); else $app.replaceChildren(h('main', {}, h('div', { class: 'banner alert' }, e.message))); } }
-window.addEventListener('hashchange', render);
-boot();
-// Live numbers: speeds every 2 s, charts and tables every 10 s. A page being typed into is left alone.
-function busyHere() {
-  const a = document.activeElement;
-  if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName) && a.closest('main')) return true;
-  return !!document.querySelector('.modal') || !!document.querySelector('.chart:hover');
-}
+
+// ---------- the clock: numbers every second, the passwords and settings every five
 async function tick() {
-  if (document.visibilityState !== 'visible' || loggedOut) return;
-  try { await refreshState(); } catch { return; /* signed out: the next refresh shows it */ }
-  if (!busyHere()) await render();
+  if (ticking || !shell || document.visibilityState !== 'visible' || loggedOut || S.paused) return;
+  ticking = true;
+  try {
+    try {
+      S.live = await api('GET', '/admin/live');
+      S.ring.push(S.live.mbps); if (S.ring.length > 120) S.ring.shift();
+      setConn(true);
+    } catch (e) { if (e.message === 'login') { loginView(); return; } setConn(false); return; }
+    if (tickN++ % 5 === 0) { try { await refreshState(); current?.onState?.(); } catch (e) { if (e.message === 'login') { loginView(); return; } } }
+    current?.onLive?.();
+  } finally { ticking = false; }
 }
-setInterval(tick, 1000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });</script>
+function stopTicks() { clearInterval(timer); timer = null; }
+async function boot() {
+  try { await refreshState(); S.live = await api('GET', '/admin/live'); }
+  catch (e) { if (e.message === 'login') return loginView(); $app.replaceChildren(h('main', {}, h('div', { class: 'banner alert' }, e.message))); return; }
+  shell = buildShell(); mount();
+  stopTicks(); timer = setInterval(tick, 1000);
+}
+window.addEventListener('hashchange', mount);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tick(); });
+boot();
+
+</script>
 </body>
 </html>

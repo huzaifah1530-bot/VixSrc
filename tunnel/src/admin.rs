@@ -11,7 +11,7 @@
 //!   - The `Host` must be an IP address, `localhost`, a one-word name or the tunnel's own HTTPS name, which
 //!     stops a web page from reaching the admin page through a name it controls (DNS rebinding).
 
-use crate::analytics::Span;
+use crate::analytics::{LogFilter, Span};
 use crate::config::{PasswordEntry, now};
 use crate::server::{ApiError, AppState, Scheme, request_host};
 use crate::update;
@@ -39,6 +39,10 @@ pub fn routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/admin/stats", get(stats))
         .route("/admin/stats/{id}", get(stats_for))
         .route("/admin/recent", get(recent))
+        .route("/admin/live", get(live))
+        .route("/admin/series", get(series))
+        .route("/admin/insights", get(insights))
+        .route("/admin/log", get(log))
         .route("/admin/passwords", post(add_password))
         .route("/admin/passwords/{id}", patch(update_password).delete(remove_password))
         .route("/admin/passwords/{id}/reset", post(reset_password))
@@ -224,6 +228,91 @@ async fn stats_for(State(s): State<Arc<AppState>>, Path(id): Path<String>, Query
 async fn recent(State(s): State<Arc<AppState>>, Query(q): Query<RangeQuery>) -> Result<Json<Value>, ApiError> {
     let analytics = s.analytics.clone();
     let value = tokio::task::spawn_blocking(move || analytics.recent(q.pw.as_deref(), q.limit.unwrap_or(100))).await.map_err(|e| bad(e.into()))?;
+    Ok(Json(value))
+}
+
+/// What is happening right now: the last second of traffic (in total and for each password) and every video stream
+/// that is open, with its own speed. The page asks for this every second.
+async fn live(State(s): State<Arc<AppState>>) -> Json<Value> {
+    let moment = s.moment();
+    let mbps = |bytes: u64| bytes as f64 * 8.0 / 1e6;
+    // A second that is more than a few old means the sampler hasn't run (the tunnel just started).
+    let fresh = crate::analytics::now_ms() - moment.ts < 4000;
+    let by_pw: Map<String, Value> = if fresh {
+        moment.by_pw.iter().map(|(id, bytes, streams)| (id.clone(), json!({ "mbps": mbps(*bytes), "streams": streams }))).collect()
+    } else {
+        Map::new()
+    };
+    let streams: Vec<Value> = s.live_streams().iter().map(|l| json!({
+        "id": l.id, "pw": l.pw, "device": l.device, "deviceLabel": l.device_label, "ip": l.ip, "file": l.file,
+        "startedAt": l.started_at, "bytes": l.bytes.load(Ordering::Relaxed), "mbps": mbps(l.rate.load(Ordering::Relaxed)),
+        "firstByteMs": l.first_byte_ms, "upWaitMs": l.upstream_wait_ms.load(Ordering::Relaxed), "clientWaitMs": l.client_wait_ms.load(Ordering::Relaxed),
+    })).collect();
+    Json(json!({
+        "now": crate::analytics::now_ms(), "mbps": if fresh { mbps(moment.bytes) } else { 0.0 }, "openStreams": streams.len(),
+        "byPw": by_pw, "streams": streams, "limitMbps": s.store.tunnel_limit_mbps(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct WindowQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+    /// Bar width in milliseconds.
+    bucket: Option<i64>,
+    pw: Option<String>,
+    #[serde(default)]
+    split: bool,
+    /// What the browser says: minutes UTC is ahead of local time.
+    tz: Option<i64>,
+}
+
+fn window_of(q: &WindowQuery) -> Span {
+    let to = q.to.unwrap_or_else(crate::analytics::now_ms);
+    Span::window(q.from.unwrap_or(to - 300_000), to, q.bucket.unwrap_or(1000))
+}
+
+/// Bandwidth, streams, requests and timings for any stretch of time, as bars of any width (never finer than what is
+/// kept). The timeline asks for this as it is dragged back through time.
+async fn series(State(s): State<Arc<AppState>>, Query(q): Query<WindowQuery>) -> Result<Json<Value>, ApiError> {
+    let span = window_of(&q);
+    let analytics = s.analytics.clone();
+    let (pw, split) = (q.pw.clone(), q.split);
+    let value = tokio::task::spawn_blocking(move || analytics.series_split(span, pw.as_deref(), split)).await.map_err(|e| bad(e.into()))?;
+    Ok(Json(value))
+}
+
+/// Peak and typical speeds, how long Real-Debrid took, where streams waited, busy hours, and top lists.
+async fn insights(State(s): State<Arc<AppState>>, Query(q): Query<WindowQuery>) -> Result<Json<Value>, ApiError> {
+    let span = window_of(&q);
+    let analytics = s.analytics.clone();
+    let (pw, tz) = (q.pw.clone(), q.tz.unwrap_or(0).clamp(-14 * 60, 14 * 60));
+    let value = tokio::task::spawn_blocking(move || analytics.insights(span, pw.as_deref(), tz)).await.map_err(|e| bad(e.into()))?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    before: Option<i64>,
+    from: Option<i64>,
+    to: Option<i64>,
+    pw: Option<String>,
+    device: Option<String>,
+    ip: Option<String>,
+    kind: Option<String>,
+    status: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+/// The request log, filtered and paged.
+async fn log(State(s): State<Arc<AppState>>, Query(q): Query<LogQuery>) -> Result<Json<Value>, ApiError> {
+    let filter = LogFilter {
+        before: q.before, from: q.from, to: q.to, pw: q.pw, device: q.device, ip: q.ip, kind: q.kind, status: q.status, q: q.q,
+        limit: q.limit.unwrap_or(100),
+    };
+    let analytics = s.analytics.clone();
+    let value = tokio::task::spawn_blocking(move || analytics.log(&filter)).await.map_err(|e| bad(e.into()))?;
     Ok(Json(value))
 }
 

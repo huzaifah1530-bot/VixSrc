@@ -133,6 +133,21 @@ test('remembered sources and custom intros merge per title, newest wins', () => 
   assert.deepEqual(mergeDocs(phone, pc), m)
 })
 
+test('a title kept on "recommended" merges like any other choice, and ties break the same way on every device', () => {
+  const server = 'https://torrentio.strem.fun'
+  const specific = doc({ sourcePrefs: [{ key: 'tv:1', server, name: '1080p · WEB', release: 'a-CAKES', at: 10 }] })
+  const recommended = doc({ sourcePrefs: [{ key: 'tv:1', server, name: '1080p · WEB', release: 'a-CAKES', recommended: true, at: 20 }] })
+  assert.equal(mergeDocs(specific, recommended).sourcePrefs[0].recommended, true)
+  // Going back to a particular file is a newer choice that drops the flag.
+  const back = doc({ sourcePrefs: [{ key: 'tv:1', server, name: '1080p · WEB', release: 'a-CAKES', at: 30 }] })
+  assert.equal(mergeDocs(recommended, back).sourcePrefs[0].recommended, undefined)
+  // Same time on two devices: the same winner whichever way round they are merged.
+  const a = doc({ sourcePrefs: [{ key: 'tv:1', server, name: '1080p · WEB', release: 'a-CAKES', at: 40 }] })
+  const b = doc({ sourcePrefs: [{ key: 'tv:1', server, name: '1080p · WEB', release: 'a-CAKES', recommended: true, at: 40 }] })
+  assert.deepEqual(mergeDocs(a, b), mergeDocs(b, a))
+  assert.equal(validateDoc({ ...recommended, sourcePrefs: [{ ...recommended.sourcePrefs[0], recommended: 'yes' as unknown as boolean }] }), null)
+  assert.notEqual(validateDoc(recommended), null)
+})
 test('new lists and settings survive validation; older docs without them still validate', () => {
   const full = doc({
     settings: { autoSkipIntro: { v: true, at: 1 }, captionScale: { v: 1.3, at: 1 }, rotateClockwise: { v: false, at: 1 } },

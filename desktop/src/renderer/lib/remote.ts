@@ -6,6 +6,7 @@ import { usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { imageUrl, itemKey, tmdb, type TvDetails } from '@/lib/tmdb'
 import { seasonsOf } from '@/features/details/actions'
+import { tvSchedule } from './schedule'
 import { canonicalItem } from './sync'
 import { useLibrary } from '@/stores/library'
 
@@ -171,14 +172,14 @@ export async function runCommand(cmd: Record<string, unknown>): Promise<string |
       window.vela.showMainWindow()
       if (item.type === 'movie') { usePlayer.getState().playTmdb(item, null, idx); return null }
       if (!isInt(cmd.season) || !isInt(cmd.episode)) return 'missing episode'
-      const d = await tmdb<TvDetails>(`/tv/${item.tmdbId}`)
+      const [d, schedule] = await Promise.all([tmdb<TvDetails>(`/tv/${item.tmdbId}`), tvSchedule(item.tmdbId)])
       let season = cmd.season as number, episode = cmd.episode as number
       let title = typeof cmd.episodeTitle === 'string' ? cmd.episodeTitle.slice(0, 300) : null
       // "Resume" from the phone: if this PC watched the show more recently,
       // its episode wins over the phone's (possibly not-yet-synced) one.
       const mine = cmd.resume === true ? newerLocalResume(item) : null
       if (mine) { season = mine.resumeSeason!; episode = mine.resumeEpisode!; title = mine.resumeTitle ?? null }
-      usePlayer.getState().playTmdb(item, { seasons: seasonsOf(d), season, episode, episodeTitle: title }, idx)
+      usePlayer.getState().playTmdb(item, { seasons: seasonsOf(d, schedule), season, episode, episodeTitle: title }, idx)
       return null
     }
     case 'play-anime': {

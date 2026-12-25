@@ -50,6 +50,40 @@ pub struct Stat {
     pub active: AtomicU32,
 }
 
+/// A video stream that is open right now, for the admin page's "Streaming now" list.
+pub struct LiveStream {
+    pub id: u64,
+    pub pw: String,
+    pub device: Option<String>,
+    /// The device's own name or model, when it has told the tunnel.
+    pub device_label: Option<String>,
+    pub ip: String,
+    pub file: String,
+    pub started_at: i64,
+    pub started: Instant,
+    pub bytes: AtomicU64,
+    /// How long Real-Debrid took to start answering.
+    pub first_byte_ms: u64,
+    /// Time spent waiting for Real-Debrid's next chunk, and for the client to take the previous one.
+    pub upstream_wait_ms: AtomicU64,
+    pub client_wait_ms: AtomicU64,
+    /// When the last chunk went to the client, in milliseconds since `started`.
+    pub last_yield_ms: AtomicU64,
+    /// Bytes sent in the last full second (set by the sampler).
+    pub rate: AtomicU64,
+    prev_bytes: AtomicU64,
+}
+
+/// The last second of traffic, which the admin page shows as the current speed.
+#[derive(Clone, Default)]
+pub struct Moment {
+    pub ts: i64,
+    pub bytes: u64,
+    pub streams: u32,
+    /// Bytes and open streams for each password that did anything in that second.
+    pub by_pw: Vec<(String, u64, u32)>,
+}
+
 /// Whether a request arrived over HTTPS or plain HTTP (links the tunnel hands out must use the same).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scheme {
@@ -79,6 +113,11 @@ pub struct AppState {
     limiter: Arc<Limiter>,
     stats: Mutex<HashMap<String, Arc<Stat>>>,
     failures: Mutex<HashMap<IpAddr, (u32, Instant)>>,
+    /// The video streams open right now.
+    live: Mutex<HashMap<u64, Arc<LiveStream>>>,
+    next_stream: AtomicU64,
+    /// The last second of traffic.
+    moment: Mutex<Moment>,
 }
 
 pub struct ApiError {
@@ -121,7 +160,20 @@ impl AppState {
         let https = Https::load(store.dir());
         let analytics = Analytics::open(&store.dir().join("analytics.db"))?;
         let limiter = Arc::new(Limiter::new(store.tunnel_limit_mbps()));
-        Ok(Arc::new(AppState { https, analytics, update, store, up, limiter, stats: Mutex::default(), failures: Mutex::default() }))
+        Ok(Arc::new(AppState {
+            https, analytics, update, store, up, limiter, stats: Mutex::default(), failures: Mutex::default(),
+            live: Mutex::default(), next_stream: AtomicU64::new(1), moment: Mutex::default(),
+        }))
+    }
+    /// The streams open right now, newest first.
+    pub fn live_streams(&self) -> Vec<Arc<LiveStream>> {
+        let mut all: Vec<Arc<LiveStream>> = self.live.lock().unwrap().values().cloned().collect();
+        all.sort_by(|a, b| b.started_at.cmp(&a.started_at).then(b.id.cmp(&a.id)));
+        all
+    }
+    /// The last second of traffic.
+    pub fn moment(&self) -> Moment {
+        self.moment.lock().unwrap().clone()
     }
 
     /// The bucket every stream draws from.
@@ -165,7 +217,7 @@ impl AppState {
 
     /// Writes down a call that was refused.
     fn refused(&self, pw: &str, device: Option<String>, ip: IpAddr, e: ApiError) -> ApiError {
-        self.analytics.request(Logged { ts: now_ms(), pw: pw.to_string(), device, ip: ip.to_string(), kind: "denied", detail: Some(e.code.to_string()), status: e.status.as_u16(), bytes: 0, ms: 0 });
+        self.analytics.request(Logged { ts: now_ms(), pw: pw.to_string(), device, ip: ip.to_string(), kind: "denied", detail: Some(e.code.to_string()), status: e.status.as_u16(), ..Default::default() });
         e
     }
 
@@ -213,7 +265,7 @@ impl AppState {
     fn log(&self, who: &Authed, ip: IpAddr, kind: &'static str, detail: Option<String>, status: u16, bytes: u64, started: Instant) {
         let ms = started.elapsed().as_millis() as u64;
         self.analytics.request(Logged {
-            ts: now_ms() - ms as i64, pw: who.entry.id.clone(), device: who.device.clone(), ip: ip.to_string(), kind, detail, status, bytes, ms,
+            ts: now_ms() - ms as i64, pw: who.entry.id.clone(), device: who.device.clone(), ip: ip.to_string(), kind, detail, status, bytes, ms, ..Default::default()
         });
     }
 
@@ -234,22 +286,36 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Every ten seconds: how many bytes each password sent and how many streams it had open. The bandwidth graphs
-/// are drawn from these.
+/// Every second: how many bytes each password sent and how many streams it had open (only when something was going
+/// on). The bandwidth graphs are drawn from these, and so is the speed the admin page shows right now.
 async fn sampler(state: Arc<AppState>) {
     let mut last: HashMap<String, u64> = HashMap::new();
-    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        // One time for the whole second, so what the passwords sent adds up.
+        let ts = now_ms() / 1000 * 1000;
+        let mut moment = Moment { ts, ..Default::default() };
         for entry in state.store.list() {
             let stat = state.stat(&entry.id);
             let total = stat.bytes.load(Ordering::Relaxed);
             let delta = total.saturating_sub(last.insert(entry.id.clone(), total).unwrap_or(0));
             let streams = stat.active.load(Ordering::Relaxed);
             if delta > 0 || streams > 0 {
-                state.analytics.sample(&entry.id, delta, streams);
+                state.analytics.sample_at(ts, &entry.id, delta, streams);
+                moment.bytes += delta;
+                moment.streams += streams;
+                moment.by_pw.push((entry.id.clone(), delta, streams));
             }
         }
+        // Each open stream's own speed over the last second.
+        for stream in state.live_streams() {
+            let now = stream.bytes.load(Ordering::Relaxed);
+            let before = stream.prev_bytes.swap(now, Ordering::Relaxed);
+            stream.rate.store(now.saturating_sub(before), Ordering::Relaxed);
+        }
+        *state.moment.lock().unwrap() = moment;
     }
 }
 
@@ -466,26 +532,24 @@ async fn real_debrid(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectI
     finish(&s, &who, addr.ip(), "rd", detail, started, outcome)
 }
 
-/// Counts a stream while it is open, and writes it down when it ends (how much it sent and for how long).
+/// Counts a stream while it is open, lists it for the admin page, and writes it down when it ends (how much it sent,
+/// for how long, and where it lost time).
 struct OpenStream {
     stat: Arc<Stat>,
-    analytics: Arc<Analytics>,
-    pw: String,
-    device: Option<String>,
-    ip: String,
-    detail: String,
+    state: Arc<AppState>,
+    live: Arc<LiveStream>,
     status: u16,
-    started: Instant,
-    started_at: i64,
-    bytes: AtomicU64,
 }
 
 impl Drop for OpenStream {
     fn drop(&mut self) {
         self.stat.active.fetch_sub(1, Ordering::Relaxed);
-        self.analytics.request(Logged {
-            ts: self.started_at, pw: self.pw.clone(), device: self.device.take(), ip: self.ip.clone(), kind: "media",
-            detail: Some(self.detail.clone()), status: self.status, bytes: self.bytes.load(Ordering::Relaxed), ms: self.started.elapsed().as_millis() as u64,
+        self.state.live.lock().unwrap().remove(&self.live.id);
+        let l = &self.live;
+        self.state.analytics.request(Logged {
+            ts: l.started_at, pw: l.pw.clone(), device: l.device.clone(), ip: l.ip.clone(), kind: "media",
+            detail: Some(l.file.clone()), status: self.status, bytes: l.bytes.load(Ordering::Relaxed), ms: l.started.elapsed().as_millis() as u64,
+            first_byte_ms: l.first_byte_ms, up_wait_ms: l.upstream_wait_ms.load(Ordering::Relaxed), client_wait_ms: l.client_wait_ms.load(Ordering::Relaxed),
         });
     }
 }
@@ -510,6 +574,7 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
         .ok_or_else(|| fail(ApiError::new(StatusCode::FORBIDDEN, "password_disabled", "This password has been turned off.")))?;
     let head = *method == Method::HEAD;
     let upstream = s.up.open_media(&claims.u, head, headers).await.map_err(|e| fail(e.into()))?;
+    let answered_in = started.elapsed();
     let status = upstream.status();
     if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
         return Err(fail(ApiError::new(StatusCode::GONE, "link_expired", "Real-Debrid no longer has this link. Open the title again.")));
@@ -528,23 +593,37 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     // The link itself is the credential (no cookies), so a page's player may read it.
     builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*").header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-length, content-range, accept-ranges");
     if head || status == StatusCode::RANGE_NOT_SATISFIABLE {
-        s.analytics.request(Logged { ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind: "media", detail: Some(name), status: status.as_u16(), bytes: 0, ms: started.elapsed().as_millis() as u64 });
+        s.analytics.request(Logged { ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind: "media", detail: Some(name), status: status.as_u16(), ms: started.elapsed().as_millis() as u64, first_byte_ms: answered_in.as_millis() as u64, ..Default::default() });
         return Ok(builder.body(Body::empty()).expect("response"));
     }
 
     let limiter = s.limiter();
     let stat = s.stat(&entry.id);
     stat.active.fetch_add(1, Ordering::Relaxed);
-    let guard = OpenStream {
-        stat: stat.clone(), analytics: s.analytics.clone(), pw: entry.id.clone(), device, ip: ip.to_string(), detail: name,
-        status: status.as_u16(), started, started_at, bytes: AtomicU64::new(0),
-    };
+    let device_label = device.as_deref().and_then(|d| s.analytics.device_label(&entry.id, d));
+    let live = Arc::new(LiveStream {
+        id: s.next_stream.fetch_add(1, Ordering::Relaxed), pw: entry.id.clone(), device, device_label, ip: ip.to_string(), file: name,
+        started_at, started, bytes: AtomicU64::new(0), first_byte_ms: answered_in.as_millis() as u64,
+        upstream_wait_ms: AtomicU64::new(0), client_wait_ms: AtomicU64::new(0), last_yield_ms: AtomicU64::new(0),
+        rate: AtomicU64::new(0), prev_bytes: AtomicU64::new(0),
+    });
+    s.live.lock().unwrap().insert(live.id, live.clone());
+    let guard = OpenStream { stat: stat.clone(), state: s.clone(), live, status: status.as_u16() };
     let state = s.clone();
     let id = entry.id.clone();
     let stream = futures_util::stream::unfold((Box::pin(upstream.bytes_stream()), guard), move |(mut chunks, guard)| {
         let (limiter, stat, state, id) = (limiter.clone(), stat.clone(), state.clone(), id.clone());
         async move {
+            let live = guard.live.clone();
+            // Time since the last chunk went out is the client taking it (the body is only polled when it can write).
+            let since_start = live.started.elapsed().as_millis() as u64;
+            let last = live.last_yield_ms.load(Ordering::Relaxed);
+            if last > 0 {
+                live.client_wait_ms.fetch_add(since_start.saturating_sub(last), Ordering::Relaxed);
+            }
+            let asked = Instant::now();
             let chunk = chunks.next().await?;
+            live.upstream_wait_ms.fetch_add(asked.elapsed().as_millis() as u64, Ordering::Relaxed);
             // A password turned off or deleted mid-stream ends its streams at the next chunk.
             if state.store.get(&id).is_none_or(|e| !e.enabled) {
                 return None;
@@ -552,8 +631,9 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
             if let Ok(bytes) = &chunk {
                 limiter.take(bytes.len()).await;
                 stat.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                guard.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                live.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
             }
+            live.last_yield_ms.store((live.started.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
             Some((chunk, (chunks, guard)))
         }
     });

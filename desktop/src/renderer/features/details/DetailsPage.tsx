@@ -3,6 +3,8 @@ import type { MediaItem } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { MenuButton, MenuItem, Spinner } from '@/components/Media'
 import { imageUrl, tmdb, type CastMember, type TvDetails, type TvEpisode } from '@/lib/tmdb'
+import { airedEpisodesBy, type Schedule } from '@shared/released'
+import { tvSchedule } from '@/lib/schedule'
 import { progressFraction, useIsFavorite, useLibrary } from '@/stores/library'
 import { usePlayer } from '@/stores/player'
 import { toast } from '@/stores/ui'
@@ -18,6 +20,8 @@ import { useCanDownload } from '../downloads/downloads'
 
 export function DetailsPage({ item }: { item: MediaItem }) {
   const [tv, setTv] = useState<TvDetails | null>(null)
+  // TVmaze's release dates for this show, loaded with its details; null when there are none (TMDB's dates then decide).
+  const [schedule, setSchedule] = useState<Schedule | null>(null)
   const [season, setSeason] = useState<number | null>(item.resumeSeason ?? null)
   const [episodes, setEpisodes] = useState<TvEpisode[] | null>(null)
   const [cast, setCast] = useState<CastMember[]>([])
@@ -37,10 +41,11 @@ export function DetailsPage({ item }: { item: MediaItem }) {
     setError(null)
     tmdb<{ cast: CastMember[] }>(`/${item.type}/${item.tmdbId}/credits`).then(r => live && setCast(r.cast.slice(0, 15))).catch(() => {})
     if (item.type === 'tv') {
-      tmdb<TvDetails>(`/tv/${item.tmdbId}`).then(d => {
+      Promise.all([tmdb<TvDetails>(`/tv/${item.tmdbId}`), tvSchedule(item.tmdbId)]).then(([d, dates]) => {
         if (!live) return
+        setSchedule(dates)
         setTv(d)
-        const first = seasonsOf(d)[0]?.seasonNumber ?? 1
+        const first = seasonsOf(d, dates)[0]?.seasonNumber ?? 1
         setSeason(s => s ?? recent?.resumeSeason ?? first)
       }).catch(e => live && setError((e as Error).message))
     }
@@ -49,16 +54,17 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   }, [item.tmdbId, item.type])
 
   useEffect(() => {
-    if (item.type !== 'tv' || season == null) return
+    // Not before the show's details (and TVmaze's dates with them): the list would be cut by TMDB's dates, then redone.
+    if (item.type !== 'tv' || season == null || !tv) return
     let live = true
     setEpisodes(null)
     tmdb<{ episodes: TvEpisode[] }>(`/tv/${item.tmdbId}/season/${season}`)
-      .then(r => live && setEpisodes(r.episodes ?? []))
+      .then(r => live && setEpisodes(airedEpisodesBy(r.episodes ?? [], schedule)))
       .catch(() => live && setEpisodes([]))
     return () => { live = false }
-  }, [item.tmdbId, item.type, season])
+  }, [item.tmdbId, item.type, season, schedule, tv])
 
-  const seasons = useMemo(() => (tv ? seasonsOf(tv) : []), [tv])
+  const seasons = useMemo(() => (tv ? seasonsOf(tv, schedule) : []), [tv, schedule])
   const filtered = useMemo(() => {
     const q = epQuery.trim().toLowerCase()
     return !q || !episodes ? episodes ?? [] : episodes.filter(e => String(e.episode_number) === q || e.name.toLowerCase().includes(q))

@@ -31,7 +31,7 @@ export interface SearchRec extends Rec { key: string; q: string }
 /** Custom intro times for a show (`tv:<tmdbId>` / `tv:kai:<slug>`). Missing start / end = not set. */
 export interface IntroRec extends Rec { key: string; title: string; start?: number | null; end?: number | null }
 /** The source last chosen for a movie / show (`movie:<id>` / `tv:<id>`); `server` is the server's address. */
-export interface SourcePrefRec extends Rec { key: string; server: string; name: string; release: string }
+export interface SourcePrefRec extends Rec { key: string; server: string; name: string; release: string; recommended?: boolean }
 /**
  * A download started through Vela, keyed by the torrent's hash (lower case). Real-Debrid lists the torrent itself
  * (name, progress, speed); this says which title it is, which Real-Debrid can't.
@@ -66,6 +66,8 @@ function lww<T extends Rec>(a: T, b: T, tie: (r: T) => string): T {
   return tie(a) >= tie(b) ? a : b
 }
 
+/** Same order of fields on iOS (SyncMerge.sourcePrefTie). `recommended` only adds a part when it's on, so older records tie the same. */
+export const sourcePrefTie = (r: SourcePrefRec) => `${r.server}|${r.name}|${r.release}${r.recommended ? '|recommended' : ''}`
 /** Same order of fields on iOS (SyncMerge.downloadTie). */
 export const downloadTie = (r: DownloadRec) => `${r.type}|${r.tmdbId}|${r.season ?? ''}|${(r.episodes ?? []).join(',')}|${r.title}|${r.poster}|${r.name}`
 
@@ -121,7 +123,7 @@ export function mergeDocs(a: SyncDoc, b: SyncDoc, now = Date.now()): SyncDoc {
     searches: prune(mergeList(a.searches, b.searches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
     animeSearches: prune(mergeList(a.animeSearches, b.animeSearches, r => r.key, (p, q) => lww(p, q, r => r.q)), now),
     introOverrides: prune(mergeList(a.introOverrides ?? [], b.introOverrides ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.start ?? ''}|${r.end ?? ''}|${r.title}`)), now),
-    sourcePrefs: prune(mergeList(a.sourcePrefs ?? [], b.sourcePrefs ?? [], r => r.key, (p, q) => lww(p, q, r => `${r.server}|${r.name}|${r.release}`)), now),
+    sourcePrefs: prune(mergeList(a.sourcePrefs ?? [], b.sourcePrefs ?? [], r => r.key, (p, q) => lww(p, q, sourcePrefTie)), now),
     downloads: prune(mergeList(a.downloads ?? [], b.downloads ?? [], r => r.key, (p, q) => lww(p, q, downloadTie)), now)
   }
 }
@@ -170,7 +172,7 @@ export function validateDoc(raw: unknown): SyncDoc | null {
   const search = (r: any) => s(r.key, 200) && s(r.q, 200)
   const time = (v: unknown) => v === undefined || v === null || (num(v) && (v as number) >= 0)
   const intro = (r: any) => s(r.key, 300) && s(r.title, 500) && time(r.start) && time(r.end)
-  const sourcePref = (r: any) => s(r.key, 100) && s(r.server, 500) && s(r.name, 300) && s(r.release, 1000)
+  const sourcePref = (r: any) => s(r.key, 100) && s(r.server, 500) && s(r.name, 300) && s(r.release, 1000) && (r.recommended === undefined || typeof r.recommended === 'boolean')
   const download = (r: any) => s(r.key, 100) && (r.type === 'movie' || r.type === 'tv') && s(r.tmdbId, 300) && s(r.title, 500) && s(r.poster, 500) && s(r.name, 300) &&
     (r.season === undefined || num(r.season)) && (r.episodes === undefined || (Array.isArray(r.episodes) && r.episodes.length <= 500 && r.episodes.every(num)))
   // Any malformed list rejects the whole document: a silently emptied list

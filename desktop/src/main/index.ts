@@ -17,6 +17,7 @@ import type { LinkEvent } from '@shared/link'
 import type { AnimeIdentity } from '@shared/introSkip'
 import { aniSkip, movieSkip, skipDb, skipDbAnimeId, tmdbAnimeId, tvSkip } from './skip'
 import { mergeSegmentSources } from '@shared/introSkip'
+import { tvmazeEpisodes } from './tvmaze'
 import { accountCall, accountStatus } from './account'
 import { openSystemCaptionSettings, systemCaptionStyle } from './captionStyle'
 import { cancelRead, readFeatures, segmentReaderAvailable } from './segments/reader'
@@ -177,6 +178,7 @@ function registerIpc() {
     if (!res.ok) throw new Error(`TMDB ${res.status}${json.status_message ? ' — ' + json.status_message : ''}`)
     return json
   })
+  ipcMain.handle('tvmaze:episodes', (_e, imdbId: unknown) => tvmazeEpisodes(imdbId))
   ipcMain.handle('resolve-streams', (_e, url: string) => resolveStreams(url))
   ipcMain.handle('debrid:status', () => debridStatus())
   ipcMain.handle('debrid:set-token', (_e, token: unknown) => setDebridToken(token))

@@ -1,6 +1,8 @@
 // Shared shapes between main, preload and renderer. Field names mirror the
 // iOS app's Codable models so backups move between platforms unchanged.
 
+import type { ScheduleEpisode } from './released'
+
 export type MediaType = 'movie' | 'tv'
 
 export interface MediaItem {
@@ -139,6 +141,8 @@ export interface SourcePreference {
   server: string
   name: string
   release?: string
+  /** Always play what's recommended for this connection, not one particular file. `name` and `release` stay as the file that was playing. */
+  recommended?: boolean
 }
 
 /** A file the Download page can choose: Torrentio's, including ones Real-Debrid doesn't have yet. */
@@ -278,6 +282,10 @@ export interface VelaApi {
   version: string
   tmdb(path: string, params: Record<string, string | number | undefined>, credential?: string): Promise<unknown>
   resolveStreams(pageUrl: string): Promise<ResolvedStream[]>
+  tvmaze: {
+    /** Release dates of a show's regular episodes, by IMDb id. Null when TVmaze has no answer (unknown show, offline). */
+    episodes(imdbId: string): Promise<ScheduleEpisode[] | null>
+  }
   debrid: {
     status(): Promise<DebridStatus>
     /** Checks the token with Real-Debrid, then stores it encrypted. Throws if rejected. */

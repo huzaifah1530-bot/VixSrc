@@ -11,6 +11,9 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
+import { airedEpisodesBy, airedSeasons, airedSeasonsBy, indexSchedule, isFutureDate, isOut } from '../src/shared/released'
+import { pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate } from '../src/shared/recommended'
+import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
 
@@ -108,7 +111,159 @@ function soundCases() {
   })
 }
 
-const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases() })
+// ── Source ratings ───────────────────────────────────────────────────
+/** The source list's ratings, connection estimate and recommended order (src/shared/sourceRating.ts). */
+function ratingCases() {
+  const names = [
+    '4K HDR · BluRay · HEVC · DDP · 12.4 GB · Multi-language', '4K · WEB-DL · HEVC · AAC · 9 GB', '1080p · BluRay · H.264 · AAC · 8 GB',
+    '1080p · WEB-DL · HEVC · DDP · 2 GB', '1080p · HDTV · H.264 · 3 GB', '1080p · DVDRip · AV1', '720p · WEB-DL · H.264 · AAC · 1 GB',
+    '720p · BluRay · H.264', '480p · BluRay · H.264 · 700 MB', 'Unknown quality', '1080p · WEB · H.264 · Opus · 4.5 GB'
+  ]
+  const bitrates: (number | null)[] = [null, 0.5, 2, 3.5, 4, 4.01, 6, 8, 9, 15, 15.5, 24, 40]
+  const quality = names.flatMap(name => bitrates.map(mbps => {
+    const r = rateQuality(parseSourceName(name), mbps)
+    return { name, mbps, level: r.level, estimated: r.estimated }
+  }))
+  const parsed = names.map(name => ({ name, facts: parseSourceName(name) }))
+  const networks: Network[] = ['wifi', 'cellular', 'lowdata']
+  const speedRates = [0, 0.5, 1.5, 1.51, 2, 3, 3.01, 4, 5, 5.01, 8, 10, 10.01, 15, 20, 30, 30.01, 40]
+  const speed = networks.flatMap(network => [null, ...speedRates].map(mbps => ({ network, mbps, level: rateSpeed(mbps, network) })))
+  const budget = networks.map(network => ({ network, budget: budgetMbps(network) }))
+  const fitCases: (number | null)[] = [null, 0, 1, 2, 2.01, 3, 5.4, 9.99, 10, 10.01, 40]
+  const fits = networks.flatMap(network => fitCases.map(mbps => ({ mbps, network, fits: fitsConnection(mbps, network) })))
+  const files = [
+    { name: '4K · BluRay · HEVC · AAC · 20 GB', mbps: 24, preferred: true }, { name: '4K HDR · WEB-DL · HEVC · AAC', mbps: 12 },
+    { name: '1080p · BluRay · H.264 · AAC · 8 GB', mbps: 9 }, { name: '1080p · WEB-DL · HEVC · DDP · 2 GB', mbps: 3.5 },
+    { name: '1080p · WEB-DL · H.264 · AAC', mbps: 3.5, preferred: true }, { name: '720p · WEB-DL · H.264 · 1 GB', mbps: 2 },
+    { name: '1080p · WEB-DL · H.264 · 4 GB', mbps: 5, capped: true }, { name: '1080p · WEB · H.264', mbps: null },
+  ]
+  const more = [
+    { name: '1080p · WEB-DL · HEVC · HDR · 6 GB', mbps: 7 }, { name: '4K · WEB-DL · AV1 · 7 GB', mbps: 8 },
+    { name: '4K HDR · BluRay · HEVC · 30 GB', mbps: 30 }, { name: '720p · WEB-DL · HEVC HDR', mbps: 2.5 }
+  ]
+  const all = [...files, ...more]
+  const order = networks.flatMap(network => [false, true].map(hdrDisplay => ({
+    network, hdrDisplay, order: recommendedOrder(all, { network, hdrDisplay })
+  })))
+  return { parsed, quality, speed, budget, fits, files: all, order }
+}
+// ── What is out yet ──────────────────────────────────────────────────
+/** Which titles, seasons and episodes are hidden as "not out yet" (src/shared/released.ts), on a fixed day. */
+function releasedCases() {
+  const today = '2026-06-15'
+  const dates: (string | null)[] = ['2026-06-16', '2026-06-15', '2026-06-14', '2027-01-01', '', null, '2027', '2026-6-15', 'abcd-ef-gh', '2026-06-15T00:00']
+  const titles: [string | null, string | null][] = [['2026-12-25', null], [null, '2026-07-01'], ['2020-01-01', null], ['', '2026-07-01'], ['', '2020-01-01'], [null, null], ['2026-06-15', null], ['2026-06-16', '2020-01-01']]
+  const season = (number: number, count: number, air: string | null) => ({ number, count, air })
+  const shows: { seasons: ReturnType<typeof season>[]; last: { season: number; episode: number } | null }[] = [
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 8, '2026-09-01')], last: null },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 } },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, null), season(3, 10, null)], last: { season: 2, episode: 10 } },
+    { seasons: [season(0, 3, null), season(1, 10, '2024-01-01')], last: { season: 0, episode: 1 } },
+    { seasons: [season(1, 22, null), season(2, 22, '1999-01-01')], last: null },
+    { seasons: [season(1, 4, '2026-06-15'), season(2, 4, '2026-06-16')], last: { season: 1, episode: 9 } },
+  ]
+  // TVmaze's dates (the show is open): they decide which episodes are out, TMDB's rule covers what they don't.
+  const weekly = (seasonNumber: number, first: string, count: number) => Array.from({ length: count }, (_, i) => {
+    const d = new Date(Date.UTC(+first.slice(0, 4), +first.slice(5, 7) - 1, +first.slice(8, 10) + 7 * i))
+    return { season: seasonNumber, number: i + 1, airdate: d.toISOString().slice(0, 10) }
+  })
+  type Dated = { season: number; number: number; airdate: string }
+  const scheduled: { seasons: ReturnType<typeof season>[]; last: { season: number; episode: number } | null; schedule: Dated[] }[] = [
+    // Streaming-first: TMDB's last aired is E8, TVmaze has E9 out today.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-04-26')], last: { season: 2, episode: 8 }, schedule: weekly(2, '2026-04-20', 10) },
+    // TVmaze dates it later than TMDB does.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: weekly(2, '2026-06-10', 10) },
+    // TVmaze knows one episode; the rest follow TMDB.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [{ season: 2, number: 9, airdate: '2026-06-15' }] },
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [{ season: 2, number: 9, airdate: '2026-07-01' }] },
+    // A season TMDB dates for later starts when TVmaze says so, and stays hidden when TVmaze dates every episode later.
+    { seasons: [season(1, 10, '2024-01-01'), season(3, 8, '2026-06-17')], last: null, schedule: weekly(3, '2026-06-15', 8) },
+    { seasons: [season(1, 10, '2024-01-01'), season(3, 8, '2026-06-01')], last: null, schedule: weekly(3, '2026-06-16', 8) },
+    // Never more than TMDB lists; specials untouched.
+    { seasons: [season(0, 3, null), season(1, 10, '2020-01-01')], last: null, schedule: weekly(1, '2020-01-01', 12) },
+    // Nothing from TVmaze: exactly TMDB's answer.
+    { seasons: [season(1, 10, '2024-01-01'), season(2, 10, '2026-05-01')], last: { season: 2, episode: 6 }, schedule: [] },
+  ]
+  const asSeasons = (s: { seasons: ReturnType<typeof season>[] }) => s.seasons.map(x => ({ season_number: x.number, episode_count: x.count, air_date: x.air }))
+  const episodeCases: { season: number; schedule: Dated[]; episodes: { number: number; air: string | null }[] }[] = [
+    { season: 2, schedule: weekly(2, '2026-04-20', 10), episodes: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, air: weekly(2, '2026-04-22', 10)[i].airdate })) },
+    { season: 2, schedule: [{ season: 2, number: 3, airdate: '2026-06-20' }], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }, { number: 3, air: '2026-06-01' }, { number: 4, air: null }, { number: 5, air: '' }] },
+    { season: 2, schedule: [{ season: 1, number: 1, airdate: '2030-01-01' }], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }] },
+    { season: 2, schedule: [], episodes: [{ number: 1, air: '2026-06-01' }, { number: 2, air: '2026-06-22' }] },
+  ]
+  return {
+    today,
+    scheduledSeasons: scheduled.map(s => ({
+      ...s,
+      aired: airedSeasonsBy(asSeasons(s), s.last ? { season_number: s.last.season, episode_number: s.last.episode } : null, indexSchedule(s.schedule), today)
+        .map(x => [x.season_number, x.episode_count]),
+    })),
+    scheduledEpisodes: episodeCases.map(c => ({
+      ...c,
+      out: airedEpisodesBy(c.episodes.map(e => ({ season_number: c.season, episode_number: e.number, air_date: e.air })), indexSchedule(c.schedule), today).map(e => e.episode_number),
+    })),
+    future: dates.map(date => ({ date, future: isFutureDate(date, today) })),
+    out: titles.map(([release, first]) => ({ release, first, out: isOut({ release_date: release, first_air_date: first }, today) })),
+    seasons: shows.map(s => ({
+      ...s,
+      aired: airedSeasons(s.seasons.map(x => ({ season_number: x.number, episode_count: x.count, air_date: x.air })), s.last ? { season_number: s.last.season, episode_number: s.last.episode } : null, today)
+        .map(x => [x.season_number, x.episode_count]),
+    })),
+  }
+}// ── Recommended for you ──────────────────────────────────────────────
+/** The home row's seeds, watched titles and ten picks (src/shared/recommended.ts). */
+function recommendedCases() {
+  const k = (type: 'movie' | 'tv', id: number) => `${type}:${id}`
+  const w = (key: string, strength: number, at = 0) => ({ key, strength, at })
+  const seedInputs = [
+    { watched: [w(k('movie', 1), 1), w(k('tv', 2), 1)], favorites: [k('movie', 3), k('tv', 4)] },
+    { watched: [w(k('movie', 1), 1), w(k('tv', 2), 1)], favorites: [k('tv', 2)] },
+    { watched: Array.from({ length: 20 }, (_, i) => w(k(i % 2 ? 'tv' : 'movie', i), 1)), favorites: Array.from({ length: 12 }, (_, i) => k('movie', 100 + i)) },
+    { watched: [w(k('movie', 1), 0.25), w(k('tv', 2), 1.5), w(k('movie', 5), 0.05)], favorites: [k('movie', 5)] },
+    { watched: [], favorites: [] },
+  ]
+  const seeds = seedInputs.map(x => ({ ...x, seeds: seedsFrom(x.watched, x.favorites) }))
+  const rec = (id: string, minutes: number, at: number, duration = 7200, completed = false) => ({ id, position: minutes * 60, duration, completed, at })
+  const watchedInputs = [
+    {
+      records: [rec('movie:10', 90, 5), rec('tv:20:1:2', 30, 9), rec('tv:20:3:4', 30, 3), rec('junk', 90, 1), rec('tv', 90, 1), rec('person:5:1', 90, 1), rec('movie:', 90, 1), rec('tv:7:1:1', 0.9, 8)],
+      anime: [] as string[],
+    },
+    {
+      records: [rec('movie:1', 5, 1), rec('movie:2', 20, 2), rec('movie:3', 60, 3), rec('movie:4', 1, 4), rec('movie:5', 0.99, 5), rec('movie:6', 8, 6, 480, true)],
+      anime: [] as string[],
+    },
+    {
+      records: [rec('tv:1:1:1', 10, 1, 1440), rec('tv:2:1:1', 10, 2, 1440), rec('tv:2:1:2', 12, 3, 1440), rec('tv:3:1:1', 20, 4), rec('tv:3:1:2', 15, 5), rec('tv:3:1:3', 20, 6)],
+      anime: ['tv:1', 'tv:2'],
+    },
+    {
+      // The same episode twice counts once, by the most of it that was watched; a lighter second look doesn't move it up.
+      records: [rec('tv:9:1:1', 20, 1), rec('tv:9:1:1', 20, 2), rec('tv:9:1:1', 3, 3), rec('movie:8', 30, 2)],
+      anime: [] as string[],
+    },
+    { records: [], anime: [] as string[] },
+  ]
+  const watched = watchedInputs.map(x => ({ ...x, titles: watchedTitles(x.records, new Set(x.anime)), keys: [...watchedKeys(x.records)].sort() }))
+  const item = (type: 'movie' | 'tv', id: number, popularity: number): RecCandidate => ({ key: k(type, id), type, popularity })
+  const hand: { lists: { weight: number; items: RecCandidate[] }[]; exclude: string[]; limit: number }[] = [
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 2, 10), item('tv', 3, 10), item('tv', 4, 10)] }], exclude: [k('movie', 1), k('tv', 3)], limit: 10 },
+    { lists: [{ weight: 2, items: [item('tv', 1, 10), item('movie', 2, 10), item('tv', 3, 10), item('movie', 4, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 2, 10), item('movie', 3, 10), item('movie', 4, 10), item('tv', 5, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 10), item('movie', 9, 10)] }, { weight: 1.5, items: [item('movie', 2, 10), item('movie', 9, 10)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 1, items: [item('movie', 1, 5)] }, { weight: 1, items: [item('movie', 2, 50)] }, { weight: 1, items: [item('movie', 3, 50)] }], exclude: [], limit: 10 },
+    { lists: [{ weight: 2, items: [item('movie', 1, 1), item('movie', 1, 1), item('tv', 2, 1)] }], exclude: [], limit: 10 },
+    { lists: [], exclude: [], limit: 10 },
+  ]
+  // A busy one: eight seeds with twenty suggestions each out of sixty titles, and a history to leave out.
+  const random = rng(77)
+  const titles = Array.from({ length: 60 }, (_, i) => item(random() < 0.5 ? 'movie' : 'tv', i, Math.round(random() * 100)))
+  const lists = seeds[2].seeds.map(s => ({ weight: s.weight, items: Array.from({ length: 20 }, () => titles[Math.floor(random() * titles.length)]) }))
+  lists.push({ weight: 0.05, items: titles.slice(40) })
+  const busy = { lists, exclude: titles.filter(() => random() < 0.15).map(t => t.key), limit: 10 }
+  const picks = [...hand, busy].map(c => ({ ...c, picked: pickRecommended(c.lists, new Set(c.exclude), c.limit).map(i => i.key) }))
+  return { seeds, watched, picks }
+}const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases(), recommended: recommendedCases() })
 
 if (process.argv.includes('--write')) {
   writeFileSync(FILE, text)

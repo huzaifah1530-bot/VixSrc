@@ -6,7 +6,8 @@ import { Icon, type IconName } from '@/components/Icon'
 import { cx } from '@/lib/format'
 
 /** muted: greyed out but still clickable (a file the viewer's cap rules out says why when tapped). */
-export interface MenuChoice { key: string; label: ReactNode; selected: boolean; disabled?: boolean; muted?: boolean; onSelect: () => void }
+/** info: a small button at the right of the row (the source list's details page). */
+export interface MenuChoice { key: string; label: ReactNode; selected: boolean; disabled?: boolean; muted?: boolean; onSelect: () => void; info?: () => void }
 export interface MenuSection { title?: string; choices: MenuChoice[]; note?: string | null }
 export interface SettingsPage {
   id: string
@@ -64,12 +65,23 @@ export function PlayerSettingsMenu({ pages, onOpenChange, placement = 'down' }: 
               {current.sections?.map((section, i) => (
                 <div key={i}>
                   {section.title && <div className="menu-label">{section.title}</div>}
-                  {section.choices.map(c => (
-                    <button key={c.key} role="menuitemradio" aria-checked={c.selected} disabled={c.disabled} className={c.muted ? 'menu-item is-muted' : 'menu-item'}
-                      onClick={() => { c.onSelect(); setOpenState(false) }}>
-                      <span className="menu-check">{c.selected && <Icon name="check" size={12} stroke={2.6} />}</span>{c.label}
-                    </button>
-                  ))}
+                  {section.choices.map(c => {
+                    const row = (
+                      <button key={c.key} role="menuitemradio" aria-checked={c.selected} disabled={c.disabled} className={c.muted ? 'menu-item is-muted' : 'menu-item'}
+                        onClick={() => { c.onSelect(); setOpenState(false) }}>
+                        <span className="menu-check">{c.selected && <Icon name="check" size={12} stroke={2.6} />}</span>{c.label}
+                      </button>
+                    )
+                    if (!c.info) return row
+                    return (
+                      <div key={c.key} className="menu-item-with-info">
+                        {row}
+                        <button className="menu-info" aria-label="About this file" title="About this file" onClick={() => { c.info?.(); setOpenState(false) }}>
+                          <Icon name="info" size={18} />
+                        </button>
+                      </div>
+                    )
+                  })}
                   {section.note && <div className="menu-note">{section.note}</div>}
                 </div>
               ))}
