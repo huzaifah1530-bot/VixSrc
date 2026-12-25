@@ -1,34 +1,42 @@
 // Local HLS stream for files Chromium can't play as they are (Dolby / DTS
-// audio, or the wanted audio track isn't the first). FFmpeg reads the
-// Real-Debrid file with range requests, copies the video untouched, converts
-// only the audio to AAC, and writes MPEG-TS segments that hls.js plays from
-// http://127.0.0.1.
+// audio, or the wanted audio track isn't the first). FFmpeg reads the file
+// from the local file cache (fileCache.ts), copies the video untouched,
+// converts only the audio to AAC, and writes MPEG-TS segments that hls.js
+// plays from http://127.0.0.1.
 //
 // The playlist covers the whole file from the start (cut on the file's own
 // keyframes, see keyframes.ts), so the seek bar and duration are right.
 // Segments are made on request: a seek or resume far from what's ready starts
 // a new FFmpeg run at that keyframe, which takes about a second. Each run
-// makes a few minutes of media (20–70× faster than real time) and stops, and
-// the next one starts before playback gets there.
+// makes a minute and a half of media (20–70× faster than real time) and
+// stops, and the next one starts before playback gets there.
+//
+// The same run also writes out the file's text subtitle tracks as WebVTT:
+// subtitle lines sit in the same clusters as the picture and sound, so they
+// cost nothing extra to collect while the run reads them (as on iOS). Files
+// Chromium plays directly have no runs; their subtitles are read in short
+// stretches just ahead of the viewer, from the same cache Chromium reads.
 import { app } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, rmSync, statSync, unlink } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, unlink } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { DESKTOP_UA } from '../http'
-import { ffmpegBin, ffmpegDir, type PlaybackPlan } from './ffmpeg'
+import { lastCueStart, mergeCueBlocks, vttFile } from './cues'
+import { ffmpegBin, ffmpegDir, type PlaybackPlan, type ProbeStream } from './ffmpeg'
 import { keyframeTimes } from './keyframes'
+import { mediaLog } from './log'
 
 /** Segments are at least this long, cut on the next keyframe. */
 const TARGET_SEGMENT = 4
 /** Without a keyframe index: fixed-length segments (FFmpeg starts on the keyframe before). */
 const FALLBACK_SEGMENT = 6
-/** Media one FFmpeg run makes before it stops. */
-const JOB_SECONDS = 240
-/** Kept ready in front of the latest request. */
-const AHEAD_SECONDS = 90
+/** Media one FFmpeg run makes before it stops. Opening the file again costs nothing (the cache has its header). */
+const JOB_SECONDS = 90
+/** Kept ready in front of the latest request. With the player's 45 s buffer: at most about 150–200 s ahead. */
+const AHEAD_SECONDS = 60
 /** A run this close to a wanted segment is waited for rather than replaced. */
 const WAIT_AHEAD_SECONDS = 45
 /** Segments further than this behind every recent request are deleted. */
@@ -37,6 +45,8 @@ const KEEP_BEHIND_SECONDS = 180
 const MAX_JOBS = 3
 const SEGMENT_TIMEOUT_MS = 45_000
 const IDLE_MS = 5 * 60_000
+/** Text subtitle tracks read out of a file (English first). */
+const MAX_SUBTITLE_TRACKS = 12
 
 interface Segment { start: number; end: number }
 
@@ -50,14 +60,27 @@ function buildSegments(duration: number, keyframes: number[] | null): Segment[] 
   return cuts.map((start, i) => ({ start, end: cuts[i + 1] ?? duration }))
 }
 
+const ENGLISH = (s: ProbeStream) => /^(en|eng)$/i.test(s.tags?.language ?? '')
+
+/** The text subtitle tracks Vela offers for a file, English first. */
+export function subtitleTracks(plan: PlaybackPlan): ProbeStream[] {
+  return [...plan.subtitles].sort((a, b) => Number(ENGLISH(b)) - Number(ENGLISH(a))).slice(0, MAX_SUBTITLE_TRACKS)
+}
+
+type StopReason = 'range-done' | 'caught-up' | 'evicted' | 'disposed'
+
 class Job {
   readonly id: number
   /** Next segment this run will finish. */
   next: number
   running = true
   lastUsed = Date.now()
+  /** WebVTT output per subtitle stream index. */
+  readonly subtitleFiles = new Map<number, string>()
   private proc: ChildProcess
   private stderr = ''
+  private stopReason: StopReason | null = null
+  private readonly began = Date.now()
 
   constructor(private session: RemuxSession, readonly start: number, readonly end: number, id: number) {
     this.id = id
@@ -72,6 +95,13 @@ class Job {
     const plan = session.plan
     const audio = plan.audio
     const channels = Math.min(audio?.channels ?? 2, 6)
+    const to = stopAt !== null ? ['-to', (stopAt + 2).toFixed(3)] : []
+    // Each text subtitle track goes to its own WebVTT file from the same read.
+    const subtitles = session.subtitleStreams.flatMap(index => {
+      const file = join(session.dir, `j${id}_s${index}.vtt`)
+      this.subtitleFiles.set(index, file)
+      return ['-map', `0:${index}`, '-c:s', 'webvtt', ...to, '-flush_packets', '1', '-f', 'webvtt', file]
+    })
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-user_agent', DESKTOP_UA, '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
@@ -82,7 +112,7 @@ class Job {
       ...(at > 0 ? ['-noaccurate_seek', '-ss', (at + 0.2).toFixed(3)] : []),
       '-i', session.url,
       '-copyts', '-avoid_negative_ts', 'disabled',
-      ...(stopAt !== null ? ['-to', (stopAt + 2).toFixed(3)] : []),
+      ...to,
       '-map', `0:${plan.video.index}`, ...(audio ? ['-map', `0:${audio.index}`] : []),
       '-map_metadata', '-1', '-map_chapters', '-1',
       '-c:v', 'copy',
@@ -93,8 +123,10 @@ class Job {
       '-f', 'segment', '-segment_format', 'mpegts',
       ...(times.length ? ['-segment_times', times.join(','), '-segment_time_delta', '0.1'] : ['-segment_time', '100000']),
       '-segment_start_number', String(start),
-      join(session.dir, `j${id}_%06d.ts`)
+      join(session.dir, `j${id}_%06d.ts`),
+      ...subtitles
     ]
+    mediaLog('remux.start', { job: id, segments: `${start}-${end - 1}`, from: +at.toFixed(1), to: stopAt === null ? 'end' : +stopAt.toFixed(1), subtitles: session.subtitleStreams.length })
     this.proc = spawn(ffmpegBin(session.ffmpeg, 'ffmpeg'), args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     this.proc.stderr!.setEncoding('utf8').on('data', (d: string) => { this.stderr = (this.stderr + d).slice(-2000) })
     this.proc.on('error', err => { this.stderr += String(err); this.finish(-1) })
@@ -110,18 +142,25 @@ class Job {
 
   private completed(n: number) {
     // Past the range, `-to` may have cut the segment short: never serve it.
-    if (n >= this.end || !this.running) { this.stop(); return }
+    if (n >= this.end || !this.running) { this.stop('range-done'); return }
     this.next = n + 1
     this.session.segmentReady(n, this.file(n))
     // Done with its range, or caught up with segments another run already made.
-    if (this.next >= this.end || this.session.isReady(this.next)) this.stop()
+    if (this.next >= this.end) this.stop('range-done')
+    else if (this.session.isReady(this.next)) this.stop('caught-up')
   }
 
   covers(n: number) { return this.running && n >= this.next && n < this.end }
 
-  stop() { if (this.running) { this.running = false; this.proc.kill() } }
+  stop(reason: StopReason) {
+    if (!this.running) return
+    this.stopReason = reason
+    this.running = false
+    this.proc.kill()
+  }
 
-  private ended = false
+  /** FFmpeg has exited: its subtitle files are complete. */
+  ended = false
   private finish(code: number) {
     if (this.ended) return
     this.ended = true
@@ -131,8 +170,16 @@ class Job {
       // At the end of the file the last segment has no successor: a clean exit completes it.
       const last = this.session.segments.length - 1
       if (code === 0 && this.end === last + 1 && this.next === last && existsSync(this.file(last))) this.completed(last)
-      else if (code !== 0) console.error(`FFmpeg run ${this.id} failed (${code}):`, this.stderr.trim().slice(-500))
+      else if (code !== 0) {
+        console.error(`FFmpeg run ${this.id} failed (${code}):`, this.stderr.trim().slice(-500))
+        // A subtitle track FFmpeg can't convert mustn't stop the picture: later runs leave them out.
+        if (this.next === this.start && this.subtitleFiles.size) this.session.dropSubtitles(this.stderr.trim().slice(-200))
+      }
     }
+    mediaLog('remux.stop', {
+      job: this.id, reason: this.stopReason ?? (code === 0 ? 'file-end' : `ffmpeg-exit-${code}`),
+      made: this.next - this.start, of: this.end - this.start, seconds: +((Date.now() - this.began) / 1000).toFixed(1)
+    })
     this.running = false
     this.session.jobEnded(this)
   }
@@ -142,16 +189,21 @@ class RemuxSession {
   readonly id = randomBytes(9).toString('base64url')
   readonly dir: string
   readonly segments: Segment[]
+  subtitleStreams: number[]
   private ready = new Map<number, string>()
   private jobs: Job[] = []
+  /** Every run so far, for the subtitle lines each one wrote. */
+  private allJobs: Job[] = []
+  private subtitleText = new Map<string, string>()
   private waiters = new Map<number, Set<(ok: boolean) => void>>()
   private recent: { n: number; at: number }[] = []
   private nextJob = 0
   lastActivity = Date.now()
   disposed = false
 
-  constructor(readonly url: string, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string) {
+  constructor(readonly file: string, readonly url: string, readonly plan: PlaybackPlan, keyframes: number[] | null, readonly ffmpeg: string, root: string) {
     this.segments = buildSegments(plan.duration, keyframes)
+    this.subtitleStreams = subtitleTracks(plan).map(s => s.index)
     this.dir = join(root, this.id)
     mkdirSync(this.dir, { recursive: true })
   }
@@ -165,6 +217,12 @@ class RemuxSession {
   }
 
   isReady(n: number) { return this.ready.has(n) }
+
+  dropSubtitles(error: string) {
+    if (!this.subtitleStreams.length) return
+    mediaLog('remux.no-subtitles', { session: this.id, error })
+    this.subtitleStreams = []
+  }
 
   segmentReady(n: number, file: string) {
     if (this.disposed) return
@@ -186,14 +244,20 @@ class RemuxSession {
     for (const f of w) f(ok)
   }
 
-  private startJob(n: number): Job {
+  private startJob(n: number, why: string): Job {
     const running = this.jobs.filter(j => j.running)
-    if (running.length >= MAX_JOBS) running.sort((a, b) => a.lastUsed - b.lastUsed)[0].stop()
+    if (running.length >= MAX_JOBS) {
+      const lru = running.sort((a, b) => a.lastUsed - b.lastUsed)[0]
+      mediaLog('remux.evict', { job: lru.id, for: n })
+      lru.stop('evicted')
+    }
     const s = this.segments
     let end = n + 1
     while (end < s.length && s[end].start < s[n].start + JOB_SECONDS && !this.ready.has(end)) end++
     const job = new Job(this, n, end, ++this.nextJob)
+    mediaLog('remux.why', { job: job.id, why })
     this.jobs.push(job)
+    this.allJobs.push(job)
     return job
   }
 
@@ -202,7 +266,7 @@ class RemuxSession {
     const horizon = this.segments[n].start + AHEAD_SECONDS
     for (let m = n; m < this.segments.length && this.segments[m].start < horizon; m++) {
       if (this.ready.has(m) || this.jobs.some(j => j.covers(m))) continue
-      if (this.jobs.filter(j => j.running).length < MAX_JOBS) this.startJob(m)
+      if (this.jobs.filter(j => j.running).length < MAX_JOBS) this.startJob(m, `ahead of segment ${n}`)
       return
     }
   }
@@ -227,8 +291,9 @@ class RemuxSession {
     if (!file) {
       const s = this.segments
       const near = this.jobs.find(j => j.covers(n) && s[n].start - s[j.next].start <= WAIT_AHEAD_SECONDS)
-      const job = near ?? this.startJob(n)
+      const job = near ?? this.startJob(n, `segment ${n} requested, nothing making it`)
       job.lastUsed = Date.now()
+      const asked = Date.now()
       const ok = await new Promise<boolean>(resolve => {
         const set = this.waiters.get(n) ?? new Set()
         const timer = setTimeout(() => { set.delete(done); resolve(false) }, SEGMENT_TIMEOUT_MS)
@@ -237,6 +302,7 @@ class RemuxSession {
         this.waiters.set(n, set)
       })
       file = ok ? this.ready.get(n) : undefined
+      if (Date.now() - asked > 2000 || !file) mediaLog('remux.wait', { segment: n, ms: Date.now() - asked, ok: !!file })
       if (!file) return null
     }
     for (const j of this.jobs) if (j.start <= n && n < j.end) j.lastUsed = Date.now()
@@ -244,10 +310,28 @@ class RemuxSession {
     return file
   }
 
+  /** Subtitle lines of one track that the runs so far have read. */
+  subtitles(stream: number): string {
+    this.lastActivity = Date.now()
+    const parts: { text: string; done: boolean }[] = []
+    for (const job of this.allJobs) {
+      const file = job.subtitleFiles.get(stream)
+      if (!file) continue
+      let text = this.subtitleText.get(file)
+      if (text === undefined) {
+        try { text = readFileSync(file, 'utf8') } catch { text = '' }
+        // A finished run's file won't change again.
+        if (job.ended) this.subtitleText.set(file, text)
+      }
+      parts.push({ text, done: job.ended })
+    }
+    return vttFile(mergeCueBlocks(parts), false)
+  }
+
   dispose() {
     if (this.disposed) return
     this.disposed = true
-    for (const j of this.jobs) j.stop()
+    for (const j of this.jobs) j.stop('disposed')
     for (const n of [...this.waiters.keys()]) this.wake(n, false)
     // FFmpeg may still hold the last file open for a moment after being killed.
     setTimeout(() => rmSync(this.dir, { recursive: true, force: true }), 1500)
@@ -255,93 +339,78 @@ class RemuxSession {
 }
 
 // ── Embedded subtitles ───────────────────────────────────────────────
-// Chromium can't read subtitle tracks inside MKV/MP4 files. FFmpeg can, but
-// it has to read through the whole file to find them (a few GB). A read
-// starts at the viewer's position, so the next lines arrive within a second,
-// and a second one fills in everything before it. The player asks again
-// every few seconds with its position; a seek past what any read will reach
-// soon starts a new read there.
-const INCOMPLETE = 'NOTE vela-incomplete'
-const SUB_OVERLAP = 15
+// Chromium can't read subtitle tracks inside MKV/MP4 files.
 
-/** A read that's this close behind a position will reach it within a few seconds. */
-const SUB_CATCH_UP = 20
-const MAX_SUB_READS = 3
-
-interface SubtitleRead { from: number; to: number | null; text: string; done: boolean; stopped?: boolean; reached: number; proc: ChildProcess }
-
-class SubtitleExtract {
+/** A track of a remuxed file: its lines come from the remux runs. */
+class RemuxSubtitle {
   readonly id = randomBytes(9).toString('base64url')
-  private parts: SubtitleRead[] = []
+  disposed = false
+  constructor(readonly file: string, private stream: number) {}
+  text(): string {
+    const session = [...sessions.values()].find(s => s.file === this.file && !s.disposed)
+    return session ? session.subtitles(this.stream) : vttFile([], false)
+  }
+  dispose() { this.disposed = true }
+}
+
+/** Seconds of subtitles one read of a directly played file covers. */
+const DIRECT_READ_SECONDS = 150
+/** The next read starts when the viewer is this close to the end of what's been read. */
+const DIRECT_READ_BEFORE = 60
+const MAX_DIRECT_READS = 2
+
+interface DirectRead { from: number; to: number; text: string; done: boolean; reached: number; proc: ChildProcess }
+
+/**
+ * A track of a file Chromium plays itself. FFmpeg reads it from the cache in
+ * stretches of a few minutes just ahead of the viewer: Chromium then reads
+ * the same bytes from the cache, so the subtitles cost no extra download.
+ * Nothing before the starting point is read until the viewer goes back.
+ */
+class DirectSubtitle {
+  readonly id = randomBytes(9).toString('base64url')
+  private reads: DirectRead[] = []
   disposed = false
 
-  constructor(readonly url: string, private stream: number, private ffmpeg: string) {}
+  constructor(readonly file: string, private url: string, private stream: number, private ffmpeg: string) {}
 
-  /** Some read has the lines at `at` already, or will within seconds. */
-  private covered(at: number) {
-    return this.parts.some(p => p.from <= at + 1 && (p.done ? (p.to === null || at <= p.to) : at <= p.reached + SUB_CATCH_UP))
-  }
-
-  private run(from: number, to: number | null) {
+  private run(from: number) {
+    const to = from + DIRECT_READ_SECONDS
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-user_agent', DESKTOP_UA,
       '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
-      // Read at 8× real time after the first two minutes: far ahead of the
-      // picture, without taking the whole connection from playback.
-      '-readrate', '8', '-readrate_initial_burst', '120',
-      ...(from > 0 ? ['-ss', from.toFixed(3)] : []), '-i', this.url, '-copyts',
-      ...(to !== null ? ['-to', to.toFixed(3)] : []),
+      ...(from > 0 ? ['-ss', from.toFixed(3)] : []), '-i', this.url, '-copyts', '-to', to.toFixed(3),
       '-map', `0:${this.stream}`, '-c:s', 'webvtt', '-flush_packets', '1', '-f', 'webvtt', 'pipe:1']
     const proc = spawn(ffmpegBin(this.ffmpeg, 'ffmpeg'), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    const part: SubtitleRead = { from, to, text: '', done: false, reached: from, proc }
-    this.parts.push(part)
+    const read: DirectRead = { from, to, text: '', done: false, reached: from, proc }
+    this.reads.push(read)
+    mediaLog('subs.read', { track: this.id, stream: this.stream, from: +from.toFixed(1), to: +to.toFixed(1) })
     proc.stdout!.setEncoding('utf8').on('data', (d: string) => {
-      part.text += d
-      // How far this read has got: the start of the last cue so far.
-      const stamps = [...d.matchAll(/(\d+):(\d\d):(\d\d)\.(\d{3}) -->/g)]
-      const last = stamps[stamps.length - 1]
-      if (last) part.reached = Math.max(part.reached, +last[1] * 3600 + +last[2] * 60 + +last[3] + +last[4] / 1000)
+      read.text += d
+      const last = lastCueStart(d)
+      if (last !== null) read.reached = Math.max(read.reached, last)
     })
-    proc.on('close', () => { part.done = true })
-    proc.on('error', () => { part.done = true })
+    proc.on('close', () => { read.done = true })
+    proc.on('error', () => { read.done = true })
   }
 
-  /** WebVTT of everything read so far; ends with a NOTE while still reading. */
-  text(at: number): string {
-    if (!this.parts.length) {
-      this.run(Math.max(0, at - 5), null)
-      if (at > SUB_OVERLAP) this.run(0, at + SUB_OVERLAP)
-    } else if (!this.covered(at)) {
-      // The viewer jumped somewhere no read will reach soon: start one there.
-      const forward = this.parts.filter(p => !p.done && p.to === null)
-      if (this.parts.filter(p => !p.done).length >= MAX_SUB_READS && forward.length) {
-        // Keep what it read; it no longer covers anything after that.
-        forward[0].to = forward[0].reached
-        forward[0].stopped = true
-        forward[0].proc.kill()
-      }
-      this.run(Math.max(0, at - 5), null)
-    }
-    const seen = new Set<string>()
-    const cues: string[] = []
-    for (const part of this.parts) {
-      // Only complete cue blocks (the last one may still be arriving).
-      const blocks = part.text.replace(/\r\n?/g, '\n').split(/\n{2,}/)
-      if (!part.done) blocks.pop()
-      for (const b of blocks) {
-        const block = b.trim()
-        if (!block.includes('-->')) continue
-        const key = block.replace(/^[^\n]*?(?=\d+:\d)/, '')
-        if (!seen.has(key)) { seen.add(key); cues.push(block) }
+  /** WebVTT of everything read so far. `at` is the viewer's position; nothing new is read while `paused`. */
+  text(at: number, paused: boolean): string {
+    if (!paused) {
+      const here = this.reads.find(r => r.from <= at + 1 && at < r.to)
+      if (!here) {
+        // A jump somewhere nothing covers: reads elsewhere stop, one starts here.
+        for (const r of this.reads) if (!r.done) { r.proc.kill(); r.done = true; r.to = r.reached }
+        this.run(Math.max(0, at - 5))
+      } else if (here.to - at < DIRECT_READ_BEFORE && !this.reads.some(r => r.from <= here.to && r.to > here.to)) {
+        if (this.reads.filter(r => !r.done).length < MAX_DIRECT_READS) this.run(Math.max(0, here.to - 5))
       }
     }
-    // A stopped read leaves a gap, so the player keeps asking (and its position starts new reads).
-    const complete = this.parts.length > 0 && this.parts.every(p => p.done && !p.stopped)
-    return ['WEBVTT', ...cues, ...(complete ? [] : [INCOMPLETE]), ''].join('\n\n')
+    return vttFile(mergeCueBlocks(this.reads), false)
   }
 
   dispose() {
     this.disposed = true
-    for (const p of this.parts) if (!p.done) p.proc.kill()
+    for (const r of this.reads) if (!r.done) r.proc.kill()
   }
 }
 
@@ -350,7 +419,7 @@ class RemoteSubtitle {
   readonly id = randomBytes(9).toString('base64url')
   private loading: Promise<string> | null = null
   disposed = false
-  constructor(readonly url: string, private load: () => Promise<string>) {}
+  constructor(readonly file: string, private load: () => Promise<string>) {}
   text(): Promise<string> {
     this.loading ??= this.load().catch(err => { this.loading = null; throw err })
     return this.loading
@@ -358,10 +427,12 @@ class RemoteSubtitle {
   dispose() { this.disposed = true }
 }
 
+type SubtitleSource = RemuxSubtitle | DirectSubtitle | RemoteSubtitle
+
 // ── Local HTTP server ────────────────────────────────────────────────
 const secret = randomBytes(18).toString('base64url')
 const sessions = new Map<string, RemuxSession>()
-const subtitles = new Map<string, SubtitleExtract | RemoteSubtitle>()
+const subtitles = new Map<string, SubtitleSource>()
 let server: Server | null = null
 let port = 0
 let sweeper: ReturnType<typeof setInterval> | null = null
@@ -379,12 +450,16 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.headers.host !== `127.0.0.1:${port}`) { res.writeHead(403).end(); return }
   if (req.method === 'OPTIONS') { res.writeHead(204).end(); return }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return }
-  const sub = /^\/([\w-]+)\/sub\/([\w-]+)\.vtt(?:\?at=(\d+))?$/.exec(req.url ?? '')
+  const sub = /^\/([\w-]+)\/sub\/([\w-]+)\.vtt(?:\?([\w=&.-]*))?$/.exec(req.url ?? '')
   if (sub) {
-    const extract = sub[1] === secret ? subtitles.get(sub[2]) : undefined
-    if (!extract || extract.disposed) { res.writeHead(404).end(); return }
+    const source = sub[1] === secret ? subtitles.get(sub[2]) : undefined
+    if (!source || source.disposed) { res.writeHead(404).end(); return }
+    const query = new URLSearchParams(sub[3] ?? '')
+    const at = Math.max(0, Number(query.get('at')) || 0)
     let body: string
-    try { body = await extract.text(Number(sub[3] ?? 0)) } catch { res.writeHead(502).end(); return }
+    try {
+      body = source instanceof DirectSubtitle ? source.text(at, query.get('paused') === '1') : await source.text()
+    } catch { res.writeHead(502).end(); return }
     if (res.destroyed) return
     res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Content-Length': Buffer.byteLength(body) })
     res.end(req.method === 'HEAD' ? undefined : body)
@@ -438,28 +513,30 @@ export function stopRemux() {
 }
 
 /**
- * Local HLS playlist URL for a remote file. One playback at a time: any other
- * stream is stopped. The same file reuses its session (and ready segments).
+ * Local HLS playlist URL for a file. `file` is the file's identity (as in the
+ * cache) and `url` where FFmpeg reads it. One playback at a time: any other
+ * file is stopped. The same file reuses its session (and ready segments).
  */
-export async function openRemux(url: string, plan: PlaybackPlan): Promise<string> {
+export async function openRemux(file: string, url: string, plan: PlaybackPlan): Promise<string> {
   const ffmpeg = ffmpegDir()
   if (!ffmpeg) throw new Error('FFmpeg is missing from this install.')
   if (!plan.duration) throw new Error('Couldn’t read this file’s length.')
   await ensureServer()
-  focusFile(url)
-  let session = [...sessions.values()].find(x => x.url === url && !x.disposed)
+  focusFile(file)
+  let session = [...sessions.values()].find(x => x.file === file && !x.disposed)
   if (!session) {
-    const keyframes = await keyframeTimes(url, plan.container)
-    session = new RemuxSession(url, plan, keyframes, ffmpeg, root())
+    const keyframes = await keyframeTimes(url.replace(/\?for=[\w-]*$/, '?for=keyframes'), plan.container)
+    session = new RemuxSession(file, url, plan, keyframes, ffmpeg, root())
     sessions.set(session.id, session)
+    mediaLog('remux.open', { session: session.id, segments: session.segments.length, keyframes: !!keyframes, subtitleTracks: session.subtitleStreams.length })
   }
   return `http://127.0.0.1:${port}/${secret}/${session.id}/index.m3u8`
 }
 
-/** Stops streams and subtitle reads for every file except `url`. */
-export function focusFile(url: string) {
-  for (const [id, x] of sessions) if (x.url !== url) { x.dispose(); sessions.delete(id) }
-  for (const [id, x] of subtitles) if (x.url !== url) { x.dispose(); subtitles.delete(id) }
+/** Stops streams and subtitle reads for every file except `file`. */
+export function focusFile(file: string) {
+  for (const [id, x] of sessions) if (x.file !== file) { x.dispose(); sessions.delete(id) }
+  for (const [id, x] of subtitles) if (x.file !== file) { x.dispose(); subtitles.delete(id) }
 }
 
 export interface EmbeddedSubtitle { label: string; url: string; referer: string; origin: 'file' }
@@ -471,17 +548,18 @@ const LANGUAGES: Record<string, string> = {
 }
 
 /**
- * Local WebVTT URLs for a file's text subtitle tracks, English first. Each is
- * read from the file only once the player asks for it.
+ * Local WebVTT URLs for a file's text subtitle tracks, English first. For a
+ * remuxed file the lines come from the remux runs; for one Chromium plays
+ * directly they are read from `url` (the cache) just ahead of the viewer.
+ * The tracks of an earlier opening of the same file are dropped.
  */
-export async function embeddedSubtitles(url: string, plan: PlaybackPlan): Promise<EmbeddedSubtitle[]> {
+export async function embeddedSubtitles(file: string, url: string, plan: PlaybackPlan): Promise<EmbeddedSubtitle[]> {
   const ffmpeg = ffmpegDir()
   if (!ffmpeg || !plan.subtitles.length) return []
   await ensureServer()
-  focusFile(url)
-  const english = (s: PlaybackPlan['subtitles'][number]) => /^(en|eng)$/i.test(s.tags?.language ?? '')
-  const tracks = [...plan.subtitles].sort((a, b) => Number(english(b)) - Number(english(a))).slice(0, 12)
-  return tracks.map(t => {
+  focusFile(file)
+  for (const [id, x] of subtitles) if (!(x instanceof RemoteSubtitle)) { x.dispose(); subtitles.delete(id) }
+  return subtitleTracks(plan).map(t => {
     const lang = LANGUAGES[(t.tags?.language ?? '').toLowerCase()] ?? (t.tags?.language ? t.tags.language.toUpperCase() : 'Subtitles')
     const title = (t.tags?.title ?? '').trim()
     const notes = [
@@ -489,19 +567,19 @@ export async function embeddedSubtitles(url: string, plan: PlaybackPlan): Promis
       t.disposition?.hearing_impaired || /\bSDH\b/i.test(title) ? 'SDH' : '',
       title && !/^(sdh|forced|full|english|eng)$/i.test(title) && title.length < 30 ? title : ''
     ].filter(Boolean)
-    const extract = new SubtitleExtract(url, t.index, ffmpeg)
-    subtitles.set(extract.id, extract)
-    return { label: `${lang}${notes.length ? ` (${notes.join(', ')})` : ''}`, url: `http://127.0.0.1:${port}/${secret}/sub/${extract.id}.vtt`, referer: '', origin: 'file' as const }
+    const source = plan.direct ? new DirectSubtitle(file, url, t.index, ffmpeg) : new RemuxSubtitle(file, t.index)
+    subtitles.set(source.id, source)
+    return { label: `${lang}${notes.length ? ` (${notes.join(', ')})` : ''}`, url: `http://127.0.0.1:${port}/${secret}/sub/${source.id}.vtt`, referer: '', origin: 'file' as const }
   })
 }
 
 /**
  * Local URL for a subtitle that main downloads on first request (`load`
- * returns SRT or WebVTT text). Tied to the playing file `fileUrl`.
+ * returns SRT or WebVTT text). Tied to the playing file `file`.
  */
-export async function remoteSubtitle(fileUrl: string, load: () => Promise<string>): Promise<string> {
+export async function remoteSubtitle(file: string, load: () => Promise<string>): Promise<string> {
   await ensureServer()
-  const sub = new RemoteSubtitle(fileUrl, load)
+  const sub = new RemoteSubtitle(file, load)
   subtitles.set(sub.id, sub)
   return `http://127.0.0.1:${port}/${secret}/sub/${sub.id}.vtt`
 }

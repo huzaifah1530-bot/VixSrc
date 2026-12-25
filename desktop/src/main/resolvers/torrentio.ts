@@ -10,6 +10,7 @@ import type { DebridStatus, DownloadCandidate, ResolvedStream, TorrentioPlayable
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, openRemux } from '../media/remux'
+import { openCached, releaseCached, type CacheHandle } from '../media/fileCache'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
@@ -321,32 +322,57 @@ export async function torrentioResolve(id: unknown): Promise<TorrentioPlayable> 
   // Through the tunnel the file is on the tunnel itself (plain http until it has https); direct, it must be https.
   if (conn.tunnel ? target.origin !== conn.origin : target.protocol !== 'https:') throw new Error(conn.tunnel ? 'The tunnel sent a link that isn’t its own.' : 'Real-Debrid returned an insecure link.')
 
-  // Read the file's real tracks. Chromium plays it directly when it can
-  // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
-  // converts just the audio into a local HLS stream.
-  focusFile(target.href)
-  const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
-  if (!ffmpegDir()) return { url: target.href, format: entry.format, subtitles: external }
-  let plan: PlaybackPlan
-  try { plan = planPlayback(await probe(target.href)) } catch (err) {
-    // An unplayable codec is final; a failed probe still gets a direct try.
-    if (/can’t play|no video/.test((err as Error).message)) throw err
+  // Everything that reads the file (probe, keyframe index, remux runs,
+  // subtitles, the segment scanner, Chromium) reads it from the local cache,
+  // so each byte is downloaded once. The cache knows the file by its info
+  // hash and name: a reload's new link reuses what was downloaded.
+  const name = fileName(target)
+  const key = `${infoHash(entry.link) ?? target.origin}|${name}`
+  focusFile(key)
+  releaseCached(key)
+  const external = await thirdPartyTracks(thirdParty, entry.release, key)
+  let cache: CacheHandle
+  try {
+    cache = await openCached(target.href, key, name)
+  } catch (err) {
+    if (/HTTP (401|403|404|410)/.test((err as Error).message)) throw new Error('Real-Debrid no longer has this link. Try again.')
+    // Unreachable through the cache: let Chromium try the link itself.
     return { url: target.href, format: entry.format, subtitles: external }
   }
+  if (!ffmpegDir()) return { url: cache.url('play'), format: entry.format, subtitles: external }
+  // Read the file's real tracks. Chromium plays it directly when it can;
+  // otherwise FFmpeg converts just the audio into a local HLS stream.
+  let plan: PlaybackPlan
+  try { plan = planPlayback(await probe(cache.url('probe'))) } catch (err) {
+    // An unplayable codec is final; a failed probe still gets a direct try.
+    if (/can’t play|no video/.test((err as Error).message)) throw err
+    return { url: cache.url('play'), format: entry.format, subtitles: external }
+  }
   // The file's own subtitle tracks first (timed for it), then third-party ones.
-  const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
-  if (plan.direct) return { url: target.href, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
-  const local = await openRemux(target.href, plan)
-  lastDirect = { local, file: target.href }
+  const subtitles = [...await embeddedSubtitles(key, cache.url('sub'), plan).catch(() => []), ...external]
+  if (plan.direct) return { url: cache.url('play'), format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
+  const local = await openRemux(key, cache.url('remux'), plan)
+  lastDirect = { local, file: cache.url('scan') }
   return { url: local, format: 'hls', subtitles }
 }
 
-/** The Real-Debrid file behind the local stream last opened, so readers that
- *  aren't the player (segment matching) can use it instead of the converter. */
+/** The 40-character info hash in a Torrentio link (/resolve/realdebrid/<token>/<hash>/…). */
+function infoHash(link: string): string | null {
+  try { return /\/([a-f0-9]{40})(?:\/|$)/i.exec(new URL(link).pathname)?.[1]?.toLowerCase() ?? null } catch { return null }
+}
+
+/** The file name at the end of a Real-Debrid or tunnel link. */
+function fileName(url: URL): string {
+  const last = url.pathname.split('/').pop() ?? ''
+  try { return decodeURIComponent(last) || 'video' } catch { return last || 'video' }
+}
+
+/** The cached file behind the local stream last opened, so readers that
+ *  aren't the player (segment matching) can read it instead of the converter. */
 let lastDirect: { local: string; file: string } | null = null
 export function directFileFor(url: string): string | null {
   return lastDirect && lastDirect.local === url ? lastDirect.file : null
 }
 
-/** The player moved off Torrentio: stop any local conversion. */
-export function torrentioRelease(): void { lastDirect = null; closeRemux() }
+/** The player moved off Torrentio: stop any local conversion and drop the cache. */
+export function torrentioRelease(): void { lastDirect = null; closeRemux(); releaseCached() }

@@ -323,7 +323,9 @@ export function Player() {
     const load = () => {
       const now = video.current?.currentTime ?? 0
       const at = Math.floor(now > 1 ? now : usePlayer.getState().resumeAt)
-      window.vela.fetchText(local ? `${track.url}?at=${at}` : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
+      // While paused, main reads nothing new for the captions.
+      const paused = !!video.current?.paused && started.current
+      window.vela.fetchText(local ? `${track.url}?at=${at}${paused ? '&paused=1' : ''}` : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
         if (!live) return
         setCues(parseVtt(t))
         if (local && t.includes('NOTE vela-incomplete')) timer = setTimeout(load, 3000)

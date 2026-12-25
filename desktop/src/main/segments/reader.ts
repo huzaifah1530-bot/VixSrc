@@ -11,6 +11,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { DESKTOP_UA } from '../http'
 import { ffmpegBin, ffmpegDir } from '../media/ffmpeg'
 import { directFileFor } from '../resolvers/torrentio'
+import { cacheUrlFor } from '../media/fileCache'
 import { THUMB_H, THUMB_W } from '@shared/segments'
 
 export interface ReadRequest {
@@ -91,8 +92,9 @@ export async function readFeatures(request: ReadRequest): Promise<ReadResult> {
   const dir = ffmpegDir()
   if (!dir) throw new Error('FFmpeg is missing from this install.')
   // A Torrentio file plays through a local converter that makes pieces on
-  // request; reading ahead there would pull it around. Read the file itself.
-  const url = directFileFor(req.url) ?? req.url
+  // request; reading ahead there would pull it around. Read the file itself,
+  // from the local cache, so what the scan reads is never downloaded again.
+  const url = directFileFor(req.url) ?? cacheUrlFor(req.url, 'scan') ?? req.url
   const input = [
     '-hide_banner', '-loglevel', 'error', '-nostdin',
     '-protocol_whitelist', 'http,https,tcp,tls,crypto',
