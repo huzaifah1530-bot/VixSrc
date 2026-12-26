@@ -2,7 +2,7 @@
 // playback paths). Components only render this state; all source choice,
 // fallback and progress keys live here.
 import { create } from 'zustand'
-import type { AnimeDetails, AnimeEpisode, ExternalSubtitle, MediaItem, ResolvedStream, ThirdPartyQuery } from '@shared/types'
+import type { AnimeDetails, AnimeEpisode, ExternalSubtitle, MediaItem, OfflineDownload, ResolvedStream, ThirdPartyQuery } from '@shared/types'
 import { isTorrentio, useSettings } from './settings'
 import { serverLabel, shownServerIndices, useDebridLink } from './debridLink'
 import { useLibrary } from './library'
@@ -16,6 +16,7 @@ import { titleSettingsOf } from './titleSettings'
 import { showKey } from '@shared/introSkip'
 import { useDock } from './dock'
 import { looksLikeHls } from '@shared/resumeHls'
+import { mediaItemOf, useOffline } from './offline'
 
 /** A Torrentio source whose Real-Debrid link hasn't been fetched yet. */
 export const sourcePending = (s?: ResolvedStream | null) => !!s?.debrid && s.url === s.id
@@ -64,8 +65,12 @@ interface PlayerState {
   capMbps: number | null
   /** Resume cache: this episode's saved copy is playing while its stream is being found. */
   instant: { id: string; url: string; key: string; release: string; format: string } | null
+  /** Playing a download from this PC: its id, and the show's downloaded episodes in order (for Next). */
+  offline: { id: string; queue: string[] } | null
 
   playTmdb: (item: MediaItem, tv?: TvContext | null, serverIndex?: number) => void
+  /** Plays a finished download, with no connection needed. */
+  playOffline: (download: OfflineDownload) => void
   playAnime: (item: MediaItem, details: AnimeDetails, episode: AnimeEpisode, serverIndex?: number, slugs?: Record<number, string>) => void
   selectServer: (index: number) => void
   /** `recommended`: the Recommended row was picked, so the title stays on whatever is recommended. */
@@ -108,8 +113,8 @@ function embedFor(item: MediaItem, tv: TvContext | null, index: number): string 
   return item.type === 'movie' ? `${base}/movie/${item.tmdbId}` : tv ? `${base}/tv/${item.tmdbId}/${tv.season}/${tv.episode}` : null
 }
 
-/** Torrentio found nothing Real-Debrid already has: the player's error offers Download (same text as iOS). */
-export const NOT_CACHED = 'Real-Debrid doesn’t have this yet. Download it, or try another server.'
+/** Torrentio found nothing Real-Debrid already has (same text as iOS). */
+export const NOT_CACHED = 'Real-Debrid doesn’t have this yet. Try another server.'
 
 /** One remembered source per movie / show (not per episode). */
 const sourcePrefKey = (item: MediaItem) => `${item.type}:${item.tmdbId}`
@@ -180,7 +185,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const resumeOn = () => useSettings.getState().resumeCache !== false
 
   /** A stream or file from a server or anime: plays through the resume cache. (Torrentio files go through it in main.) */
-  const cacheable = (src: ResolvedStream) => resumeOn() && !src.debrid && !src.resumeId && !!get().progressId && /^https?:/i.test(src.url)
+  const cacheable = (src: ResolvedStream) => resumeOn() && !src.debrid && !src.offline && !src.resumeId && !!get().progressId && /^https?:/i.test(src.url)
 
   /** What a file plays as, from its address when the server didn't say. */
   const fileFormat = (src: ResolvedStream) => src.format ?? (/\.webm(\?|$)/i.test(src.url) ? 'webm' : /\.mkv(\?|$)/i.test(src.url) ? 'mkv' : 'mp4')
@@ -225,7 +230,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   /** Plays this episode's saved copy at once (any server, any kind of stream), while its stream is being found. */
   const startInstant = async (gen: number) => {
-    if (!resumeOn()) return
+    if (!resumeOn() || get().offline) return
     const { progressId: key, resumeAt, kind, serverIndex } = get()
     if (!key) return
     const saved = await window.vela.resumeCache.instant(key, resumeAt).catch(() => null)
@@ -407,7 +412,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   return {
     open: false, minimized: false, docked: false, kind: 'tmdb', item: null, subtitle: null, tv: null, anime: null,
     serverIndex: 0, sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false,
-    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0, capMbps: null, instant: null,
+    status: null, error: null, progressId: '', resumeAt: 0, rejected: [], loadToken: 0, capMbps: null, instant: null, offline: null,
 
     playTmdb: (item, tv = null, serverIndex) => {
       const progressId = item.type === 'movie' || !tv ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${tv.season}:${tv.episode}`
@@ -420,13 +425,43 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const again = get().open && get().progressId === progressId
       set({
         docked: dockFor(item), ...resetPlayback(again), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
-        serverIndex: shownStart(serverIndex ?? (sameTitle ? get().serverIndex : 0)),
-        progressId, resumeAt: resumeFor(progressId)
+        serverIndex: shownStart(serverIndex ?? (sameTitle && !get().offline ? get().serverIndex : 0)),
+        progressId, resumeAt: resumeFor(progressId), offline: null
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })
       window.vela.resumeCache.describe(progressId, item.title, imageUrl(item.posterPath, 'w185'))
       resolveTmdb()
       void startInstant(generation)
+    },
+
+    playOffline: download => {
+      const item = mediaItemOf(download.title)
+      const ep = download.episode
+      const progressId = ep ? `tv:${item.tmdbId}:${ep.season}:${ep.episode}` : `movie:${item.tmdbId}`
+      const tv: TvContext | null = ep ? { seasons: [], season: ep.season, episode: ep.episode, episodeTitle: ep.name || null } : null
+      useLibrary.getState().addRecent(item, ep?.season, ep?.episode, ep?.name || null)
+      const again = get().open && get().progressId === progressId
+      // Next goes through the show's other finished downloads, in order.
+      const queue = ep ? useOffline.getState().list
+        .filter(d => d.state === 'done' && d.episode && d.title.type === 'tv' && d.title.tmdbId === item.tmdbId)
+        .sort((a, b) => a.episode!.season - b.episode!.season || a.episode!.episode - b.episode!.episode)
+        .map(d => d.id) : []
+      set({
+        docked: dockFor(item), ...resetPlayback(again), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null,
+        subtitle: ep ? `S${ep.season} · E${ep.episode}${ep.name ? ' — ' + ep.name : ''}` : item.year || null,
+        progressId, resumeAt: resumeFor(progressId), offline: { id: download.id, queue }, capMbps: null,
+        resolving: true, status: 'Opening the download…'
+      })
+      const gen = generation
+      window.vela.offline.play(download.id).then(r => {
+        if (gen !== generation) return
+        set(s => ({
+          resolving: false, status: null, sourceIndex: 0, loadToken: s.loadToken + 1,
+          sources: [{ id: `offline:${download.id}`, name: download.source.name, url: r.url, format: r.format, subtitles: r.subtitles, requestHeaders: {}, offline: true, release: download.source.release }]
+        }))
+      }).catch(err => {
+        if (gen === generation) set({ resolving: false, status: null, error: `Downloads: ${ipcMessage(err)}` })
+      })
     },
 
     playAnime: (item, details, episode, serverIndex = 0, slugs) => {
@@ -439,7 +474,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         anime: { details, episode, serverIndex, slugs: slugs ?? { [serverIndex]: animeSlug(item) ?? details.show.slug } },
         serverIndex,
         subtitle: generic ? `Episode ${episode.number}` : `E${episode.number} — ${episode.title}`,
-        progressId, resumeAt: resumeFor(progressId)
+        progressId, resumeAt: resumeFor(progressId), offline: null
       })
       window.vela.resumeCache.describe(progressId, item.title, imageUrl(item.posterPath, 'w185'))
       resolveAnime()
@@ -448,7 +483,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     selectServer: async index => {
       const { kind, item, tv, anime } = get()
-      if (!item) return
+      if (!item || get().offline) return
       if (kind === 'tmdb') { get().playTmdb(item, tv, index); return }
       if (!anime || index === anime.serverIndex) return
       const server = useSettings.getState().animeServers[index]
@@ -487,6 +522,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { sources, sourceIndex, rejected, kind, item, tv, serverIndex } = get()
       const cur = sources[sourceIndex]
       if (!cur) return
+      if (cur.offline) { set({ sources: [], error: `This download wouldn’t play${reason ? ` (${reason})` : ''}. Delete it and download another file.` }); return }
       // Also the address it goes back to when it is set up again (see `asListed`): a Torrentio file's is its id.
       const nextRejected = [...rejected, cur.url, ...(cur.debrid ? [cur.id] : []), ...(cur.origin ? [cur.origin.url] : [])]
       // The next source carries on from where this one got to (the player
@@ -541,14 +577,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     reload: () => {
-      const { kind, item, tv, anime, serverIndex } = get()
+      const { kind, item, tv, anime, serverIndex, offline } = get()
       if (!item) return
+      const saved = offline ? useOffline.getState().list.find(d => d.id === offline.id) : undefined
+      if (saved) { get().playOffline(saved); return }
       if (kind === 'tmdb') get().playTmdb(item, tv, serverIndex)
       else if (anime) get().playAnime(item, anime.details, anime.episode, anime.serverIndex, anime.slugs)
     },
 
     hasNext: () => {
-      const { kind, tv, anime, item } = get()
+      const { kind, tv, anime, item, offline } = get()
+      if (offline) { const i = offline.queue.indexOf(offline.id); return i >= 0 && i + 1 < offline.queue.length }
       if (kind === 'anime' && anime) {
         const i = anime.details.episodes.findIndex(e => e.number === anime.episode.number)
         return i >= 0 && i + 1 < anime.details.episodes.length
@@ -560,8 +599,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     next: () => {
-      const { kind, tv, anime, item, serverIndex } = get()
+      const { kind, tv, anime, item, serverIndex, offline } = get()
       if (!item || !get().hasNext()) return
+      if (offline) {
+        const nextId = offline.queue[offline.queue.indexOf(offline.id) + 1]
+        const saved = useOffline.getState().list.find(d => d.id === nextId && d.state === 'done')
+        if (saved) get().playOffline(saved)
+        return
+      }
       if (kind === 'anime' && anime) {
         const i = anime.details.episodes.findIndex(e => e.number === anime.episode.number)
         get().playAnime(item, anime.details, anime.details.episodes[i + 1], anime.serverIndex, anime.slugs)
@@ -588,7 +633,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { open, item, minimized } = get()
       if (open && minimized && item && useDock.getState().key === showKey(item)) set({ docked: true, minimized: false })
     },
-    close: () => set({ ...resetPlayback(), open: false, minimized: false, docked: false })
+    close: () => set({ ...resetPlayback(), open: false, minimized: false, docked: false, offline: null })
   }
 })
 

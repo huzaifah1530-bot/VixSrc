@@ -4,8 +4,11 @@ import { join } from 'node:path'
 import type { MenuCommand } from '@shared/types'
 import { configureDefaultSession, configureEmbedSession, lockDownContents, setPlaybackHeaders } from './network'
 import { resolveStreams } from './resolvers/streams'
-import { clearDebridToken, debridStatus, setDebridToken, setTunnelConnection, torrentioDownloadCandidates, torrentioRelease, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
-import { debridDeleteTorrent, debridStartDownloads, debridTorrents } from './resolvers/debridDownloads'
+import { clearDebridToken, debridStatus, setDebridToken, setTunnelConnection, torrentioRelease, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
+import {
+  offlineCandidates, offlineCaptions, offlineList, offlineMore, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, startDownloads, stopDownloads
+} from './offline/downloads'
+import { stopOfflineServer } from './offline/server'
 import * as anime from './resolvers/animekai'
 import { clearSubdlKey, setSubdlKey, subdlStatus } from './subtitles/subdl'
 import { thirdPartyFor } from './subtitles/thirdParty'
@@ -158,7 +161,7 @@ function buildMenu() {
   return Menu.buildFromTemplate([
     { label: 'Vela', submenu: [item('About Vela', 'about'), item('Check for Updates…', 'check-updates'), { type: 'separator' }, item('Settings…', 'settings', 'Ctrl+,'), { type: 'separator' }, { label: 'Quit Vela', accelerator: 'Ctrl+Q', click: () => app.quit() }] },
     { label: 'File', submenu: [item('Join Watch Party…', 'join-party', 'Ctrl+J'), { type: 'separator' }, item('Export Backup…', 'export', 'Ctrl+E'), item('Import Backup…', 'import', 'Ctrl+O')] },
-    { label: 'View', submenu: [item('Home', 'home', 'Ctrl+1'), item('Anime', 'anime', 'Ctrl+2'), item('Favourites', 'favorites', 'Ctrl+3'), { type: 'separator' }, item('Search', 'search', 'Ctrl+F'), item('Toggle Sidebar', 'toggle-sidebar', 'Ctrl+\\'), item('Refresh', 'refresh', 'Ctrl+R'), { type: 'separator' }, item('Back', 'back', 'Alt+Left'), item('Forward', 'forward', 'Alt+Right')] },
+    { label: 'View', submenu: [item('Home', 'home', 'Ctrl+1'), item('Anime', 'anime', 'Ctrl+2'), item('Favourites', 'favorites', 'Ctrl+3'), item('Downloads', 'downloads', 'Ctrl+4'), { type: 'separator' }, item('Search', 'search', 'Ctrl+F'), item('Toggle Sidebar', 'toggle-sidebar', 'Ctrl+\\'), item('Refresh', 'refresh', 'Ctrl+R'), { type: 'separator' }, item('Back', 'back', 'Alt+Left'), item('Forward', 'forward', 'Alt+Right')] },
     { label: 'Playback', submenu: [item('Play / Pause', 'play-pause', 'Space'), item('Full Screen', 'fullscreen', 'F')] },
     { label: 'Help', submenu: [{ label: 'TMDB', click: () => shell.openExternal('https://www.themoviedb.org') }] }
   ])
@@ -190,10 +193,15 @@ function registerIpc() {
   ipcMain.handle('torrentio:streams', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioStreams(imdbId, season, episode))
   ipcMain.handle('torrentio:resolve', (_e, id: unknown, resumeKey: unknown) => torrentioResolve(id, resumeKey))
   ipcMain.on('torrentio:release', (_e, keepFiles: unknown) => torrentioRelease(keepFiles === true))
-ipcMain.handle('torrentio:download-candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioDownloadCandidates(imdbId, season, episode))
-ipcMain.handle('debrid:torrents', () => debridTorrents())
-ipcMain.handle('debrid:start-downloads', (_e, items: unknown) => debridStartDownloads(items))
-ipcMain.handle('debrid:delete-torrent', (_e, id: unknown) => debridDeleteTorrent(id))
+  ipcMain.handle('offline:list', () => offlineList())
+  ipcMain.handle('offline:candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => offlineCandidates(imdbId, season, episode))
+  ipcMain.handle('offline:captions', (_e, setup: unknown, sourceId: unknown) => offlineCaptions(setup, sourceId))
+  ipcMain.handle('offline:start', (_e, req: unknown) => offlineStart(req))
+  ipcMain.handle('offline:more', (_e, baseId: unknown, episodes: unknown) => offlineMore(baseId, episodes))
+  ipcMain.handle('offline:remove', (_e, id: unknown) => offlineRemove(id))
+  ipcMain.on('offline:pause', (_e, id: unknown) => offlinePause(id))
+  ipcMain.on('offline:resume', (_e, id: unknown) => offlineResume(id))
+  ipcMain.handle('offline:play', (_e, id: unknown) => offlinePlay(id))
   ipcMain.handle('subtitles:third-party', (_e, query: unknown) => thirdPartyFor(query).catch(() => []))
 registerResumeCache()
 ipcMain.handle('subdl:status', () => subdlStatus())
@@ -316,6 +324,9 @@ if (!app.requestSingleInstanceLock()) {
     pendingId = extractId(launchArgs(process.argv))
     pendingParty = extractParty(launchArgs(process.argv))
     createMainWindow()
+    // Downloads carry on in the background; every window hears when one changes.
+    void startDownloads(() => { for (const w of [mainWindow, settingsWindow]) if (w && !w.isDestroyed()) w.webContents.send('offline-changed', null) })
+    app.on('will-quit', () => { stopDownloads(); stopOfflineServer() })
     link = new LinkServer(emitLink)
     link.start()
     // Dev-only hook for scripts/party-e2e.ts: join a party and report the

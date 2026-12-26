@@ -7,7 +7,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import Hls from 'hls.js'
 import { Icon } from '@/components/Icon'
 import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
-import { openDownload } from '../downloads/DownloadDialog'
 import { useSettings } from '@/stores/settings'
 import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { captionAt, parseVtt, type Cue } from '@/lib/vtt'
@@ -834,10 +833,11 @@ export function Player() {
           choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
         }))
     }] : []),
-    {
-      id: 'server', icon: 'server', label: 'Server', value: p.kind === 'anime' ? servers[p.serverIndex]?.name : serverLabel(servers[p.serverIndex], debridVia),
+    // A download plays from this PC: there's no server to choose.
+    ...(p.offline ? [] : [{
+      id: 'server', icon: 'server' as const, label: 'Server', value: p.kind === 'anime' ? servers[p.serverIndex]?.name : serverLabel(servers[p.serverIndex], debridVia),
       sections: [{ title: p.kind === 'anime' ? 'Anime servers' : 'Servers', choices: (p.kind === 'anime' ? servers.map((_, i) => i) : shownServerIndices(servers, debridVia)).map(i => ({ key: servers[i].id, label: p.kind === 'anime' ? servers[i].name : serverLabel(servers[i], debridVia), selected: i === p.serverIndex, onSelect: () => { save(); p.selectServer(i) } })) }]
-    },
+    }]),
     ...(native ? [
       { id: 'captions', icon: 'captions' as const, label: 'Captions', value: caption.kind === 'off' ? 'Off' : captionLabel, sections: captionSections },
       {
@@ -975,18 +975,7 @@ export function Player() {
           <strong>{p.error.endsWith(NOT_CACHED) ? 'Not on Real-Debrid yet' : 'Can’t play this'}</strong>
           <p>{p.error}</p>
           <div className="hero-actions">
-            {p.error.endsWith(NOT_CACHED) && p.item && p.kind === 'tmdb' ? (
-              <>
-                <button className="btn btn-primary" onClick={() => {
-                  // The dialog sits over the main window, so leave fullscreen first.
-                  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
-                  if (p.item) openDownload(p.item, p.tv ? { season: p.tv.season, episode: p.tv.episode } : null)
-                }}>
-                  <Icon name="download" size={14} stroke={2.2} />Download
-                </button>
-                <button className="btn" onClick={p.reload}>Try again</button>
-              </>
-            ) : <button className="btn btn-primary" onClick={p.reload}>Try again</button>}
+            <button className="btn btn-primary" onClick={p.reload}>Try again</button>
           </div>
         </div>
       )}

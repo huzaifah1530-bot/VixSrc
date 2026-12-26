@@ -32,6 +32,8 @@ interface Hello {
   nickname?: string
   capMbps?: number | null
   allowDownloads?: boolean
+  /** The tunnel hands out download links (0.3.0 and later). */
+  offlineDownloads?: boolean
   realDebrid?: { connected?: boolean; username?: string; premium?: boolean; expiration?: string | null; error?: string }
 }
 
@@ -76,7 +78,7 @@ export function statusOf(cfg: TunnelConfig, hello: Hello): DebridStatus {
     connected: true, via: 'tunnel',
     username: rd?.username, premium: rd?.premium, expiration: rd?.expiration ?? null,
     ...(rd?.connected === false ? { error: 'The tunnel has no Real-Debrid key yet. Add it in the tunnel app.' } : rd?.error ? { error: rd.error } : {}),
-    tunnel: { address: cfg.address, nickname: hello.nickname, capMbps: hello.capMbps ?? null, allowDownloads: hello.allowDownloads === true }
+    tunnel: { address: cfg.address, nickname: hello.nickname, capMbps: hello.capMbps ?? null, allowDownloads: hello.allowDownloads === true, offlineDownloads: hello.offlineDownloads === true }
   }
 }
 

@@ -1,39 +1,112 @@
-/* ── Download dialog (main window) ───────────────────────────────── */
-.dl-sheet .ts-body { padding-bottom: 12px; }
-.dl-file { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; }
-.dl-file + .dl-file { border-top: 1px solid var(--hairline); }
-.dl-file.is-selected { background: rgba(255,255,255,.06); }
-/* Already on Real-Debrid: shown, not choosable. */
-.dl-file.is-cached { opacity: .42; cursor: not-allowed; }
-.dl-file.is-cached:hover { background: transparent; }
-.dl-file .menu-check { padding-top: 2px; }
-.dl-file-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.dl-avail { font-size: 11px; font-weight: 600; color: var(--text-3); }
-.dl-avail.is-good { color: #30d158; }
-.dl-avail.is-bad { color: #ffb340; }
-.dl-wait { justify-content: flex-start; gap: 10px; color: var(--text-2); }
-.dl-error { color: #ff6961; font-size: 12px; }
-.dl-episode { gap: 6px; }
-.dl-episode + .dl-episode { border-top: 1px solid var(--hairline); }
-.dl-episode.is-skipped { opacity: .55; }
-.dl-episode-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.dl-episode-head .segment-note { margin-top: 0; flex: none; }
-.dl-episode-num { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 30px; }
-select.text-input.dl-episode-file { width: 100%; min-width: 0; font-size: 12px; }
-.dl-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
-.dl-foot .btn-primary { display: inline-flex; align-items: center; gap: 6px; }
+/* ── Downloads: saved on this PC to watch with no connection ───────── */
+:root { --dl-accent: #0a84ff; --dl-good: #30d158; --dl-warn: #ffb340; --dl-bad: #ff6961; }
 
-/* ── Downloads (Settings › Torrentio) ────────────────────────────── */
-.dl-row { align-items: flex-start; gap: 12px; }
-.dl-poster { width: 34px; height: 51px; flex: none; border-radius: 5px; object-fit: cover; display: grid; place-items: center;
-  background: rgba(255,255,255,.08); border: 1px solid var(--hairline); color: var(--text-3); }
-.dl-row-text { display: flex; flex-direction: column; gap: 4px; }
-.dl-row-title { font-weight: 650; }
-.dl-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); overflow: hidden; margin-top: 2px; }
-.dl-bar > div { height: 100%; border-radius: 2px; background: var(--accent, #0a84ff); transition: width .6s var(--ease); }
-.dl-state { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.dl-state.is-ok { color: #30d158; font-weight: 600; }
-.dl-state.is-bad { color: #ff6961; font-weight: 600; }
-.dl-actions { display: flex; align-items: center; gap: 6px; align-self: center; }
-.dl-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 20px; text-align: center; color: var(--text-2); }
-.dl-empty .form-hint { max-width: 340px; }
+/* The bar under a download: thin, with a soft sheen moving across while bytes come in. */
+.dl-progress { position: relative; height: 4px; border-radius: 999px; background: rgba(255,255,255,.16); overflow: hidden; }
+.dl-progress > div { position: relative; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #5ac8fa, var(--dl-accent));
+  box-shadow: 0 0 12px rgba(10,132,255,.55); transition: width .9s var(--ease); overflow: hidden; }
+.dl-progress.is-moving > div::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent);
+  transform: translateX(-100%); animation: dl-sheen 1.8s var(--ease-in-out) infinite; }
+.dl-progress.is-paused > div { background: rgba(255,255,255,.55); box-shadow: none; }
+.dl-progress.is-failed > div { background: var(--dl-bad); box-shadow: none; }
+.dl-progress.is-large { height: 8px; }
+@keyframes dl-sheen { to { transform: translateX(100%); } }
+body.no-motion .dl-progress > div::after { animation: none; }
+
+.dl-state-text { font-size: 11px; font-weight: 650; color: rgba(255,255,255,.92); font-variant-numeric: tabular-nums; letter-spacing: -.005em; }
+.dl-state-text.is-bad { color: var(--dl-bad); }
+.dl-state-text.is-warn { color: var(--dl-warn); }
+.dl-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: var(--text-3); vertical-align: 1px; }
+.dl-dot.is-downloading { background: var(--dl-accent); box-shadow: 0 0 0 0 rgba(10,132,255,.6); animation: dl-pulse 1.6s ease-out infinite; }
+.dl-dot.is-done { background: var(--dl-good); }
+.dl-dot.is-failed { background: var(--dl-bad); }
+.dl-dot.is-waiting { background: var(--dl-warn); }
+@keyframes dl-pulse { 70% { box-shadow: 0 0 0 6px rgba(10,132,255,0); } 100% { box-shadow: 0 0 0 0 rgba(10,132,255,0); } }
+body.no-motion .dl-dot { animation: none; }
+
+/* Sidebar: a small blue light next to Downloads while something downloads. */
+.sidebar-live { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--dl-accent); animation: dl-pulse 1.6s ease-out infinite; }
+.sidebar-live.is-collapsed { position: absolute; margin: 0; transform: translate(9px, -8px); }
+
+/* ── The Downloads page ─────────────────────────────────────────────── */
+.dl-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.dl-summary { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 999px; font-size: 12px; color: var(--text-2);
+  background: rgba(255,255,255,.05); border: 1px solid var(--hairline); font-variant-numeric: tabular-nums; }
+.dl-summary b { color: var(--text); font-weight: 700; }
+.dl-summary-sep { width: 1px; height: 12px; background: var(--hairline-strong); }
+.dl-summary-live { display: inline-flex; align-items: center; color: var(--text); font-weight: 600; }
+.dl-grid { grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); }
+.dl-card-art { position: relative; }
+.dl-card.is-busy .dl-card-art img { filter: saturate(.85) brightness(.82); transition: filter .4s var(--ease); }
+.dl-card.is-busy:hover .dl-card-art img { filter: none; }
+.dl-card-overlay { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 7px; padding: 34px 10px 10px;
+  background: linear-gradient(0deg, rgba(0,0,0,.86), rgba(0,0,0,.5) 55%, transparent); }
+.dl-card-check { position: absolute; right: 8px; bottom: 8px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%;
+  color: #000; background: rgba(255,255,255,.92); box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+.dl-empty-page { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 12vh 20px; }
+.dl-empty-page h2 { margin: 10px 0 0; font-size: var(--fs-title2); letter-spacing: -.02em; }
+.dl-empty-page p { max-width: 380px; line-height: 1.5; }
+.dl-empty-icon { width: 64px; height: 64px; display: grid; place-items: center; border-radius: 20px; background: rgba(255,255,255,.06); border: 1px solid var(--hairline-strong); }
+
+/* ── A downloaded title's page ──────────────────────────────────────── */
+.offline-badge { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 12px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  color: var(--text); background: rgba(255,255,255,.1); border: 1px solid var(--hairline-strong); }
+.offline-movie-progress { display: flex; flex-direction: column; gap: 8px; width: min(420px, 100%); margin-top: 16px; padding: 12px 14px; border-radius: var(--r-md);
+  background: rgba(0,0,0,.35); border: 1px solid var(--hairline); color: inherit; text-align: left; }
+.offline-movie-progress:hover { border-color: var(--hairline-strong); }
+.episode.is-pending .episode-still img { filter: grayscale(.4) brightness(.6); }
+.episode.is-pending .episode-play { opacity: 1; }
+.dl-still-bar { position: absolute; left: 8px; right: 8px; bottom: 8px; }
+
+/* ── Dialogs ────────────────────────────────────────────────────────── */
+.dl-sheet .ts-body { padding-bottom: 12px; }
+.dl-intro { margin: 0 4px 16px; font-size: 12px; color: var(--text-2); line-height: 1.45; }
+.dl-file { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.dl-file + .dl-file, .dl-files > .form-row { border-top: 1px solid var(--hairline); }
+.dl-file.is-compact { padding: 9px 12px; }
+.dl-file.is-selected { background: rgba(10,132,255,.1); }
+.dl-file .source-row { flex: 1; min-width: 0; }
+.dl-radio { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.35); transition: border-color var(--t-fast), box-shadow var(--t-fast); }
+.dl-file.is-selected .dl-radio { border-color: var(--dl-accent); box-shadow: inset 0 0 0 3.5px #111, inset 0 0 0 8px var(--dl-accent); }
+.dl-caption-name { font-weight: 550; }
+.dl-episode-select { max-width: 320px; }
+.dl-wait { justify-content: flex-start; gap: 10px; color: var(--text-2); }
+.dl-error { color: var(--dl-bad); font-size: 12px; }
+.dl-bad { color: var(--dl-bad); }
+.dl-space { display: inline-flex; align-items: center; gap: 12px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.dl-space svg { margin-right: -6px; }
+.dl-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--hairline); }
+.dl-foot .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* One download in detail. */
+.dl-hero { padding: 18px 18px 16px; margin-bottom: 14px; border-radius: var(--r-lg); border: 1px solid var(--hairline);
+  background: radial-gradient(120% 140% at 0% 0%, rgba(10,132,255,.16), transparent 60%), rgba(255,255,255,.04); }
+.dl-hero.is-done { background: radial-gradient(120% 140% at 0% 0%, rgba(48,209,88,.14), transparent 60%), rgba(255,255,255,.04); }
+.dl-hero.is-failed { background: radial-gradient(120% 140% at 0% 0%, rgba(255,69,58,.14), transparent 60%), rgba(255,255,255,.04); }
+.dl-hero-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.dl-percent { font-size: 44px; line-height: .9; font-weight: 750; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.dl-percent span { font-size: 20px; font-weight: 650; color: var(--text-2); margin-left: 2px; letter-spacing: 0; }
+.dl-hero-state { font-size: 13px; font-weight: 650; padding-bottom: 4px; }
+.dl-hero-error { margin: 10px 0 0; font-size: 12px; color: var(--dl-bad); }
+.dl-hero-error.is-warn { color: var(--dl-warn); }
+.dl-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 18px; }
+.dl-stat { padding: 11px 12px; border-radius: var(--r-md); background: rgba(255,255,255,.045); border: 1px solid var(--hairline); min-width: 0; }
+.dl-stat-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); }
+.dl-stat-value { margin-top: 4px; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dl-stat-hint { margin-top: 1px; font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dl-value { max-width: 70%; color: var(--text-2); justify-content: flex-end; text-align: right; }
+
+/* Manage. */
+.dl-manage-row { gap: 12px; }
+.dl-manage-text { display: flex; flex-direction: column; min-width: 0; }
+.dl-manage-sub { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.dl-episode-num { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 30px; color: var(--text-2); }
+.dl-delete-row { color: var(--danger); font-weight: 600; justify-content: flex-start; }
+.dl-check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.dl-check input { accent-color: var(--dl-accent); }
+.dl-more-row { justify-content: flex-start; min-height: 38px; }
+.dl-more-row:hover { background: rgba(255,255,255,.035); }
+.dl-pick-all { min-height: 38px; justify-content: flex-start; font-weight: 600; }
+.dl-more-actions { min-height: 48px; }
+.dl-more-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.dl-offline-note { justify-content: flex-start; gap: 10px; color: var(--text-2); }
