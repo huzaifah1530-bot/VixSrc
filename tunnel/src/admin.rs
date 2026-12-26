@@ -247,6 +247,7 @@ async fn live(State(s): State<Arc<AppState>>) -> Json<Value> {
         "id": l.id, "pw": l.pw, "device": l.device, "deviceLabel": l.device_label, "ip": l.ip, "file": l.file,
         "startedAt": l.started_at, "bytes": l.bytes.load(Ordering::Relaxed), "mbps": mbps(l.rate.load(Ordering::Relaxed)),
         "firstByteMs": l.first_byte_ms, "upWaitMs": l.upstream_wait_ms.load(Ordering::Relaxed), "clientWaitMs": l.client_wait_ms.load(Ordering::Relaxed),
+        "range": l.range, "purpose": l.purpose,
     })).collect();
     Json(json!({
         "now": crate::analytics::now_ms(), "mbps": if fresh { mbps(moment.bytes) } else { 0.0 }, "openStreams": streams.len(),

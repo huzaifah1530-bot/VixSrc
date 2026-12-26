@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import type { DebridStatus, DownloadCandidate, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, openRemux, remuxKeyframes, retagRemux } from '../media/remux'
+import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remuxKeyframes, retagRemux } from '../media/remux'
+import { openCached, releaseCached, UpstreamError, type CacheHandle } from '../media/fileCache'
 import { beginFileCache, takeOverSaved } from '../resumeCache/files'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
@@ -322,53 +323,95 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   // Through the tunnel the file is on the tunnel itself (plain http until it has https); direct, it must be https.
   if (conn.tunnel ? target.origin !== conn.origin : target.protocol !== 'https:') throw new Error(conn.tunnel ? 'The tunnel sent a link that isn’t its own.' : 'Real-Debrid returned an insecure link.')
 
+  // Everything that reads the file (probe, keyframe index, remux runs, subtitles, the segment scanner, Chromium)
+  // reads it from the local cache, so each byte is downloaded once. The cache knows the file by its info hash and
+  // name: a reload's new link reuses what was downloaded. With the resume cache on, that cache reads the file
+  // through the resume cache's local server, which keeps what is downloaded for next time.
+  const name = fileName(target)
+  const file = `${infoHash(entry.link) ?? target.origin}|${name}`
+  const resume = typeof resumeKey === 'string' && resumeKey.length > 0 && resumeKey.length <= 200 ? resumeKey : undefined
+
   // Resume cache: this episode is already playing from what was saved last time, from this same file. The file takes
   // over without the player noticing (same local address).
-  const key = typeof resumeKey === 'string' && resumeKey.length > 0 && resumeKey.length <= 200 ? resumeKey : undefined
-  const external = await thirdPartyTracks(thirdParty, entry.release, target.href)
-  const restored = key ? takeOverSaved(key, entry.release, target.href) : null
+  const restored = resume ? takeOverSaved(resume, entry.release, target.href) : null
   if (restored) {
     if (restored.format === 'hls') {
-      retagRemux(restored.url, target.href)
+      retagRemux(restored.url, file)
       lastDirect = { local: restored.url, file: target.href }
     }
-    const subs = restored.format === 'hls' && restored.plan ? await embeddedSubtitles(target.href, restored.plan).catch(() => []) : []
+    focusFile(file)
+    forgetSubtitles(file)
+    releaseCached()
+    const external = await thirdPartyTracks(thirdParty, entry.release, file)
+    const subs = restored.format === 'hls' && restored.plan ? await embeddedSubtitles(file, restored.url, restored.plan).catch(() => []) : []
     return { url: restored.url, format: restored.format as ResolvedStream['format'], subtitles: [...subs, ...external], resumeId: restored.id }
   }
 
-  // Read the file's real tracks. Chromium plays it directly when it can
-  // (seeking uses range requests on Real-Debrid's link); otherwise FFmpeg
-  // converts just the audio into a local HLS stream.
-  focusFile(target.href)
-  // With the resume cache on, the player (or FFmpeg) reads the file through it, which keeps what it downloads.
-  const cached = key ? await beginFileCache(key, target.href, entry.release) : null
-  const read = cached?.url ?? target.href
-  const direct = (format: ResolvedStream['format']) => {
-    cached?.setFormat(format ?? 'mp4')
-    if (cached) lastDirect = { local: read, file: target.href }
-    return { url: read, format, subtitles: external, ...(cached ? { resumeId: cached.id } : {}) }
+  focusFile(file)
+  forgetSubtitles(file)
+  releaseCached(file)
+  const external = await thirdPartyTracks(thirdParty, entry.release, file)
+  // With the resume cache on, the cache reads the file through it. If that can't be opened, it reads the link itself.
+  let saved = resume ? await beginFileCache(resume, target.href, entry.release) : null
+  let cache: CacheHandle | undefined
+  let failure: unknown
+  for (const via of saved ? [saved.url, target.href] : [target.href]) {
+    try {
+      cache = await openCached(via, file, name, via === target.href && conn.tunnel)
+      break
+    } catch (err) {
+      failure = err
+      if (saved && via === saved.url) { saved.discard(); saved = null }
+    }
   }
-  if (!ffmpegDir()) return direct(entry.format)
+  if (!cache) {
+    const status = failure instanceof UpstreamError ? failure.status : 0
+    if (status === 404 || status === 410) throw new Error('Real-Debrid no longer has this link. Try again.')
+    if (status === 401 || status === 403) throw new Error(conn.tunnel ? 'The tunnel refused this file. Its password may have been turned off.' : 'Real-Debrid refused this file.')
+    // Unreachable through the cache: let Chromium try the link itself.
+    return { url: target.href, format: entry.format, subtitles: external }
+  }
+  const opened = cache
+  const resumed = saved
+  const play = (format: ResolvedStream['format']) => {
+    resumed?.setFormat(format ?? 'mp4')
+    return { url: opened.url('play'), format, ...(resumed ? { resumeId: resumed.id } : {}) }
+  }
+  if (!ffmpegDir()) return { ...play(entry.format), subtitles: external }
+  // Read the file's real tracks. Chromium plays it directly when it can;
+  // otherwise FFmpeg converts just the audio into a local HLS stream.
   let plan: PlaybackPlan
-  try { plan = planPlayback(await probe(read)) } catch (err) {
+  try { plan = planPlayback(await probe(opened.url('probe'))) } catch (err) {
     // An unplayable codec is final; a failed probe still gets a direct try.
-    if (/can’t play|no video/.test((err as Error).message)) { cached?.discard(); throw err }
-    return direct(entry.format)
+    if (/can’t play|no video/.test((err as Error).message)) { resumed?.discard(); throw err }
+    return { ...play(entry.format), subtitles: external }
   }
   // The file's own subtitle tracks first (timed for it), then third-party ones.
-  const subtitles = [...await embeddedSubtitles(target.href, plan).catch(() => []), ...external]
-  if (plan.direct) return { ...direct(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }
-  const local = await openRemux(read, plan, { fileKey: target.href })
-  lastDirect = { local, file: target.href }
-  if (cached) cached.setConverted(local, plan, remuxKeyframes(local) ?? null)
-  return { url: local, format: 'hls', subtitles, ...(cached ? { resumeId: cached.id } : {}) }
+  const subtitles = [...await embeddedSubtitles(file, opened.url('sub'), plan).catch(() => []), ...external]
+  if (plan.direct) return { ...play(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }
+  const local = await openRemux(file, opened.url('remux'), plan)
+  lastDirect = { local, file: opened.url('scan') }
+  resumed?.setConverted(local, plan, remuxKeyframes(local) ?? null)
+  return { url: local, format: 'hls', subtitles, ...(resumed ? { resumeId: resumed.id } : {}) }
 }
-/** The Real-Debrid file behind the local stream last opened, so readers that
- *  aren't the player (segment matching) can use it instead of the converter. */
+
+/** The 40-character info hash in a Torrentio link (/resolve/realdebrid/<token>/<hash>/…). */
+function infoHash(link: string): string | null {
+  try { return /\/([a-f0-9]{40})(?:\/|$)/i.exec(new URL(link).pathname)?.[1]?.toLowerCase() ?? null } catch { return null }
+}
+
+/** The file name at the end of a Real-Debrid or tunnel link. */
+function fileName(url: URL): string {
+  const last = url.pathname.split('/').pop() ?? ''
+  try { return decodeURIComponent(last) || 'video' } catch { return last || 'video' }
+}
+
+/** The file behind the local stream last opened (the cache's address, or the link for a saved copy), so readers that
+ *  aren't the player (segment matching) can read it instead of the converter. */
 let lastDirect: { local: string; file: string } | null = null
 export function directFileFor(url: string): string | null {
   return lastDirect && lastDirect.local === url ? lastDirect.file : null
 }
 
-/** The player moved off Torrentio: stop any local conversion. */
-export function torrentioRelease(): void { lastDirect = null; closeRemux() }
+/** The player moved off Torrentio: stop any local conversion and drop the cache. */
+export function torrentioRelease(): void { lastDirect = null; closeRemux(); releaseCached() }

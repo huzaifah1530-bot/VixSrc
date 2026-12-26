@@ -88,7 +88,7 @@ export async function instantFile(key: string, position: number): Promise<{ id: 
   if (format === 'hls') {
     if (!converted?.plan || !ffmpegDir()) { service.discard(started.id); return null }
     try {
-      url = await openRemux(started.url, converted.plan, { fileKey: `resume:${key}`, keyframes: converted.keyframes })
+      url = await openRemux(`resume:${key}`, started.url, converted.plan, { keyframes: converted.keyframes })
     } catch {
       service.discard(started.id)
       return null

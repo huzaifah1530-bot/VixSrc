@@ -22,6 +22,8 @@ import { accountCall, accountStatus } from './account'
 import { openSystemCaptionSettings, systemCaptionStyle } from './captionStyle'
 import { cancelRead, readFeatures, segmentReaderAvailable } from './segments/reader'
 import { registerResumeCache } from './resumeCache'
+import { configureCache, stopCache } from './media/fileCache'
+import { setMediaLogDir } from './media/log'
 
 const DEFAULT_TMDB_CREDENTIAL = 'ce5e1892fe2fdf9006a6b4dfabe1fea4'
 const PROTOCOLS = ['vela', 'vixscr'] // vixscr:// kept so old links still open
@@ -303,6 +305,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null)
+    setMediaLogDir(join(app.getPath('userData'), 'logs'))
+    configureCache({ root: join(app.getPath('temp'), 'vela-cache') })
+    app.on('will-quit', stopCache)
     app.on('web-contents-created', (_e, contents) => lockDownContents(contents))
     configureDefaultSession(() => mainWindow?.webContents.id ?? null)
     await configureEmbedSession((url, referer) => mainWindow?.webContents.send('embed-sniffed', { url, referer }))

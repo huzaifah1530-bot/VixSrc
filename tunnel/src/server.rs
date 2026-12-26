@@ -72,6 +72,33 @@ pub struct LiveStream {
     /// Bytes sent in the last full second (set by the sampler).
     pub rate: AtomicU64,
     prev_bytes: AtomicU64,
+    /// The client's `Range` and Real-Debrid's `Content-Range`.
+    pub range: Option<String>,
+    pub content_range: Option<String>,
+    /// What the client says the stream is for (`X-Vela-Purpose`).
+    pub purpose: Option<String>,
+    /// The body's length as Real-Debrid announced it. A stream that sent this much is complete even though the
+    /// server stops reading the body there without asking for its end.
+    expected: Option<u64>,
+    /// Who ended the stream and why, once someone has. A stream dropped with nothing set here was closed by the client.
+    end: Mutex<Option<(&'static str, String)>>,
+}
+
+impl LiveStream {
+    fn ended(&self, by: &'static str, reason: impl Into<String>) {
+        let mut end = self.end.lock().unwrap();
+        if end.is_none() {
+            *end = Some((by, reason.into()));
+        }
+    }
+}
+
+/// A short, printable copy of a header the client sent, for the log.
+fn header_text(headers: &HeaderMap, name: &str, max: usize) -> Option<String> {
+    let v = headers.get(name)?.to_str().ok()?;
+    let clean: String = v.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(max).collect();
+    let clean = clean.trim().to_string();
+    (!clean.is_empty()).then_some(clean)
 }
 
 /// The last second of traffic, which the admin page shows as the current speed.
@@ -546,10 +573,18 @@ impl Drop for OpenStream {
         self.stat.active.fetch_sub(1, Ordering::Relaxed);
         self.state.live.lock().unwrap().remove(&self.live.id);
         let l = &self.live;
+        let sent = l.bytes.load(Ordering::Relaxed);
+        let (closed_by, close_reason) = l.end.lock().unwrap().take().unwrap_or_else(|| match l.expected {
+            Some(n) if sent >= n => ("complete", "every byte asked for was sent".to_string()),
+            Some(n) => ("client", format!("connection closed after {sent} of {n} bytes")),
+            None => ("client", "connection closed".to_string()),
+        });
         self.state.analytics.request(Logged {
             ts: l.started_at, pw: l.pw.clone(), device: l.device.clone(), ip: l.ip.clone(), kind: "media",
             detail: Some(l.file.clone()), status: self.status, bytes: l.bytes.load(Ordering::Relaxed), ms: l.started.elapsed().as_millis() as u64,
             first_byte_ms: l.first_byte_ms, up_wait_ms: l.upstream_wait_ms.load(Ordering::Relaxed), client_wait_ms: l.client_wait_ms.load(Ordering::Relaxed),
+            range: l.range.clone(), content_range: l.content_range.clone(), req_id: l.id, purpose: l.purpose.clone(),
+            closed_by: Some(closed_by), close_reason: Some(close_reason),
         });
     }
 }
@@ -592,8 +627,16 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     builder = builder.header(HeaderName::from_static("x-content-type-options"), "nosniff");
     // The link itself is the credential (no cookies), so a page's player may read it.
     builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*").header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "content-length, content-range, accept-ranges");
+    let range = header_text(headers, "range", 100);
+    let content_range = header_text(upstream.headers(), "content-range", 100);
+    let purpose = header_text(headers, "x-vela-purpose", 160);
     if head || status == StatusCode::RANGE_NOT_SATISFIABLE {
-        s.analytics.request(Logged { ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind: "media", detail: Some(name), status: status.as_u16(), ms: started.elapsed().as_millis() as u64, first_byte_ms: answered_in.as_millis() as u64, ..Default::default() });
+        s.analytics.request(Logged {
+            ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind: "media", detail: Some(name), status: status.as_u16(),
+            ms: started.elapsed().as_millis() as u64, first_byte_ms: answered_in.as_millis() as u64,
+            range, content_range, purpose, closed_by: Some("complete"), close_reason: Some(if head { "HEAD" } else { "range not satisfiable" }.into()),
+            ..Default::default()
+        });
         return Ok(builder.body(Body::empty()).expect("response"));
     }
 
@@ -606,6 +649,8 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
         started_at, started, bytes: AtomicU64::new(0), first_byte_ms: answered_in.as_millis() as u64,
         upstream_wait_ms: AtomicU64::new(0), client_wait_ms: AtomicU64::new(0), last_yield_ms: AtomicU64::new(0),
         rate: AtomicU64::new(0), prev_bytes: AtomicU64::new(0),
+        range, content_range, purpose, end: Mutex::new(None),
+        expected: upstream.content_length(),
     });
     s.live.lock().unwrap().insert(live.id, live.clone());
     let guard = OpenStream { stat: stat.clone(), state: s.clone(), live, status: status.as_u16() };
@@ -622,16 +667,23 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
                 live.client_wait_ms.fetch_add(since_start.saturating_sub(last), Ordering::Relaxed);
             }
             let asked = Instant::now();
-            let chunk = chunks.next().await?;
+            let Some(chunk) = chunks.next().await else {
+                live.ended("complete", "Real-Debrid sent everything asked for");
+                return None;
+            };
             live.upstream_wait_ms.fetch_add(asked.elapsed().as_millis() as u64, Ordering::Relaxed);
             // A password turned off or deleted mid-stream ends its streams at the next chunk.
             if state.store.get(&id).is_none_or(|e| !e.enabled) {
+                live.ended("tunnel", "password turned off");
                 return None;
             }
-            if let Ok(bytes) = &chunk {
-                limiter.take(bytes.len()).await;
-                stat.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                live.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            match &chunk {
+                Ok(bytes) => {
+                    limiter.take(bytes.len()).await;
+                    stat.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    live.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
+                Err(e) => live.ended("upstream", format!("Real-Debrid read failed: {e}")),
             }
             live.last_yield_ms.store((live.started.elapsed().as_millis() as u64).max(1), Ordering::Relaxed);
             Some((chunk, (chunks, guard)))
