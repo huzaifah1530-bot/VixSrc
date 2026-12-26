@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
 import type { MediaItem, MediaRow } from '@shared/types'
-import { Grid, Row, SkeletonRows, Spinner, StatusCard } from '@/components/Media'
-import { Hero } from './Hero'
+import { EmptyState, ErrorCard, Grid, Row, SkeletonGrid, SkeletonRows } from '@/components/Media'
+import { Hero, HERO_COUNT } from './Hero'
 import { loadHomeRows, loadRecommended, searchTmdb } from '@/lib/tmdb'
 import { watchedTitles } from '@shared/recommended'
 import { homeRecents, useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
 import { useNav, useRefresh, useSearch } from '@/stores/ui'
 import { quickPlay } from '../details/actions'
+import { errorText } from '@/lib/errorReport'
 
 interface CatalogState { rows: MediaRow[]; loading: boolean; error: string | null; loadedFor: string | null; load: (force?: boolean) => Promise<void> }
-
 export const useCatalog = create<CatalogState>((set, get) => ({
   rows: [], loading: false, error: null, loadedFor: null,
   load: async force => {
@@ -22,7 +22,7 @@ export const useCatalog = create<CatalogState>((set, get) => ({
     try {
       set({ rows: await loadHomeRows(animeEnabled), loading: false, loadedFor: sig })
     } catch (err) {
-      set({ loading: false, error: (err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') })
+      set({ loading: false, error: errorText(err) || 'No details' })
     }
   }
 }))
@@ -30,22 +30,25 @@ export const useCatalog = create<CatalogState>((set, get) => ({
 export function useDebouncedSearch(query: string, run: (q: string) => Promise<MediaItem[]>, onDone: (q: string, n: number) => void) {
   const [results, setResults] = useState<MediaItem[]>([])
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     const q = query.trim()
-    if (q.length < 2) { setResults([]); setBusy(false); return }
+    if (q.length < 2) { setResults([]); setBusy(false); setError(null); return }
     setBusy(true)
+    setError(null)
     let live = true
     const t = setTimeout(async () => {
       try {
         const r = await run(q)
         if (live) { setResults(r); onDone(q, r.length) }
-      } catch { if (live) setResults([]) }
+      } catch (err) { if (live) { setResults([]); setError(errorText(err) || 'No details') } }
       if (live) setBusy(false)
     }, 450)
     return () => { live = false; clearTimeout(t) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query])
-  return { results, busy }
+  }, [query, attempt])
+  return { results, busy, error, retry: () => setAttempt(a => a + 1) }
 }
 
 /** The "Recommended for you" row. It is worked out again when what was watched or saved changes, never on every screen draw. */
@@ -80,35 +83,39 @@ export function HomePage() {
   const query = useSearch(s => s.query)
   const push = useNav(s => s.push)
   const refresh = useRefresh(s => s.token)
-
   useEffect(() => { load() }, [load, credential, animeEnabled])
   useEffect(() => { if (refresh) load(true) }, [refresh, load])
-
-  const { results, busy } = useDebouncedSearch(query, q => searchTmdb(q, animeEnabled), (q, n) => { if (n) addSearch(q) })
+  const search = useDebouncedSearch(query, q => searchTmdb(q, animeEnabled), (q, n) => { if (n) addSearch(q) })
   const open = (item: MediaItem) => push({ name: 'details', item })
-
   const shown = useMemo(() => {
     const cw = homeRecents(recents).filter(i => !animeEnabled || !i.anime)
-    const cwRow = cw.length ? [{ title: 'Continue watching', subtitle: 'Pick up where you left off', items: cw }] : []
-    const recRow = recommended.length ? [{ title: 'Recommended for you', subtitle: 'Based on what you have watched and saved', items: recommended }] : []
+    const cwRow = cw.length ? [{ title: 'Continue watching', subtitle: '', items: cw }] : []
+    const recRow = recommended.length ? [{ title: 'Recommended for you', subtitle: '', items: recommended }] : []
     const all = [...cwRow, ...recRow, ...rows]
     if (filter === 'all') return all
     return all.map(r => ({ ...r, items: r.items.filter(i => i.type === filter) })).filter(r => r.items.length)
   }, [rows, recents, recommended, filter, animeEnabled])
+  const featured = useMemo(() => (rows[0]?.items ?? []).filter(i => i.backdropPath && (filter === 'all' || i.type === filter)).slice(0, HERO_COUNT), [rows, filter])
 
-  if (query.trim().length >= 2) {
+  const q = query.trim()
+  if (q.length >= 2) {
     return (
       <div className="page">
-        <div className="page-head"><span className="eyebrow">Search</span><h2 className="page-title">Results for “{query.trim()}”</h2></div>
-        {busy && !results.length ? <Spinner label="Searching TMDB…" /> : results.length ? <Grid items={results} onOpen={open} onPlay={quickPlay} /> : <StatusCard title="No matches" message="Try a different title or add the year." />}
+        <div className="page-head"><h2 className="page-title">Results for “{q}”</h2></div>
+        {search.error
+          ? <ErrorCard report={{ title: 'Couldn’t search right now', message: 'Check your connection, then try again.', where: 'Home › Search', doing: `Searching for “${q}”`, details: search.error }} onRetry={search.retry} />
+          : search.busy && !search.results.length ? <SkeletonGrid />
+            : search.results.length ? <Grid items={search.results} onOpen={open} onPlay={quickPlay} />
+              : <EmptyState icon="search" title={`No results for “${q}”`} message="Check the spelling, or try the original title." />}
       </div>
     )
   }
-
   return (
     <div className="page page-home">
-      <Hero items={rows.flatMap(r => r.items).slice(0, 20)} />
-      {error && <StatusCard title="Couldn’t load the catalogue" message={error} action={<button className="btn" onClick={() => load(true)}>Try again</button>} />}
+      {error && !rows.length
+        ? <ErrorCard className="page-error" report={{ title: 'Couldn’t load what’s on', message: 'Check your connection, then try again.', where: 'Home', doing: 'Loading the catalogue', details: error }} onRetry={() => load(true)} />
+        : <Hero items={featured} />}
+      {error && rows.length > 0 && <ErrorCard report={{ title: 'Couldn’t refresh what’s on', message: 'You’re seeing what was loaded before.', where: 'Home', doing: 'Refreshing the catalogue', details: error }} onRetry={() => load(true)} />}
       {loading && !rows.length ? <SkeletonRows /> : shown.map(r => (
         <Row key={r.title} row={r} onOpen={open} onPlay={quickPlay} showProgress={r.title === 'Continue watching'} />
       ))}

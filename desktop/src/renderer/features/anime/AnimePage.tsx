@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import type { AnimeShow, MediaItem, MediaRow } from '@shared/types'
 import { Icon } from '@/components/Icon'
-import { Grid, Row, SkeletonRows, Spinner, StatusCard } from '@/components/Media'
+import { EmptyState, ErrorCard, Grid, Row, SkeletonGrid, SkeletonRows } from '@/components/Media'
 import { animeRecents, useIsFavorite, useLibrary } from '@/stores/library'
 import { useSettings } from '@/stores/settings'
 import { toast, useNav, useRefresh, useSearch } from '@/stores/ui'
@@ -10,10 +10,17 @@ import { usePlayer } from '@/stores/player'
 import { useDebouncedSearch } from '../home/HomePage'
 import { cx } from '@/lib/format'
 import { animeSlug } from '@/lib/tmdb'
+import { errorText } from '@/lib/errorReport'
+import { useAmbientImage } from '@/lib/artwork'
 
 /** Anime-catalogue titles are stored as `kai:<slug>` MediaItems, like iOS. */
 export function animeItem(show: AnimeShow, description = ''): MediaItem {
-  const counts = [show.subCount ? `Sub ${show.subCount}` : '', show.dubCount ? `Dub ${show.dubCount}` : ''].filter(Boolean)
+  const n = (x: number) => x.toLocaleString('en-GB')
+  const total = Math.max(show.subCount ?? 0, show.dubCount ?? 0)
+  const counts = [
+    total ? `${n(total)} episode${total === 1 ? '' : 's'}` : '',
+    show.dubCount ? (show.dubCount === total ? 'Dubbed' : `${n(show.dubCount)} dubbed`) : ''
+  ].filter(Boolean)
   return {
     tmdbId: 'kai:' + show.slug,
     type: 'tv',
@@ -29,7 +36,6 @@ export function animeItem(show: AnimeShow, description = ''): MediaItem {
 }
 
 const catalogBase = () => useSettings.getState().animeServers[0]?.base
-const catalogName = () => useSettings.getState().animeServers[0]?.name ?? 'AnimeKai'
 const synopsisCache = new Map<string, string>()
 
 export async function withSynopsis(item: MediaItem): Promise<MediaItem> {
@@ -43,30 +49,29 @@ export async function withSynopsis(item: MediaItem): Promise<MediaItem> {
   return item
 }
 
-interface AnimeCatalog { rows: MediaRow[]; loading: boolean; error: string | null; base: string | null; load: (force?: boolean) => Promise<void> }
+interface AnimeCatalog { rows: MediaRow[]; loading: boolean; error: string | null; noServer: boolean; base: string | null; load: (force?: boolean) => Promise<void> }
 export const useAnimeCatalog = create<AnimeCatalog>((set, get) => ({
-  rows: [], loading: false, error: null, base: null,
+  rows: [], loading: false, error: null, noServer: false, base: null,
   load: async force => {
     const base = catalogBase()
-    if (!base) { set({ rows: [], error: 'Add an anime server in Settings.' }); return }
+    if (!base) { set({ rows: [], error: null, noServer: true }); return }
     if (!force && (get().loading || get().base === base)) return
-    set({ loading: true, error: null })
-    const lists = await Promise.all([
-      '/most-viewed?page=1', '/filter?sort=latest-updated&page=1', '/filter?sort=score&page=1', '/filter?sort=latest-added&page=1'
-    ].map(p => window.vela.anime.list(base, p).catch(() => [] as AnimeShow[])))
-    const name = catalogName()
+    set({ loading: true, error: null, noServer: false })
+    const failures: string[] = []
+    const paths = ['/most-viewed?page=1', '/filter?sort=latest-updated&page=1', '/filter?sort=score&page=1', '/filter?sort=latest-added&page=1']
+    const lists = await Promise.all(paths.map(p => window.vela.anime.list(base, p).catch(err => { failures.push(`${p}: ${errorText(err)}`); return [] as AnimeShow[] })))
     const rows = [
-      { title: 'Most viewed', subtitle: `Popular on ${name}`, items: lists[0].map(s => animeItem(s)) },
-      { title: 'New episodes', subtitle: 'Latest updated', items: lists[1].map(s => animeItem(s)) },
-      { title: 'Top rated', subtitle: 'Highest scores', items: lists[2].map(s => animeItem(s)) },
-      { title: 'Newly added', subtitle: 'Just arrived', items: lists[3].map(s => animeItem(s)) }
+      { title: 'Most viewed', subtitle: '', items: lists[0].map(s => animeItem(s)) },
+      { title: 'New episodes', subtitle: '', items: lists[1].map(s => animeItem(s)) },
+      { title: 'Top rated', subtitle: '', items: lists[2].map(s => animeItem(s)) },
+      { title: 'Newly added', subtitle: '', items: lists[3].map(s => animeItem(s)) }
     ].filter(r => r.items.length)
-    set({ rows, loading: false, base, error: rows.length ? null : `Couldn’t reach ${name}. Check your connection or try another anime server in Settings.` })
+    set({ rows, loading: false, base, error: rows.length ? null : [`Server: ${useSettings.getState().animeServers[0]?.name ?? ''} (${base})`, ...failures].join('\n') || 'Every list came back empty' })
   }
 }))
 
 export function AnimePage() {
-  const { rows, loading, error, load } = useAnimeCatalog()
+  const { rows, loading, error, noServer, load } = useAnimeCatalog()
   const recents = useLibrary(s => s.recents)
   const addSearch = useLibrary(s => s.addSearch)
   const query = useSearch(s => s.query)
@@ -77,18 +82,32 @@ export function AnimePage() {
   useEffect(() => { load() }, [load, servers])
   useEffect(() => { if (refresh) load(true) }, [refresh, load])
 
-  const { results, busy } = useDebouncedSearch(query, async q => {
+  const search = useDebouncedSearch(query, async q => {
     const base = catalogBase()
     return base ? (await window.vela.anime.search(base, q)).map(s => animeItem(s)) : []
   }, (q, n) => { if (n) addSearch(q, true) })
 
   const open = (item: MediaItem) => push({ name: 'anime-details', item })
 
-  if (query.trim().length >= 2) {
+  const q = query.trim()
+  if (q.length >= 2) {
     return (
       <div className="page">
-        <div className="page-head"><span className="eyebrow">Search · {catalogName()}</span><h2 className="page-title">Results for “{query.trim()}”</h2></div>
-        {busy && !results.length ? <Spinner label="Searching…" /> : results.length ? <Grid items={results} onOpen={open} /> : <StatusCard title="No matches" message="Try the English or Japanese title." />}
+        <div className="page-head"><h2 className="page-title">Results for “{q}”</h2></div>
+        {search.error
+          ? <ErrorCard report={{ title: 'Couldn’t search anime right now', message: 'Try again, or choose another anime server in Settings.', where: 'Anime › Search', doing: `Searching for “${q}”`, server: useSettings.getState().animeServers[0]?.name, details: search.error }} onRetry={search.retry} />
+          : search.busy && !search.results.length ? <SkeletonGrid />
+            : search.results.length ? <Grid items={search.results} onOpen={open} />
+              : <EmptyState icon="search" title={`No results for “${q}”`} message="Try the English or the Japanese title." />}
+      </div>
+    )
+  }
+
+  if (noServer) {
+    return (
+      <div className="page">
+        <EmptyState icon="server" title="No anime server" message="Add one in Settings › Anime to fill this section."
+          action={<button className="btn" onClick={() => window.vela.window.openSettings()}>Open settings</button>} />
       </div>
     )
   }
@@ -96,17 +115,22 @@ export function AnimePage() {
   const cw = animeRecents(recents)
   return (
     <div className="page page-home">
-      <AnimeHero items={rows[0]?.items ?? []} />
-      {error && <StatusCard title="Anime unavailable" message={error} action={<button className="btn" onClick={() => load(true)}>Try again</button>} />}
-      {cw.length > 0 && <Row row={{ title: 'Continue watching', subtitle: 'Saved on this device', items: cw }} onOpen={open} showProgress />}
+      {error && !rows.length
+        ? <ErrorCard className="page-error" report={{ title: 'Couldn’t load anime', message: 'Try again, or choose another anime server in Settings.', where: 'Anime', doing: 'Loading the anime lists', server: useSettings.getState().animeServers[0]?.name, details: error }} onRetry={() => load(true)} />
+        : <AnimeHero items={(rows[0]?.items ?? []).slice(0, 6)} />}
+      {cw.length > 0 && <Row row={{ title: 'Continue watching', subtitle: '', items: cw }} onOpen={open} showProgress />}
       {loading && !rows.length ? <SkeletonRows /> : rows.map(r => <Row key={r.title} row={r} onOpen={open} />)}
     </div>
   )
 }
 
-/** Poster on the left over a blurred copy of itself, like the iOS banner. */
+/**
+ * Poster on the left over a blurred copy of itself (the page's ambient wash), like the iOS banner. Like Home's
+ * banner, the active dot fills over ten seconds and pointing at the text or the dots holds the current title.
+ */
 function AnimeHero({ items }: { items: MediaItem[] }) {
   const [index, setIndex] = useState(0)
+  const [held, setHeld] = useState(false)
   const [hero, setHero] = useState<MediaItem | null>(null)
   const playerOpen = usePlayer(s => s.open)
   const push = useNav(s => s.push)
@@ -122,34 +146,34 @@ function AnimeHero({ items }: { items: MediaItem[] }) {
     return () => { live = false }
   }, [items, index])
 
-  useEffect(() => {
-    if (items.length < 2 || playerOpen) return
-    const t = setInterval(() => setIndex(i => (i + 1) % items.length), 10_000)
-    return () => clearInterval(t)
-  }, [items, playerOpen])
+  useAmbientImage(hero?.posterPath)
+  const advance = () => setIndex(i => (i + 1) % Math.max(1, items.length))
 
-  if (!hero) return <div className="hero hero-empty" />
+  if (!hero) return <div className="hero anime-hero skeleton" aria-hidden="true" />
   return (
-    <section className="hero anime-hero" aria-label="Featured anime">
-      <img key={hero.tmdbId} className="anime-hero-blur" src={hero.posterPath ?? ''} alt="" />
-      <div className="hero-scrim" />
-      <div className="anime-hero-body">
+    <section className={cx('hero anime-hero', (held || playerOpen) && 'is-paused')} aria-label="Featured anime"
+      onFocus={() => setHeld(true)} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setHeld(false) }}>
+      <div className="anime-hero-body" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
         <img key={hero.tmdbId + 'p'} className="anime-hero-poster" src={hero.posterPath ?? ''} alt="" />
         <div className="hero-content" key={hero.tmdbId}>
-          <span className="eyebrow">{hero.year}</span>
+          {hero.year && <div className="meta-line"><span>{hero.year}</span></div>}
           <h2 className="hero-title">{hero.title}</h2>
           <p className="hero-desc clamp-3">{hero.description}</p>
           <div className="hero-actions">
-            <button className="btn btn-primary" onClick={() => push({ name: 'anime-details', item: hero })}><Icon name="play" size={14} fill />Play</button>
-            <button className="btn btn-icon" aria-label={favorite ? 'Remove from favourites' : 'Add to favourites'} onClick={() => toast(toggle(hero) ? 'Added to favourites' : 'Removed from favourites')}>
-              <Icon name="heart" size={15} fill={favorite} />
+            <button className="btn btn-primary large" onClick={() => push({ name: 'anime-details', item: hero })}>Episodes</button>
+            <button className="btn btn-icon large on-art" aria-label={favorite ? 'Remove from favourites' : 'Add to favourites'} title={favorite ? 'Remove from favourites' : 'Add to favourites'} onClick={() => toast(toggle(hero) ? 'Added to favourites' : 'Removed from favourites')}>
+              <Icon name="heart" size={16} fill={favorite} />
             </button>
           </div>
         </div>
       </div>
       {items.length > 1 && (
-        <div className="hero-dots">
-          {items.slice(0, 15).map((it, i) => <button key={it.tmdbId} aria-label={it.title} className={cx('dot', i === index % items.length && 'is-active')} onClick={() => setIndex(i)} />)}
+        <div className="hero-dots" role="tablist" aria-label="Featured anime" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}>
+          {items.map((it, i) => (
+            <button key={it.tmdbId} role="tab" aria-selected={i === index % items.length} aria-label={it.title} className={cx('dot', i === index % items.length && 'is-active')} onClick={() => setIndex(i)}>
+              {i === index % items.length && <span className="dot-fill" onAnimationEnd={advance} />}
+            </button>
+          ))}
         </div>
       )}
     </section>

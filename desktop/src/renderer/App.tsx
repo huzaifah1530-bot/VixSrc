@@ -2,13 +2,14 @@ import { useEffect } from 'react'
 import type { MenuCommand } from '@shared/types'
 import { Sidebar, Toolbar, useWindowFocusClass } from './components/Chrome'
 import { ContextMenuHost, Toast } from './components/Media'
+import { Ambient } from './components/Ambient'
 import { HomePage } from './features/home/HomePage'
 import { AnimePage } from './features/anime/AnimePage'
 import { AnimeDetailsPage } from './features/anime/AnimeDetailsPage'
 import { DetailsPage } from './features/details/DetailsPage'
 import { FavoritesPage } from './features/favorites/FavoritesPage'
 import { Player } from './features/player/Player'
-import { useNav, useRefresh, useSearch, toast } from './stores/ui'
+import { useNav, useRefresh, useSearch, toastError } from './stores/ui'
 import { useSettings } from './stores/settings'
 import { usePlayer } from './stores/player'
 import { exportBackup, importBackup } from './lib/backup'
@@ -19,7 +20,7 @@ import { startLinkClient } from './stores/link'
 import { create } from 'zustand'
 import { joinParty } from './lib/party'
 import { FollowPrompt, JoinPartyDialog, PartyDock, StartPartyDialog } from './features/party/PartyPanel'
-import { UpdateDialog, useUpdate } from './features/update/UpdateDialog'
+import { AboutDialog, checkForUpdates, UpdateDialog, useAbout, useUpdate } from './features/update/UpdateDialog'
 import { ConfirmDialog } from './features/party/ConfirmDialog'
 import { StatusPill } from './components/StatusPill'
 import { requestSync } from './lib/syncStatus'
@@ -50,9 +51,8 @@ function runCommand(cmd: MenuCommand) {
     case 'settings': window.vela.window.openSettings(); break
     case 'export': exportBackup(); break
     case 'import': importBackup(); break
-    case 'check-updates': case 'about':
-      window.vela.updater.check().then(r => { if (r.updateAvailable) useUpdate.setState({ result: r }); else toast(r.error ? r.error : `Vela ${window.vela.version} is up to date`) })
-      break
+    case 'about': useAbout.setState({ open: true }); break
+    case 'check-updates': void checkForUpdates(); break
     case 'join-party': useJoinDialog.setState({ open: true }); break
     case 'play-pause': case 'fullscreen': break // handled by the player's own key handler
   }
@@ -66,7 +66,7 @@ async function openById(id: string) {
       if (item) { useNav.getState().push({ name: 'details', item }); return }
     } catch { /* try the other type */ }
   }
-  toast(`Couldn’t find TMDB title ${id}`)
+  toastError({ title: 'Couldn’t open that link', where: 'Opening a link', doing: `Finding title ${id}`, details: `No movie or show with id ${id}` })
 }
 
 export function App() {
@@ -138,6 +138,7 @@ export function App() {
 
   return (
     <div className={cx('app', collapsed && 'sidebar-collapsed', miniPlayer && 'has-mini-player')}>
+      <Ambient />
       <Sidebar />
       <div className="main" inert={playerOpen}>
         <Toolbar />
@@ -159,6 +160,7 @@ export function App() {
       <ConnectDialog />
       <OfferDialog />
       <UpdateDialog />
+      <AboutDialog />
       {joinOpen && <JoinPartyDialog onClose={() => useJoinDialog.setState({ open: false })} />}
       <TitleSettingsHost />
       <DownloadSetupHost />

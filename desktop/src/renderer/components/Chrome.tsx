@@ -1,5 +1,7 @@
-// Window chrome: macOS-style traffic lights, unified toolbar and the
-// floating glass sidebar.
+// Window chrome: the toolbar (which is also the title bar), the sidebar and,
+// where the system doesn't draw them, the window controls.
+// On Windows the main process asks for Windows' own caption buttons over the
+// top-right corner (titleBarOverlay), so the toolbar only leaves room for them.
 import { useEffect, useRef, useState } from 'react'
 import { Icon, type IconName } from './Icon'
 import { useNav, useSearch, useRefresh, type Route } from '@/stores/ui'
@@ -10,9 +12,13 @@ import { scrollBehavior } from '@/lib/motion'
 import { useLink } from '@/stores/link'
 import { useOffline } from '@/stores/offline'
 
-/** Greys the traffic lights only when the window itself is inactive, like macOS. */
+/** True where the system draws the window's caption buttons (Windows). */
+export const systemCaptionButtons = () => window.vela?.platform === 'win32'
+
+/** Marks the window as inactive (for dimmed chrome) and the platform (for layout), on <body>. */
 export function useWindowFocusClass() {
   useEffect(() => {
+    document.body.classList.add(`platform-${window.vela?.platform ?? 'web'}`)
     const update = () => document.body.classList.toggle('window-inactive', !document.hasFocus())
     update()
     window.addEventListener('focus', update)
@@ -21,19 +27,22 @@ export function useWindowFocusClass() {
   }, [])
 }
 
-export function TrafficLights() {
+/** Drawn window controls, only where the system doesn't provide them (frameless on macOS and Linux). */
+export function WindowControls() {
+  if (systemCaptionButtons()) return null
   return (
     <div className="traffic" role="group" aria-label="Window controls">
       <button className="tl tl-close" aria-label="Close" onClick={() => window.vela.window.close()}><svg viewBox="0 0 12 12"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" /></svg></button>
       <button className="tl tl-min" aria-label="Minimise" onClick={() => window.vela.window.minimize()}><svg viewBox="0 0 12 12"><path d="M3 6h6" /></svg></button>
-      <button className="tl tl-max" aria-label="Zoom" onClick={() => window.vela.window.toggleMaximize()}><svg viewBox="0 0 12 12"><path d="M3.5 8.5V4.6l3.9 3.9zM8.5 3.5v3.9L4.6 3.5z" fill="currentColor" stroke="none" /></svg></button>
+      <button className="tl tl-max" aria-label="Maximise" onClick={() => window.vela.window.toggleMaximize()}><svg viewBox="0 0 12 12"><path d="M3.5 8.5V4.6l3.9 3.9zM8.5 3.5v3.9L4.6 3.5z" fill="currentColor" stroke="none" /></svg></button>
     </div>
   )
 }
 
-const sectionTitle = (r: Route) =>
-  r.name === 'home' ? 'Home' : r.name === 'anime' ? 'Anime' : r.name === 'favorites' ? 'Favourites' : r.name === 'downloads' ? 'Downloads'
-    : r.name === 'offline-details' ? r.title : r.item.title
+const sectionTitle = (r: Route, searching: boolean) =>
+  searching && (r.name === 'home' || r.name === 'anime' || r.name === 'favorites') ? 'Search'
+    : r.name === 'home' ? 'Home' : r.name === 'anime' ? 'Anime' : r.name === 'favorites' ? 'Favourites' : r.name === 'downloads' ? 'Downloads'
+      : r.name === 'offline-details' ? r.title : r.item.title
 
 export function Toolbar() {
   const { route, back, forward, index, stack } = useNav()
@@ -44,24 +53,30 @@ export function Toolbar() {
   const bump = useRefresh(s => s.bump)
   const inputRef = useRef<HTMLInputElement>(null)
   const [focused, setFocused] = useState(false)
-  const searchable = route.name === 'home' || route.name === 'anime' || route.name === 'favorites'
+  // No search box over an empty favourites page: there's nothing to search.
+  const hasFavorites = useLibrary(s => s.favorites.length > 0)
+  const searchable = route.name === 'home' || route.name === 'anime' || (route.name === 'favorites' && (hasFavorites || !!query))
+  const searching = query.trim().length >= 2
 
   useEffect(() => { if (focusToken) { inputRef.current?.focus(); inputRef.current?.select() } }, [focusToken])
+  const scrolled = useContentScrolled(route)
 
   return (
-    <header className="toolbar" onDoubleClick={e => { if (e.target === e.currentTarget) window.vela.window.toggleMaximize() }}>
+    <header className={cx('toolbar', scrolled > 0 && 'is-scrolled', scrolled > 1 && 'is-past-title')} onDoubleClick={e => { if (e.target === e.currentTarget) window.vela.window.toggleMaximize() }}>
       <div className="toolbar-nav">
-        <button className="tb-btn" aria-label="Back" disabled={index === 0} onClick={back}><Icon name="chevronLeft" /></button>
-        <button className="tb-btn" aria-label="Forward" disabled={index >= stack.length - 1} onClick={forward}><Icon name="chevronRight" /></button>
+        <button className="tb-btn" aria-label="Back" title="Back (Alt+Left)" disabled={index === 0} onClick={back}><Icon name="chevronLeft" /></button>
+        <button className="tb-btn" aria-label="Forward" title="Forward (Alt+Right)" disabled={index >= stack.length - 1} onClick={forward}><Icon name="chevronRight" /></button>
       </div>
-      <h1 className="toolbar-title clamp-1">{sectionTitle(route)}</h1>
+      {/* Pages with their own big title (or a title's logo) show it in the toolbar only once it has scrolled away. */}
+      <h1 className={cx('toolbar-title clamp-1', ((route.name !== 'home' && route.name !== 'anime') || (searchable && searching)) && 'is-deferred')}>{sectionTitle(route, searchable && searching)}</h1>
 
       <div className="toolbar-spacer" />
       {route.name === 'home' && !query && (
         <Segmented<ContentFilter>
+          label="Show"
           value={filter}
           onChange={v => setSettings({ contentFilter: v })}
-          options={[{ value: 'all', label: 'All' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV Shows' }]}
+          options={[{ value: 'all', label: 'All' }, { value: 'movie', label: 'Movies' }, { value: 'tv', label: 'TV shows' }]}
         />
       )}
       {searchable && (
@@ -70,15 +85,15 @@ export function Toolbar() {
           <input
             ref={inputRef}
             value={query}
-            placeholder={route.name === 'anime' ? 'Search anime' : 'Search movies and TV'}
+            placeholder={route.name === 'anime' ? 'Search anime' : route.name === 'favorites' ? 'Search favourites' : 'Search movies and TV'}
             aria-label="Search"
             onChange={e => setQuery(e.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setTimeout(() => setFocused(false), 150)}
             onKeyDown={e => { if (e.key === 'Escape') { setQuery(''); inputRef.current?.blur() } }}
           />
-          {query && <button className="search-clear" aria-label="Clear search" onClick={() => setQuery('')}><Icon name="close" size={11} stroke={2.4} /></button>}
-          {focused && !query && history.length > 0 && (
+          {query && <button className="search-clear" aria-label="Clear search" title="Clear search" onClick={() => setQuery('')}><Icon name="close" size={11} /></button>}
+          {focused && !query && history.length > 0 && route.name !== 'favorites' && (
             <div className="menu search-history glass-strong" role="listbox" aria-label="Recent searches">
               <div className="menu-label">Recent searches</div>
               {history.map(h => <button key={h} className="menu-item" role="option" aria-selected={false} onMouseDown={() => setQuery(h)}><Icon name="clock" size={13} />{h}</button>)}
@@ -88,27 +103,55 @@ export function Toolbar() {
       )}
       <ConnectButton />
       <button className="tb-btn" aria-label="Refresh" title="Refresh (Ctrl+R)" onClick={bump}><Icon name="refresh" /></button>
-      <button className="tb-btn" aria-label="Menu" title="Menu" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); window.vela.window.popupMenu(r.left, r.bottom + 6) }}><Icon name="ellipsis" stroke={3} /></button>
+      <button className="tb-btn" aria-label="More" title="More" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); window.vela.window.popupMenu(r.left, r.bottom + 6) }}><Icon name="ellipsis" /></button>
     </header>
   )
+}
+
+/**
+ * Whether the page has scrolled under the toolbar. The toolbar is clear over the top of a page (so the picture
+ * runs up to the window's edge) and takes a backing once content passes beneath it.
+ */
+function useContentScrolled(route: Route): 0 | 1 | 2 {
+  // 0: at the top; 1: something is under the toolbar; 2: the page's own title (or picture) has scrolled away.
+  const [depth, setDepth] = useState<0 | 1 | 2>(0)
+  useEffect(() => {
+    const onScroll = (e: Event) => {
+      const t = e.target
+      if (t instanceof HTMLElement && t.classList.contains('content')) setDepth(depthOf(t))
+    }
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    return () => window.removeEventListener('scroll', onScroll, { capture: true })
+  }, [])
+  // A new page starts at the top.
+  useEffect(() => { const c = document.querySelector<HTMLElement>('.content'); setDepth(c ? depthOf(c) : 0) }, [route])
+  return depth
+}
+
+/** A page's big title is gone after about 90px; a details page's picture after about 220px. */
+function depthOf(content: HTMLElement): 0 | 1 | 2 {
+  const y = content.scrollTop
+  const away = content.querySelector('.page-head') ? 90 : 220
+  return y > away ? 2 : y > 8 ? 1 : 0
 }
 
 function ConnectButton() {
   const status = useLink(s => s.status)
   const live = (status?.devices ?? []).filter(d => d.connected)
-  const label = live.length ? `Connected to ${live.map(d => d.name).join(', ')}` : 'Connect iPhone'
+  const label = live.length ? `Connected to ${live.map(d => d.name).join(', ')}` : 'Connect an iPhone'
   return (
     <button className={cx('tb-btn', live.length > 0 && 'is-linked')} aria-label={label} title={label} onClick={() => useLink.getState().openConnect()}>
       <Icon name="phone" />
+      {live.length > 0 && <span className="tb-dot" aria-hidden="true" />}
     </button>
   )
 }
 
-export function Segmented<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[] }) {
+export function Segmented<T extends string>({ value, onChange, options, label, small }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; disabled?: boolean }[]; label?: string; small?: boolean }) {
   return (
-    <div className="segmented" role="radiogroup">
+    <div className={cx('segmented', small && 'small')} role="radiogroup" aria-label={label}>
       {options.map(o => (
-        <button key={o.value} role="radio" aria-checked={value === o.value} className={cx('seg', value === o.value && 'is-active')} onClick={() => onChange(o.value)}>{o.label}</button>
+        <button key={o.value} role="radio" aria-checked={value === o.value} disabled={o.disabled} className={cx('seg', value === o.value && 'is-active')} onClick={() => onChange(o.value)}>{o.label}</button>
       ))}
     </div>
   )
@@ -144,36 +187,35 @@ export function Sidebar() {
     const total = going.reduce((n, d) => n + (d.total || d.source.sizeBytes || 0), 0)
     return total > 0 ? Math.min(1, going.reduce((n, d) => n + d.bytes, 0) / total) : 0
   })
-  const items: { route: Route; label: string; icon: IconName }[] = [
-    { route: { name: 'home' }, label: 'Home', icon: 'home' },
-    ...(animeEnabled ? [{ route: { name: 'anime' } as Route, label: 'Anime', icon: 'sparkles' as IconName }] : []),
-    { route: { name: 'favorites' }, label: 'Favourites', icon: 'heart' },
-    ...(downloads > 0 || section === 'downloads' ? [{ route: { name: 'downloads' } as Route, label: 'Downloads', icon: 'download' as IconName }] : [])
+  const items: { route: Route; label: string; icon: IconName; key: string }[] = [
+    { route: { name: 'home' }, label: 'Home', icon: 'home', key: 'Ctrl+1' },
+    ...(animeEnabled ? [{ route: { name: 'anime' } as Route, label: 'Anime', icon: 'sparkles' as IconName, key: 'Ctrl+2' }] : []),
+    { route: { name: 'favorites' }, label: 'Favourites', icon: 'heart', key: 'Ctrl+3' },
+    ...(downloads > 0 || section === 'downloads' ? [{ route: { name: 'downloads' } as Route, label: 'Downloads', icon: 'download' as IconName, key: 'Ctrl+4' }] : [])
   ]
 
   return (
-    <nav className={cx('sidebar glass', collapsed && 'is-collapsed')} aria-label="Sections">
-      <TrafficLights />
-      <div className="sidebar-brand">{!collapsed && <span>Vela</span>}</div>
+    <nav className={cx('sidebar', collapsed && 'is-collapsed')} aria-label="Sections">
+      <WindowControls />
+      <div className="sidebar-brand">{collapsed ? <span aria-label="Vela">V</span> : <span>Vela</span>}</div>
       <div className="sidebar-group">
-        {!collapsed && <div className="sidebar-label">Library</div>}
         {items.map(i => (
           <button key={i.label} className={cx('sidebar-item', section === i.route.name && 'is-active')} aria-current={section === i.route.name ? 'page' : undefined}
-            title={collapsed ? i.label : undefined}
+            aria-label={collapsed ? i.label : undefined} title={collapsed ? `${i.label} (${i.key})` : undefined}
             onClick={() => { setQuery(''); root(i.route); document.querySelector('.content')?.scrollTo({ top: 0, behavior: scrollBehavior() }) }}>
             {i.route.name === 'downloads' && progress !== null
               ? <DownloadRing fraction={progress} />
-              : <Icon name={i.icon} size={16} fill={section === i.route.name && i.icon !== 'download'} stroke={i.icon === 'download' && section === i.route.name ? 2.4 : undefined} />}
+              : <Icon name={i.icon} size={16} fill={section === i.route.name && i.icon !== 'download'} />}
             {!collapsed && <span>{i.label}</span>}
-            {i.route.name === 'downloads' && progress !== null && !collapsed && <span className="sidebar-percent">{Math.round(progress * 100)}%</span>}
+            {i.route.name === 'downloads' && progress !== null && !collapsed && <span className="sidebar-percent tabular">{Math.round(progress * 100)}%</span>}
           </button>
         ))}
       </div>
       <div className="sidebar-footer">
-        <button className="sidebar-item" title="Settings (Ctrl+,)" onClick={() => window.vela.window.openSettings()}>
+        <button className="sidebar-item" aria-label={collapsed ? 'Settings' : undefined} title={collapsed ? 'Settings (Ctrl+,)' : undefined} onClick={() => window.vela.window.openSettings()}>
           <Icon name="gear" size={16} />{!collapsed && <span>Settings</span>}
         </button>
-        <button className="sidebar-item" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+\)" onClick={() => useSettings.getState().set({ sidebarCollapsed: !collapsed })}>
+        <button className="sidebar-item" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={`${collapsed ? 'Expand' : 'Collapse'} sidebar (Ctrl+\\)`} onClick={() => useSettings.getState().set({ sidebarCollapsed: !collapsed })}>
           <Icon name="sidebar" size={16} />{!collapsed && <span>Collapse</span>}
         </button>
       </div>

@@ -55,7 +55,7 @@ export function normalize(raw: RawTmdbItem, forced?: MediaType): MediaItem | nul
     tmdbId: String(raw.id),
     type,
     title,
-    description: raw.overview || 'No overview is available from TMDB for this title.',
+    description: raw.overview || '',
     posterPath: raw.poster_path ?? null,
     backdropPath: raw.backdrop_path ?? raw.poster_path ?? null,
     rating: typeof raw.vote_average === 'number' ? raw.vote_average : null,
@@ -92,11 +92,11 @@ export async function loadHomeRows(hideAnime: boolean): Promise<MediaRow[]> {
   // Titles that aren't out yet are left out: there is nothing to play.
   const map = (p: Page, t?: MediaType) => dedupe(p.results.filter(r => isOut(r)).map(r => normalize(r, t))).filter(i => !hideAnime || !i.anime)
   return [
-    { title: 'Trending this week', subtitle: 'Live from TMDB trending', items: map(trending) },
-    { title: 'Popular movies', subtitle: 'Current TMDB movie results', items: map(mp, 'movie') },
-    { title: 'Popular TV shows', subtitle: 'Current TMDB show results', items: map(tp, 'tv') },
-    { title: 'Top rated movies', subtitle: 'Highly rated TMDB films', items: map(mt, 'movie') },
-    { title: 'Top rated TV', subtitle: 'Highly rated TMDB series', items: map(tt, 'tv') }
+    { title: 'Trending this week', subtitle: '', items: map(trending) },
+    { title: 'Popular movies', subtitle: '', items: map(mp, 'movie') },
+    { title: 'Popular TV shows', subtitle: '', items: map(tp, 'tv') },
+    { title: 'Top rated movies', subtitle: '', items: map(mt, 'movie') },
+    { title: 'Top rated TV shows', subtitle: '', items: map(tt, 'tv') }
   ].filter(r => r.items.length)
 }
 
