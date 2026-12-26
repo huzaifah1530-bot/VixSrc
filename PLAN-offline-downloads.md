@@ -6,7 +6,7 @@ Today "Download" adds a torrent to the viewer's Real-Debrid account. That goes a
 ## What the viewer sees
 
 ### Starting a download
-- **Desktop:** a Download button in the player's bottom-right controls, straight after the Settings gear and before Full screen (`Player.tsx` `rightControls`, about L869-893). It shows only on Torrentio and only when downloads are allowed.
+- **Desktop:** the Download button that already sits right after Movie / Show Settings in the details page's hero row (`DetailsPage.tsx` `hero-actions`) stays where it is. It now opens the setup page below instead of the Real-Debrid dialog. It shows only when Torrentio is the server and downloads are allowed. Nothing is added to the player's controls.
 - **iOS:** the small `arrow.down.circle` icon in the Source row header goes (`PlayerSheet.swift` `nativeSourceSelectorView`, about L122-167). A full-width **Download** button goes under Reload and Save. It uses `CapsuleGlassButtonStyle` like them, and the two rows sit in a `VStack(spacing: 10)` so the gap matches the gap between Reload and Save.
 - Both open a **download setup page**:
   - **Source:** the same sections as the player's source list (Recommended, Last used / Closest match, All files). The current source is picked first. Each row shows its size. Files listed as Unavailable for streaming (too high a bitrate for the password) can be downloaded, because a download doesn't play in real time.
@@ -35,11 +35,18 @@ Opening a finished download shows a page built only from what was saved.
 - **Captions:** the saved track and the tracks inside the file always work. With a connection, the usual online list (OpenSubtitles, SubDL) is offered too, using the IMDb id saved with the download.
 - Watch progress uses the same keys as now (`movie:<tmdb>`, `tv:<tmdb>:<s>:<e>`) and syncs once there's a connection.
 
+### Opening a downloaded title from anywhere else
+When you open a title you've downloaded from Home, Favourites or search, what plays depends on the connection:
+- **Wi-Fi:** it streams as usual.
+- **Mobile data** (iOS, or any connection iOS marks as costly, such as a phone hotspot): before playing, a warning says streaming will use data and offers **Play downloaded copy** or **Stream anyway**.
+- **No connection:** a prompt says you're offline and offers **Play downloaded copy**.
+- **Desktop** can't tell Wi-Fi from mobile data, so any connection counts as Wi-Fi. It streams when online and shows the offline prompt when not.
+
 ## Downloads through the tunnel
 Downloads are a per-password permission: the existing `allowDownloads`, renamed in the admin page to "Can download to devices". Today it only gates the Real-Debrid torrent calls. Fetching a file through `/m/` never checks it, so the tunnel has to change. Tunnel version goes to 0.3.0. No release (see `AGENTS.md`).
 
-### Finding: the password cap doesn't throttle
-`capMbps` stopped limiting speed in `14791b0`. It now only hides files whose bitrate is too high. The only throttle is one bucket for the whole tunnel (`limiter.rs`, `tunnel_limit_mbps`, default 500). `PLAN-vela-tunnel.md` still describes per-password buckets and is out of date. The plan below measures "what's left" against the tunnel limit. See the open questions.
+### What limits speed today
+A password's `capMbps` hasn't limited speed since `14791b0`. It only hides files whose bitrate is too high. The only speed limit is the tunnel limit: one bucket for every password together (`limiter.rs`, `tunnel_limit_mbps`, 500 Mbps by default, set in the admin page). "What's left" below means what's left of the tunnel limit. `PLAN-vela-tunnel.md` still describes per-password buckets and gets corrected.
 
 ### Download links
 - The client resolves as now, adding `?dl=1` to the `/resolve/` link. The tunnel refuses with 403 `downloads_not_allowed` unless the password may download. Otherwise it answers with a `/m/` link whose signed claims include `k: "dl"`, lasting 7 days instead of 24 hours.
@@ -50,19 +57,25 @@ Downloads are a per-password permission: the existing `allowDownloads`, renamed 
 
 ### Bandwidth
 The rules:
-1. Streams (anything played) come first. They draw from the tunnel bucket as now.
-2. Downloads share what's left: the tunnel limit minus what streams used over the last second, with a small margin.
-3. Each running download gets an equal fraction of that leftover, its fair share, and never more.
-4. A download that doesn't use its whole share (slow client, slow Real-Debrid) gives the unused part to the others. If it starts pushing for more again, it gets its fair share back.
+1. **Streams come first.** Streams are anything being played. They draw from the tunnel bucket as now.
+2. **50 Mbps reserve.** While at least one download is running, 50 Mbps of the tunnel limit is kept for downloads, so streams can't push downloads down to 0. With no downloads running, streams get the whole limit.
+3. **Downloads share what's left.** That's the tunnel limit minus what streams used over the last second, and never less than the 50 Mbps reserve. With a 500 Mbps limit and 120 Mbps of streams, downloads share 380. With 480 Mbps of streams, streams are held to 450 and downloads share 50.
+4. **Equal shares.** Each running download gets an equal fraction of that amount, its fair share, and never more.
+5. **Spare share goes to the others.** A download that doesn't use its whole share (slow phone, slow Real-Debrid) gives the unused part to the other downloads. If it starts pushing for more again, it gets its fair share back.
+6. **Spare reserve goes to streams.** If the downloads together use less than 50 Mbps, streams may use the rest of the reserve.
+
+Assumption: if the tunnel limit is set to 100 Mbps or less, the reserve is half the limit, so streams are never left with nothing.
 
 How it's built:
-- A scheduler in `limiter.rs` runs every 100 ms. Each download has its own small bucket.
-- It shares out the leftover by max-min fairness:
+- A scheduler in `limiter.rs` runs every 100 ms. Streams keep drawing from the tunnel bucket, whose rate drops to the limit minus the reserve while downloads run. Each download gets its own small bucket.
+- It shares out what's left by max-min fairness:
   1. A download that used less than 90% of its last allowance is "satisfied". It's given what it used plus 25% headroom.
   2. The rest is split evenly among the others, capped at their fair share.
 - A satisfied download that uses its headroom counts as unsatisfied on the next tick. That's how it gets back to its fair share.
+- The reserve is a constant (`DOWNLOAD_RESERVE_MBPS = 50`), not a setting.
 - Unit tests follow the existing wall-clock style:
-  - A stream plus a download at an 8 Mbps limit: the stream keeps close to its full rate.
+  - A stream plus a download at a 200 Mbps limit: the stream gets what it asks for up to 150, and the download never drops below 50.
+  - A stream alone: it gets the full limit. Starting a download takes the reserve back within one tick.
   - Two downloads: they split evenly.
   - One slow reader: the other takes the spare.
   - The slow one speeds up: the split returns to even.
@@ -78,10 +91,14 @@ How it's built:
   - Pages read "1 streaming · 2 downloading · 41 Mbps".
 - The "two devices streaming at once" warning ignores downloads.
 
-### The "invalid tunnel" error
-I couldn't find an "invalid tunnel" message anywhere. The two closest are below.
-- **"The tunnel sent a link that isn't its own."** This is a real bug. Desktop compares `new URL(location).origin` with a saved address that always carries a port, and `URL.origin` drops `:443` and `:80`. iOS has the same problem with `hasPrefix`. Any tunnel reached on a default port fails every resolve. Fix: compare normalised origins on both sides.
-- **"That address answered, but it isn't a Vela Tunnel."** Shown when `/v1/hello` doesn't identify itself.
+### Old app versions
+The tunnel drops the Real-Debrid download calls: `torrents`, `torrents/info/{id}`, `torrents/addMagnet`, `torrents/selectFiles/{id}`, `torrents/delete/{id}`, and the Torrentio list without `nodownloadlinks`. They answer with an error that older apps already show as it is:
+- HTTP 410 and `{ "error": { "code": "downloads_moved", "message": "Downloads now save to your device. Update Vela to download." } }`.
+- Old desktop (`debridDownloads.ts` `rd()`) and old iOS (`RealDebrid.swift`, `Torrentio.swift` through `VelaTunnel.message`) both display `error.message` for any tunnel refusal. The old download dialog and the old Downloads list therefore show that sentence.
+- `/v1/hello` keeps sending `allowDownloads`, so older apps still show their Download button and the tap gets the message, rather than the button silently vanishing.
+
+### Found along the way
+**"The tunnel sent a link that isn't its own."** Desktop compares `new URL(location).origin` with a saved address that always carries a port, and `URL.origin` drops `:443` and `:80`. iOS has the same problem with `hasPrefix`. A tunnel reached on a default port fails every resolve, downloads included. Fix: compare normalised origins on both sides.
 
 ## How it's built
 
@@ -104,7 +121,8 @@ I couldn't find an "invalid tunnel" message anywhere. The two closest are below.
   - Offline titles skip TMDB, the IMDb lookup, Torrentio and the caption searches.
 - **Renderer:**
   - New routes `downloads` and `offline-details` in `stores/ui.ts` and `App.tsx`. The sidebar item goes in `Chrome.tsx`. Also updated: `sectionTitle`, `searchable`, the Ctrl+number map and the View menu.
-  - New `features/offline/`: the setup dialog, the grid, the progress detail and the manage dialog.
+  - New `features/offline/`: the setup dialog, the grid, the progress detail, the manage dialog and the offline / play-the-copy prompt. Online and offline come from `navigator.onLine` plus a failed TMDB call.
+  - The hero row's Download button opens the setup dialog. The Download button in the player's error panel goes.
   - `features/downloads/` is replaced.
 - **Removed:**
   - `debridDownloads.ts`, `torrentioDownloadCandidates`, `DOWNLOAD_OPTIONS`, the four `torrentio:download-candidates` / `debrid:*` IPC channels and their preload entries.
@@ -125,7 +143,7 @@ I couldn't find an "invalid tunnel" message anywhere. The two closest are below.
   - `VideoPlayerManager.load` is called with `useResumeCache: false`.
   - Offline titles skip `open(item)`'s TMDB calls and the Torrentio, IMDb and caption lookups.
   - Saved captions are passed in as `ExternalSubtitle` with a file URL. `selectExternalSubtitle` already reads those.
-- **Connection:** `ConnectionMonitor` never checks `path.status`, so having no connection reports Wi-Fi. That gets fixed. Then "download more episodes" shows only when there is a connection.
+- **Connection:** `ConnectionMonitor` never checks `path.status`, so having no connection reports Wi-Fi. That gets fixed, and it gains an offline state. Then "download more episodes" shows only when there is a connection, and the Wi-Fi / mobile data / offline choice above uses the monitor's `.wifi`, `.cellular` / `.lowData` and offline states.
 - **Tabs and views:**
   - `AppTab.downloads`.
   - New `Views/Offline/`: setup sheet, grid, progress detail, offline title page and manage sheet.
@@ -140,7 +158,7 @@ I couldn't find an "invalid tunnel" message anywhere. The two closest are below.
 The old `downloads` map (desktop `settings.downloads`, iOS `vela_downloads`) syncs between devices. Both apps stop writing it and ignore it when read. The field stays accepted so older app versions don't break. Saved files are per device and never sync.
 
 ## Order of work
-1. Tunnel: download links and the permission check, the scheduler, analytics and admin page, the hello flag, the read timeout. Tests.
+1. Tunnel: download links and the permission check, the scheduler with the 50 Mbps reserve, the `downloads_moved` answer for the dropped Real-Debrid calls, analytics and admin page, the hello flag, the read timeout. Tests.
 2. Origin fix on both clients.
 3. Desktop: downloader, storage, the saved-file route and offline playback, tested against the fake tunnel with the network off.
 4. Desktop screens, then removal of the Real-Debrid download feature.
@@ -151,18 +169,22 @@ The old `downloads` map (desktop `settings.downloads`, iOS `vela_downloads`) syn
 - **Tunnel:** `cargo test`. The new e2e tests:
   - A download link needs the permission.
   - Turning the permission off cuts a running download.
-  - A stream keeps priority over a download.
+  - A stream keeps priority over a download, down to the 50 Mbps reserve.
   - Two downloads split the leftover evenly.
   - A slow download gives its spare to the others.
   - An expired download link gets 410, and re-resolving works.
+  - Each dropped Real-Debrid call answers 410 `downloads_moved` with the message.
 - **Desktop:** downloader tests against a fake server: resume after a cut, resume after a restart, re-resolve on 410, wrong Range answers refused. Then play a saved movie and a saved episode with the network adapter off, with a saved caption and the file's own tracks.
 - **iOS:** CI build, then on a phone: a download continues with the app in the background, survives the app being closed, and plays in airplane mode on both players.
 
-## Open questions
-1. **"Invalid tunnel":** what does the message say exactly? I'll fix the port bug above either way.
-2. **Bandwidth base:** since the password cap no longer throttles, should "what's left" be measured against the tunnel-wide limit (planned)? Or should passwords get a real per-password speed cap again?
-3. **Fair share:** is it equal per download across the whole tunnel (planned), or equal per password first, then split between that password's downloads?
-4. **Already downloaded:** when you open a downloaded title from Home with a connection, should it play the saved copy (planned, saves data)? Or stream as usual and only use the copy from the Downloads tab?
-5. **Desktop details page:** its hero row already has a Download button. Should it open the same setup page (planned), or should the player button be the only one?
-6. **Old tunnel calls:** should the tunnel keep its Real-Debrid torrent calls for older app versions (planned for now), or remove them in 0.3.0?
-7. **Direct Real-Debrid:** with a token there's no tunnel to give streams priority. Should a download on that device slow down while you're streaming something else, or run at full speed?
+## Decided
+- Streams have priority over downloads, and 50 Mbps is kept for downloads while any are running.
+- Downloaded title opened elsewhere: stream on Wi-Fi, warn on mobile data, offer the saved copy when offline.
+- Desktop keeps its hero-row Download button, after Movie / Show Settings.
+- The tunnel drops the Real-Debrid download calls and tells older apps to update.
+- With a direct Real-Debrid token, downloads aren't slowed while streaming.
+
+## Open question
+**Fair share between people.** Each tunnel password is one person. Say Alice (one password) has two downloads running and Bob (another password) has one, and there's 90 Mbps for downloads:
+- **Per download (planned):** each of the three gets 30. Alice gets 60 in total, Bob 30.
+- **Per password:** Alice and Bob get 45 each, and Alice's two downloads get 22.5 each.
