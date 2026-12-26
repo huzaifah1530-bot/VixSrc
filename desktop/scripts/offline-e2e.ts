@@ -16,7 +16,7 @@ import { ffmpegBin, ffmpegDir } from '../src/main/media/ffmpeg'
 import { stopRemux } from '../src/main/media/remux'
 import { setTunnelConnection, torrentioRelease } from '../src/main/resolvers/torrentio'
 import { tunnelHello } from '../src/main/resolvers/tunnel'
-import { offlineCandidates, offlineCaptions, offlineList, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, startDownloads, stopDownloads } from '../src/main/offline/downloads'
+import { offlineCandidates, offlineCaptions, offlineList, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, offlineStartStream, startDownloads, stopDownloads } from '../src/main/offline/downloads'
 import { stopOfflineServer } from '../src/main/offline/server'
 
 const desktop = resolve(__dirname, '..')
@@ -239,6 +239,54 @@ async function main() {
   check(epPlay.format === 'hls', 'AC-3 sound is converted while it plays, as for a stream', epPlay.format)
   check((await play(epPlay.url, true)) > 0, 'and it plays')
   torrentioRelease()
+
+  // ── A server that only streams: its HLS stream is saved, segment by segment ──
+  const hlsDir = join(work, 'hls')
+  if (!existsSync(join(hlsDir, 'index.m3u8'))) {
+    mkdirSync(hlsDir, { recursive: true })
+    execFileSync(ffmpegBin(ffmpegDir()!, 'ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', '-i', movie, '-map', '0:v', '-map', '0:a', '-c', 'copy',
+      '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', join(hlsDir, 'seg%03d.ts'), join(hlsDir, 'index.m3u8')])
+  }
+  // Signed addresses: `tok` changes after 10 segments, and old ones are refused (403), as hosts do when they expire.
+  let tok = 1, served = 0, refused = 0
+  const hls = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x')
+    if (u.pathname === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8?tok=${tok}\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720\nhigh.m3u8?tok=${tok}\n`)
+      return
+    }
+    if (Number(u.searchParams.get('tok')) !== tok) { refused++; res.writeHead(403).end(); return }
+    if (u.pathname === '/high.m3u8' || u.pathname === '/low.m3u8') {
+      const text = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').replace(/^(seg\d+\.ts)$/gm, `$1?tok=${tok}`)
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(text)
+      return
+    }
+    const seg = /^\/(seg\d+\.ts)$/.exec(u.pathname)
+    if (seg && existsSync(join(hlsDir, seg[1]))) {
+      if (++served === 10) tok++
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' }).end(readFileSync(join(hlsDir, seg[1])))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>(r => hls.listen(0, '127.0.0.1', () => r()))
+  const hlsOrigin = `http://127.0.0.1:${(hls.address() as AddressInfo).port}`
+  const segments = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').split('\n').filter(l => /^seg\d+\.ts$/.test(l)).length
+  const st = await offlineStartStream({
+    title: title('movie', '9003', 'tt0000003'), name: 'Direct stream',
+    recipe: { kind: 'web', server: 'TestSrc', pageUrl: `${hlsOrigin}/master.m3u8`, name: 'Direct stream' }
+  })
+  await until('stream done', () => find(st.id)?.state === 'done' || find(st.id)?.state === 'failed', 120_000)
+  const streamDone = find(st.id)!
+  check(streamDone.state === 'done', 'a stream-only server’s stream is saved', streamDone.error ?? `${segments} segments`)
+  check(refused > 0 && served >= segments, 'when its addresses expire halfway it finds the stream again and carries on', `${refused} refused, ${served} segments served`)
+  const savedHls = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'm.m3u8'), 'utf8')
+  check(/v1\.m3u8/.test(savedHls) && !/v0\.m3u8/.test(savedHls), 'only the best variant is kept', savedHls.split('\n').filter(l => l.endsWith('.m3u8')).join(','))
+  const streamPlay = await offlinePlay(st.id)
+  check(streamPlay.format === 'hls' && /\/h\/movie-9003\/m\.m3u8$/.test(streamPlay.url), 'it plays from this PC as HLS', streamPlay.url.replace(/[0-9a-f]{32}/, '…'))
+  hls.close()
+  check((await play(streamPlay.url, true)) > 0, 'and it plays with nothing but the saved files')
+  await offlineRemove(st.id)
 
   // ── Deleting ──
   const left = await offlineRemove(id)

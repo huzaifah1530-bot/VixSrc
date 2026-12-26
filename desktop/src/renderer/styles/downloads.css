@@ -110,3 +110,11 @@ body.no-motion .dl-dot { animation: none; }
 .dl-more-actions { min-height: 48px; }
 .dl-more-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
 .dl-offline-note { justify-content: flex-start; gap: 10px; color: var(--text-2); }
+
+/* Where a download comes from (setup), and Sub / Dub. */
+.dl-servers { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+.form-control.dl-servers { padding: 0; }
+.dl-server { height: 28px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--hairline-strong); background: rgba(255,255,255,.05); color: var(--text-2); font: inherit; font-size: 12px; font-weight: 650; transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast); }
+.dl-server:hover:not(:disabled) { background: rgba(255,255,255,.1); color: var(--text); }
+.dl-server.is-selected { background: var(--dl-accent); border-color: var(--dl-accent); color: #fff; }
+.dl-server:disabled { opacity: .35; }

@@ -23,7 +23,18 @@ import { tunnelHello } from '../resolvers/tunnel'
 import { findThirdParty, thirdPartyChoices, thirdPartyTracks, type ThirdPartyCandidates, type ThirdPartyChoice } from '../subtitles/thirdParty'
 import { ffmpegDir, planPlayback, probe } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux } from '../media/remux'
-import { artUrl, captionUrl, startOfflineServer, videoUrl } from './server'
+import { artUrl, captionUrl, startOfflineServer, streamUrl, subUrl, videoUrl } from './server'
+import { downloadStream, streamComplete, StreamError, type StreamTarget } from './hls'
+import { resolveStreams } from '../resolvers/streams'
+import * as animeSite from '../resolvers/animekai'
+
+/**
+ * How a server that only streams finds its stream again (the addresses expire): a web server's page for the movie or
+ * episode, or an anime site's episode with the sound (Sub, Dub) and quality chosen.
+ */
+export type StreamRecipe =
+  | { kind: 'web'; server: string; pageUrl: string; name: string }
+  | { kind: 'anime'; server: string; base: string; episodeIds: string; audio?: 'Sub' | 'Dub'; quality?: string }
 
 /** Downloads running at once; the rest wait their turn. */
 const MAX_ACTIVE = 2
@@ -55,8 +66,12 @@ interface Saved {
   total: number
   createdAt: number
   completedAt?: number
-  /** The video's extension: mkv, mp4, webm. */
+  /** The video's extension: mkv, mp4, webm (a saved stream: m3u8). */
   ext: string
+  /** A saved stream (VixSrc, anime) rather than a Torrentio file, and how to find it again. */
+  stream?: StreamRecipe
+  /** Labels of the subtitle tracks that came with the stream (anime), saved as subs/<n>.vtt. */
+  subtitles?: string[]
 }
 
 /** A download that stops for good, with the reason the viewer sees. */
@@ -69,12 +84,14 @@ const pendingCaptions = new Map<string, ThirdPartyChoice>()
 let notify: () => void = () => {}
 let loaded = false
 
-const titleKey = (t: Pick<OfflineTitle, 'type' | 'tmdbId'>) => `${t.type}-${t.tmdbId}`
+/** `movie-603`, `tv-1399`, or for the anime catalogue (`kai:<slug>`) `tv-kai-<slug>`. */
+const titleKey = (t: Pick<OfflineTitle, 'type' | 'tmdbId'>) => `${t.type}-${t.tmdbId}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 60)
 const idFor = (t: OfflineTitle, e?: OfflineEpisode) => (e ? `${titleKey(t)}-s${e.season}e${e.episode}` : titleKey(t))
 const dirOf = (id: string) => join(root(), id)
 const videoPath = (s: Saved) => join(dirOf(s.id), `video.${s.ext}`)
 const partPath = (s: Saved) => `${videoPath(s)}.part`
 const captionPath = (id: string) => join(dirOf(id), 'caption.vtt')
+const streamDir = (id: string) => join(dirOf(id), 'hls')
 
 // ── Saving the list ─────────────────────────────────────────────────
 let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -110,8 +127,9 @@ function load() {
       if (!s || typeof s.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(s.id) || !s.title || !s.source) continue
       // What was running when Vela closed carries on.
       if (s.state === 'downloading' || s.state === 'waiting') s.state = 'queued'
-      if (s.state === 'done' && !existsSync(videoPath(s))) { s.state = 'failed'; s.error = 'The saved file is missing. Download it again.'; s.bytes = 0 }
-      if (s.state !== 'done') s.bytes = fileSize(partPath(s))
+      const present = s.stream ? streamComplete(streamDir(s.id)) : existsSync(videoPath(s))
+      if (s.state === 'done' && !present) { s.state = 'failed'; s.error = 'The saved file is missing. Download it again.'; s.bytes = 0 }
+      if (s.state !== 'done' && !s.stream) s.bytes = fileSize(partPath(s))
       items.set(s.id, s)
     }
   } catch { /* no downloads yet */ }
@@ -149,10 +167,12 @@ export function offlineList(): OfflineDownload[] {
 }
 
 /** For the local server: the file to send for a download id and kind. */
-function fileFor(id: string, kind: 'video' | 'caption' | 'poster' | 'backdrop' | 'still'): string | null {
+function fileFor(id: string, kind: 'video' | 'caption' | 'poster' | 'backdrop' | 'still' | `hls:${string}` | `sub:${string}`): string | null {
   if (kind === 'poster' || kind === 'backdrop') return join(dirOf(id), `${kind}.jpg`)
   const s = items.get(id)
   if (!s) return null
+  if (kind.startsWith('hls:')) return s.stream && s.state === 'done' ? join(streamDir(id), kind.slice(4)) : null
+  if (kind.startsWith('sub:')) return join(dirOf(id), 'subs', kind.slice(4))
   if (kind === 'video') return s.state === 'done' ? videoPath(s) : null
   if (kind === 'caption') return s.caption?.saved ? captionPath(id) : null
   return join(dirOf(id), 'still.jpg')
@@ -168,9 +188,10 @@ export async function startDownloads(onChange: () => void) {
 
 // ── Pictures and captions ───────────────────────────────────────────
 async function saveImage(path: string, tmdbPath: string | null | undefined, size: string) {
-  if (!tmdbPath || existsSync(path) || !/^\/[\w.-]+$/.test(tmdbPath)) return
+  if (!tmdbPath || existsSync(path) || !(/^\/[\w.-]+$/.test(tmdbPath) || tmdbPath.startsWith('https://'))) return
   try {
-    const res = await fetch(`https://image.tmdb.org/t/p/${size}${tmdbPath}`, { headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(20_000) })
+    const url = tmdbPath.startsWith('https://') ? tmdbPath : `https://image.tmdb.org/t/p/${size}${tmdbPath}`
+    const res = await fetch(url, { headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(20_000) })
     if (!res.ok) return
     await writeFile(path, Buffer.from(await res.arrayBuffer()))
     changed()
@@ -278,14 +299,15 @@ class Transfer {
         if (!net.isOnline() || this.stop.signal.aborted) continue
         this.set('downloading')
       }
-      const before = fileSize(partPath(s))
+      const before = s.stream ? s.bytes : fileSize(partPath(s))
       try {
+        if (s.stream) { if (await this.saveStream(s.stream)) return; continue }
         if (await this.attempt()) { await this.finish(); return }
       } catch (err) {
         if (this.stop.signal.aborted) break
         if (err instanceof Fatal) { this.set('failed', err.message); return }
         // A request that got some of the file before it dropped: carry on at once.
-        if (fileSize(partPath(s)) > before) { failures = 0; relinks = 0; continue }
+        if ((s.stream ? s.bytes : fileSize(partPath(s))) > before) { failures = 0; relinks = 0; continue }
         if ((err as { relink?: boolean }).relink) {
           this.link = null
           if (++relinks <= 3) continue
@@ -301,6 +323,36 @@ class Transfer {
       }
     }
     if (this.reason === 'pause') { this.samples = []; this.set('paused') }
+  }
+
+  /**
+   * A stream: every segment it hasn't got yet. True when it is complete; false when the viewer stopped it. The size
+   * shown is worked out from the segments so far (or the stream's bandwidth before any has come).
+   */
+  private async saveStream(recipe: StreamRecipe): Promise<boolean> {
+    const s = this.s
+    try {
+      const result = await downloadStream(streamDir(s.id), () => findStream(recipe), this.stop.signal, p => {
+        s.bytes = p.bytes
+        s.total = p.done > 0 && p.total > 0 ? Math.max(p.bytes, Math.round((p.bytes * p.total) / p.done)) : p.estimate
+        this.note(p.bytes)
+        saveSoon()
+        changed()
+      })
+      if (this.stop.signal.aborted) return false
+      writeFileSync(join(streamDir(s.id), 'bytes'), String(result.bytes))
+      s.bytes = result.bytes
+      s.total = result.bytes
+      s.completedAt = Date.now()
+      const caption = pendingCaptions.get(s.id)
+      if (caption) await saveCaption(s.id, caption)
+      this.samples = []
+      this.set('done')
+      return true
+    } catch (err) {
+      if (err instanceof StreamError) throw new Fatal(err.message)
+      throw err
+    }
   }
 
   /** Asks Torrentio for the same file again, and its link through the tunnel or from Real-Debrid. */
@@ -433,6 +485,21 @@ async function checkTunnel(fatal: boolean) {
   if (!hello.allowDownloads) fail('This tunnel password can’t download. The tunnel’s owner can allow it in the admin page.')
 }
 
+/** The stream a recipe leads to now (its addresses are signed and expire). */
+async function findStream(recipe: StreamRecipe): Promise<StreamTarget> {
+  if (recipe.kind === 'web') {
+    const found = await resolveStreams(recipe.pageUrl)
+    const pick = found.find(x => x.name === recipe.name) ?? found[0]
+    if (!pick) throw new Error(`${recipe.server} has no stream for this right now.`)
+    return { url: pick.url, headers: pick.requestHeaders }
+  }
+  const found = await animeSite.streams(recipe.base, recipe.episodeIds)
+  const same = found.filter(x => !recipe.audio || x.audio === recipe.audio)
+  const pick = same.find(x => x.quality === recipe.quality) ?? same[0] ?? found[0]
+  if (!pick) throw new Error(`${recipe.server} has no stream for this episode right now.`)
+  return { url: pick.url, headers: pick.requestHeaders }
+}
+
 // ── Download setup ──────────────────────────────────────────────────
 interface Setup { at: number; imdbId: string; files: ListedFile[]; subs: Promise<ThirdPartyCandidates>; captions: Map<string, ThirdPartyChoice[]> }
 const setups = new Map<string, Setup>()
@@ -471,12 +538,14 @@ export async function offlineCaptions(setup: unknown, sourceId: unknown): Promis
 }
 
 const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '')
-const imagePath = (v: unknown) => (typeof v === 'string' && /^\/[\w.-]{1,100}$/.test(v) ? v : null)
+/** A TMDB picture (`/abc.jpg`), or the full https address the anime catalogue uses. */
+const imagePath = (v: unknown) => (typeof v === 'string' && (/^\/[\w.-]{1,100}$/.test(v) || (/^https:\/\/[^\s"'<>]{1,500}$/.test(v))) ? v : null)
 
 function cleanTitle(raw: unknown): OfflineTitle {
   const t = (raw ?? {}) as Record<string, unknown>
-  if ((t.type !== 'movie' && t.type !== 'tv') || typeof t.tmdbId !== 'string' || !/^\d{1,10}$/.test(t.tmdbId)) throw new Error('Invalid title.')
-  if (typeof t.imdbId !== 'string' || !/^tt\d{5,10}$/.test(t.imdbId)) throw new Error('This title has no IMDb id, which Torrentio needs.')
+  if ((t.type !== 'movie' && t.type !== 'tv') || typeof t.tmdbId !== 'string' || !/^(\d{1,10}|kai:[a-z0-9-]{1,80})$/.test(t.tmdbId)) throw new Error('Invalid title.')
+  // The anime catalogue has no IMDb id; Torrentio needs one (checked where it's used).
+  if (typeof t.imdbId !== 'string' || !/^(tt\d{5,10})?$/.test(t.imdbId)) throw new Error('Invalid title.')
   return {
     tmdbId: t.tmdbId, type: t.type, title: text(t.title, 300) || 'Untitled', description: text(t.description, 4000), year: text(t.year, 10),
     rating: typeof t.rating === 'number' && Number.isFinite(t.rating) ? t.rating : null,
@@ -511,6 +580,71 @@ function addDownload(title: OfflineTitle, episode: OfflineEpisode | undefined, f
   saveNow()
   saveArt(s)
   if (caption) void saveCaption(id, caption)
+  changed()
+  pump()
+  return view(s)
+}
+
+const httpUrl = (v: unknown) => (typeof v === 'string' && /^https?:\/\//.test(v) && v.length < 4000 ? v : null)
+
+function cleanRecipe(raw: unknown): StreamRecipe {
+  const r = (raw ?? {}) as Record<string, unknown>
+  const server = text(r.server, 80) || 'the server'
+  if (r.kind === 'web' && httpUrl(r.pageUrl)) return { kind: 'web', server, pageUrl: httpUrl(r.pageUrl)!, name: text(r.name, 200) }
+  if (r.kind === 'anime' && httpUrl(r.base) && typeof r.episodeIds === 'string' && r.episodeIds.length < 2000) {
+    return { kind: 'anime', server, base: httpUrl(r.base)!, episodeIds: r.episodeIds,
+      ...(r.audio === 'Sub' || r.audio === 'Dub' ? { audio: r.audio } : {}), ...(typeof r.quality === 'string' ? { quality: r.quality.slice(0, 20) } : {}) }
+  }
+  throw new Error('This server can’t download.')
+}
+
+/** A caption track as a loader: its text from the address the player would read (local tracks included). */
+const trackLoader = (t: { label: string; url: string }): ThirdPartyChoice => ({
+  label: t.label,
+  load: async () => {
+    const res = await fetch(t.url, { headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(20_000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return res.text()
+  }
+})
+
+/**
+ * Starts saving a stream from a server that only streams (VixSrc, an anime site). `caption`: a track to save with it;
+ * `subtitles`: the stream's own tracks (anime soft subs), all saved.
+ */
+export async function offlineStartStream(raw: unknown): Promise<OfflineDownload> {
+  load()
+  const req = (raw ?? {}) as Record<string, unknown>
+  const title = cleanTitle(req.title)
+  const episode = title.type === 'tv' ? cleanEpisode(req.episode) : undefined
+  const recipe = cleanRecipe(req.recipe)
+  const id = idFor(title, episode)
+  const existing = items.get(id)
+  if (existing && existing.state !== 'failed') throw new Error(existing.state === 'done' ? 'This is already downloaded.' : 'This is already downloading.')
+  if (existing) rmSync(dirOf(id), { recursive: true, force: true })
+  const track = (v: unknown) => { const t = (v ?? {}) as Record<string, unknown>; const url = httpUrl(t.url); return url ? { label: text(t.label, 120) || 'Subtitles', url } : null }
+  const caption = track(req.caption)
+  const subtitles = (Array.isArray(req.subtitles) ? req.subtitles : []).slice(0, 12).map(track).filter((t): t is { label: string; url: string } => !!t)
+  const name = text(req.name, 200) || recipe.server
+  const s: Saved = {
+    id, title, ...(episode ? { episode } : {}),
+    source: { name: `${recipe.server} · ${name}`, release: '', hash: '', filename: '' },
+    caption: caption ? { label: caption.label, saved: false } : null,
+    state: 'queued', bytes: 0, total: 0, createdAt: Date.now(), ext: 'm3u8', stream: recipe,
+    ...(subtitles.length ? { subtitles: subtitles.map(t => t.label) } : {})
+  }
+  items.set(id, s)
+  mkdirSync(dirOf(id), { recursive: true })
+  saveNow()
+  saveArt(s)
+  if (caption) void saveCaption(id, trackLoader(caption))
+  // The stream's own tracks are small: saved now, while their addresses work.
+  if (subtitles.length) {
+    mkdirSync(join(dirOf(id), 'subs'), { recursive: true })
+    void Promise.all(subtitles.map(async (t, i) => {
+      try { writeFileSync(join(dirOf(id), 'subs', `${i}.vtt`), toVtt(await trackLoader(t).load()), 'utf8') } catch { /* that track is left out */ }
+    }))
+  }
   changed()
   pump()
   return view(s)
@@ -653,13 +787,19 @@ export async function offlinePlay(id: unknown): Promise<OfflinePlayable> {
   const file = `offline|${s.id}`
   focusFile(file)
   forgetSubtitles(file)
-  const saved: ExternalSubtitle[] = s.caption?.saved ? [{ label: `${s.caption.label} · Downloaded`, url: captionUrl(s.id), referer: '', origin: 'third-party' }] : []
+  const saved: ExternalSubtitle[] = [
+    ...(s.caption?.saved ? [{ label: `${s.caption.label} · Downloaded`, url: captionUrl(s.id), referer: '', origin: 'third-party' as const }] : []),
+    ...(s.subtitles ?? []).map((label, i) => ({ label, url: subUrl(s.id, i), referer: '', origin: 'file' as const }))
+      .filter((_, i) => existsSync(join(dirOf(s.id), 'subs', `${i}.vtt`)))
+  ]
   const online = async (): Promise<ExternalSubtitle[]> => {
-    if (!net.isOnline()) return []
+    if (!net.isOnline() || !s.title.imdbId) return []
     const q = s.episode ? { imdbId: s.title.imdbId, season: s.episode.season, episode: s.episode.episode } : { imdbId: s.title.imdbId }
     const found = await Promise.race([findThirdParty(q), new Promise<null>(r => setTimeout(() => r(null), 6000))]).catch(() => null)
     return found ? thirdPartyTracks(found, s.source.release, file).catch(() => []) : []
   }
+  // A saved stream plays as HLS from its folder; its own subtitle renditions come with it.
+  if (s.stream) return { url: streamUrl(s.id), format: 'hls', subtitles: [...saved, ...await online()] }
   const format = FORMATS[s.ext] ?? 'mkv'
   if (!ffmpegDir()) return { url, format, subtitles: [...saved, ...await online()] }
   const plan = planPlayback(await probe(url))

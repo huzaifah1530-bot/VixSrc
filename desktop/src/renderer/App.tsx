@@ -25,6 +25,7 @@ import { StatusPill } from './components/StatusPill'
 import { requestSync } from './lib/syncStatus'
 import { TitleSettingsHost } from './features/titlesettings/TitleSettingsDialog'
 import { DownloadSetupHost } from './features/offline/SetupDialog'
+import { AnimeSetupHost } from './features/offline/AnimeSetupDialog'
 import { DownloadDialogsHost } from './features/offline/DownloadDialogs'
 import { DownloadsPage } from './features/offline/DownloadsPage'
 import { OfflineDetailsPage } from './features/offline/OfflineDetailsPage'
@@ -161,6 +162,7 @@ export function App() {
       {joinOpen && <JoinPartyDialog onClose={() => useJoinDialog.setState({ open: false })} />}
       <TitleSettingsHost />
       <DownloadSetupHost />
+      <AnimeSetupHost />
       <DownloadDialogsHost />
       <ContextMenuHost />
       <Toast />
