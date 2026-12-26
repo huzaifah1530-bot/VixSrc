@@ -54,6 +54,10 @@ final class SubtitleSync {
     private var again = false
     private var stopped = false
     private var playhead = 0.0
+    private var duration = 0.0
+    /// Minutes added after a pair that didn't settle the timing (see `extendIfUndecided`).
+    private var extraMinutes = 0
+    private static let maxExtraMinutes = 4
 
     /// `ownLines`: lines of the file's own (full, English) subtitle track read so far, when there is one.
     init(cues: [SubtitleCue], name: String, videoFps: @escaping () -> Double?, ownLines: (() -> [SubtitleCue])?,
@@ -83,6 +87,7 @@ final class SubtitleSync {
     func tick(playhead: Double, duration: Double) {
         guard !stopped, cues.count >= 5, playhead.isFinite, duration > 2 * Self.windowSeconds else { return }
         self.playhead = playhead
+        self.duration = duration
         plan(playhead: playhead, duration: duration)
         let listening = current?.filter { heard[$0] == nil } ?? []
         levels.wanted = listening.map { ($0, $0 + Self.windowSeconds) }
@@ -154,8 +159,23 @@ final class SubtitleSync {
         RemuxLog.shared.add("caption timing for \(name) over \(windows.count) minutes: \(detail); timings: \(parts.isEmpty ? "none" : parts)")
         anchors = found.anchors
         voting = Set(found.global?.windowStarts ?? [])
+        extendIfUndecided()
         report(force: true)
         if again { again = false; analyse() }
+    }
+
+    /// Every minute of the pair where the viewer is was heard, and no timing came of it (usually a minute with too few
+    /// lines to vote: music, action, quiet). The next minute is heard straight away, rather than after two more minutes
+    /// of playback: it's what plays next, so nothing more is downloaded in all. Up to `maxExtraMinutes` per title; the
+    /// timing still needs two minutes that agree.
+    private func extendIfUndecided() {
+        guard anchors.isEmpty, extraMinutes < Self.maxExtraMinutes, let pair = current,
+              pair.allSatisfy({ heard[$0] != nil }), let index = pairs.firstIndex(of: pair), let last = pair.max() else { return }
+        let next = last + Self.windowSeconds
+        guard next + Self.windowSeconds <= duration else { return }
+        pairs[index].append(next)
+        extraMinutes += 1
+        RemuxLog.shared.add(String(format: "caption timing: not settled yet for %@; hearing %.0f–%.0f s next", name, next, next + Self.windowSeconds))
     }
 
     /// Works out the status where the viewer is, and tells the player when it or the timings changed.
