@@ -3,11 +3,16 @@
 // release names match the playing file; other servers and anime have no release name,
 // so they list them as the sites return them.
 import type { ExternalSubtitle, ThirdPartyQuery } from '@shared/types'
-import { DESKTOP_UA } from '../http'
+import { DESKTOP_UA, getText } from '../http'
 import { remoteSubtitle } from '../media/remux'
 import { subdlSearch, subdlText, type SubdlCandidate } from './subdl'
+import { trackSync, type SyncSource } from './sync'
 
-interface OpenSubtitle { url?: string; lang?: string; movieReleaseName?: string; subtitleFileName?: string; releaseGroup?: string }
+interface OpenSubtitle {
+  url?: string; lang?: string; movieReleaseName?: string; subtitleFileName?: string; releaseGroup?: string
+  /** Frame rate of the release it was timed to, in thousandths (23976, 25000). */
+  fpsMilli?: number
+}
 
 export interface ThirdPartyCandidates { open: OpenSubtitle[]; subdl: SubdlCandidate[] }
 
@@ -51,8 +56,12 @@ const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter(
 /** Release group: "…WEB.H264-CAKES[EZTVx.to].mkv" → "cakes". */
 const group = (s: string) => /-([a-z0-9]+)(?:\[[^\]]*\])?(?:\.[a-z0-9]{2,4})?\s*$/i.exec(s.trim())?.[1]?.toLowerCase()
 
-/** Orders subtitles by how well their release names match the playing file; same group first. */
-function byRelease<T>(release: string, items: T[], names: (t: T) => string[]): { item: T; same: boolean }[] {
+/**
+ * Orders subtitles by how well their release names match the playing file; same group first. `fps` (the
+ * subtitle's release, and the playing file's) moves files timed to another frame rate (25 fps on a 23.976 fps
+ * file) down: they run at another speed, which sync.ts can fix but a file made for this speed doesn't need.
+ */
+function byRelease<T>(release: string, items: T[], names: (t: T) => string[], fps?: { video: number; of: (t: T) => number | null }): { item: T; same: boolean }[] {
   const mine = words(release)
   const myGroup = group(release.split(' ').pop() ?? release)
   return items.map((item, i) => {
@@ -60,26 +69,37 @@ function byRelease<T>(release: string, items: T[], names: (t: T) => string[]): {
     let score = 0
     for (const w of words(list.join(' '))) if (mine.has(w)) score++
     const same = !!myGroup && list.some(n => group(n) === myGroup || n.toLowerCase() === myGroup)
-    return { item, i, score: score + (same ? 10 : 0), same }
+    const theirs = fps?.of(item)
+    // Uploaders round (23.98, 24 for 23.976): only a real difference counts.
+    const otherSpeed = !!fps && !!theirs && Math.abs(theirs / fps.video - 1) > 0.02
+    return { item, i, score: score + (same ? 10 : 0) - (otherSpeed ? 6 : 0), same }
   }).sort((a, b) => b.score - a.score || a.i - b.i)
 }
 
 /**
  * The tracks to offer for the playing file, best match first (the source's own order when `release` is empty).
  * `anchor` ties the downloaded subtitles to the playing file or title, so they're dropped when it changes.
+ * With `sync` (a Torrentio file main can read), every track is downloaded by main and lined up with the file
+ * when the viewer turns it on (sync.ts).
  */
-export async function thirdPartyTracks(c: ThirdPartyCandidates, release: string, anchor: string): Promise<ExternalSubtitle[]> {
-  const subdl = await Promise.all(byRelease(release, c.subdl, x => x.releases).slice(0, MAX_SUBDL).map(async ({ item, same }, i): Promise<ExternalSubtitle> => ({
-    label: `English · SubDL ${i + 1}${same ? ' (this release)' : ''}${item.hi ? ' · SDH' : ''}`,
-    url: await remoteSubtitle(anchor, () => subdlText(item)),
-    referer: '',
-    origin: 'third-party'
-  })))
+export async function thirdPartyTracks(c: ThirdPartyCandidates, release: string, anchor: string, sync?: SyncSource): Promise<ExternalSubtitle[]> {
+  const fps = sync?.plan.fps ?? null
+  const subdl = await Promise.all(byRelease(release, c.subdl, x => x.releases).slice(0, MAX_SUBDL).map(async ({ item, same }, i): Promise<ExternalSubtitle> => {
+    const label = `English · SubDL ${i + 1}${same ? ' (this release)' : ''}${item.hi ? ' · SDH' : ''}`
+    return { label, url: await remoteSubtitle(anchor, () => subdlText(item), sync && trackSync(sync, label)), referer: '', origin: 'third-party' }
+  }))
   const seen = new Set<string>()
-  const open = byRelease(release, c.open, s => [s.movieReleaseName ?? '', s.subtitleFileName ?? '', s.releaseGroup ?? ''])
+  const ranked = byRelease(release, c.open, s => [s.movieReleaseName ?? '', s.subtitleFileName ?? '', s.releaseGroup ?? ''],
+    fps ? { video: fps, of: s => (s.fpsMilli ? s.fpsMilli / 1000 : null) } : undefined)
     .filter(x => !seen.has(x.item.url!) && !!seen.add(x.item.url!))
     .slice(0, MAX_OPEN_SUBTITLES)
-    .map(({ item, same }, i): ExternalSubtitle => ({ label: `English · OpenSubtitles ${i + 1}${same ? ' (this release)' : ''}`, url: item.url!, referer: '', origin: 'third-party' }))
+  const open = await Promise.all(ranked.map(async ({ item, same }, i): Promise<ExternalSubtitle> => {
+    const label = `English · OpenSubtitles ${i + 1}${same ? ' (this release)' : ''}`
+    const url = sync
+      ? await remoteSubtitle(anchor, () => getText(item.url!, { 'User-Agent': DESKTOP_UA }, 15_000), trackSync(sync, label))
+      : item.url!
+    return { label, url, referer: '', origin: 'third-party' }
+  }))
   return [...subdl, ...open]
 }
 

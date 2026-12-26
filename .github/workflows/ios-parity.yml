@@ -1,7 +1,7 @@
 name: iOS Parity
 # The app's picture and sound fingerprinting must agree with the desktop app's: recordings and matches cross
 # devices. The reference values (ios/ParityTests/vectors.json) come from desktop/scripts/parity-vectors.ts
-# (`npm run test:parity` in desktop checks the file is current); this runs the Swift code against them (the fingerprinting, the source list's ratings what counts as released, and the recommended row).
+# (`npm run test:parity` in desktop checks the file is current); this runs the Swift code against them (the fingerprinting, the source list's ratings what counts as released, and the recommended row, and caption timing).
 # It's a separate workflow so a failure here never blocks the .ipa build.
 on:
   push:
@@ -13,6 +13,8 @@ on:
       - "ios/VixScr/VixScr/Services/SourceRating.swift"
       - "ios/VixScr/VixScr/Models/Released.swift"
       - "ios/VixScr/VixScr/Models/Recommended.swift"
+      - "ios/VixScr/VixScr/Services/Subtitles/SubtitleAligner.swift"
+      - "ios/VixScr/VixScr/Services/Subtitles/SpeechLevels.swift"
       - ".github/workflows/ios-parity.yml"
   workflow_dispatch: {}
 concurrency:
@@ -34,6 +36,8 @@ jobs:
           cp ios/VixScr/VixScr/Services/SourceRating.swift ios/ParityTests/Sources/Fingerprinting/
           cp ios/VixScr/VixScr/Models/Released.swift ios/ParityTests/Sources/Fingerprinting/
           cp ios/VixScr/VixScr/Models/Recommended.swift ios/ParityTests/Sources/Fingerprinting/
+          cp ios/VixScr/VixScr/Services/Subtitles/SubtitleAligner.swift ios/ParityTests/Sources/Fingerprinting/
+          cp ios/VixScr/VixScr/Services/Subtitles/SpeechLevels.swift ios/ParityTests/Sources/Fingerprinting/
       - name: Test
         working-directory: ios/ParityTests
         # (An explicit shell turns on pipefail, so a failing test fails the step.)

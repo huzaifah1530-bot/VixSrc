@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { DebridStatus, ResolvedStream, TorrentioPlayable } from '@shared/types'
 import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remuxKeyframes, retagRemux } from '../media/remux'
+import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remuxKeyframes, remuxedLines, retagRemux } from '../media/remux'
 import { openCached, releaseCached, UpstreamError, type CacheHandle } from '../media/fileCache'
 import { beginFileCache, takeOverSaved } from '../resumeCache/files'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
@@ -350,7 +350,8 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   // one (or reloading) downloads nothing again.
   focusFile(file)
   forgetSubtitles(file)
-  const external = await thirdPartyTracks(thirdParty, entry.release, file)
+  // Without the file's tracks (it couldn't be read), third-party subtitles play as they were downloaded.
+  const untimed = () => thirdPartyTracks(thirdParty, entry.release, file)
   // With the resume cache on, the cache reads the file through it. If that can't be opened, it reads the link itself.
   let saved = resume ? await beginFileCache(resume, target.href, entry.release) : null
   let cache: CacheHandle | undefined
@@ -369,7 +370,7 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
     if (status === 404 || status === 410) throw new Error('Real-Debrid no longer has this link. Try again.')
     if (status === 401 || status === 403) throw new Error(conn.tunnel ? 'The tunnel refused this file. Its password may have been turned off.' : 'Real-Debrid refused this file.')
     // Unreachable through the cache: let Chromium try the link itself.
-    return { url: target.href, format: entry.format, subtitles: external }
+    return { url: target.href, format: entry.format, subtitles: await untimed() }
   }
   const opened = cache
   const resumed = saved
@@ -378,15 +379,18 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
     resumed?.setFormat(format ?? 'mp4')
     return { url: opened.url('play'), format, ...(resumed ? { resumeId: resumed.id } : {}) }
   }
-  if (!ffmpegDir()) return { ...play(entry.format), subtitles: external }
+  if (!ffmpegDir()) return { ...play(entry.format), subtitles: await untimed() }
   // Read the file's real tracks. Chromium plays it directly when it can;
   // otherwise FFmpeg converts just the audio into a local HLS stream.
   let plan: PlaybackPlan
   try { plan = planPlayback(await probe(opened.url('probe'))) } catch (err) {
     // An unplayable codec is final; a failed probe still gets a direct try.
     if (/can’t play|no video/.test((err as Error).message)) { resumed?.discard(); throw err }
-    return { ...play(entry.format), subtitles: external }
+    return { ...play(entry.format), subtitles: await untimed() }
   }
+  // Third-party subtitles are lined up with this file when turned on: its sound, or the lines of its own
+  // subtitle track that the remux runs have read.
+  const external = await thirdPartyTracks(thirdParty, entry.release, file, { file, url: opened.url('sync'), plan, ownLines: stream => remuxedLines(file, stream) })
   // The file's own subtitle tracks first (timed for it), then third-party ones.
   const subtitles = [...await embeddedSubtitles(file, opened.url('sub'), plan).catch(() => []), ...external]
   if (plan.direct) return { ...play(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }

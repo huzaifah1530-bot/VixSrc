@@ -21,6 +21,11 @@ export interface ProbeStream {
   profile?: string
   pix_fmt?: string
   channels?: number
+  /** "5.1(side)", "stereo" */
+  channel_layout?: string
+  /** "24000/1001" */
+  avg_frame_rate?: string
+  r_frame_rate?: string
   tags?: { language?: string; title?: string }
   disposition?: Record<string, number>
 }
@@ -60,6 +65,15 @@ export interface PlaybackPlan {
   convertAudio: boolean
   /** Text subtitle tracks in the file. */
   subtitles: ProbeStream[]
+  /** Frames per second of the video, when FFprobe knows it. */
+  fps: number | null
+}
+
+/** "24000/1001" → 23.976; null for "0/0" and the like. */
+function frameRate(rate: string | undefined): number | null {
+  const [n, d = '1'] = (rate ?? '').split('/')
+  const fps = Number(n) / Number(d)
+  return Number.isFinite(fps) && fps > 1 && fps < 200 ? fps : null
 }
 
 /** The track a viewer wants: English and not a commentary, else the default, else the first. */
@@ -86,7 +100,9 @@ export function planPlayback(p: Probe): PlaybackPlan {
   // Chromium plays a file's first audio track, so a wanted track further down needs FFmpeg too.
   const firstAudio = !audio || audioTracks[0] === audio
   const containerOk = /matroska|webm|mp4|mov/.test(container)
+  const fps = frameRate(video.avg_frame_rate) ?? frameRate(video.r_frame_rate)
   return {
+    fps,
     direct: containerOk && audioOk && firstAudio,
     container,
     duration: Number(p.format.duration) || 0,

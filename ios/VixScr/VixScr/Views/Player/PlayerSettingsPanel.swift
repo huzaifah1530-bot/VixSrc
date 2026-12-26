@@ -301,6 +301,14 @@ struct PlayerSettingsPanel: View {
                         onClose()
                     }
                 }
+                if let sync = playerManager.captionSync {
+                    Text(Self.syncNote(sync))
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .padding(.horizontal, 6)
@@ -392,6 +400,22 @@ struct PlayerSettingsPanel: View {
             .padding(.top, 12)
             .padding(.bottom, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What caption timing did to the selected side-loaded track. Show / Movie Settings timing is added on top.
+    static func syncNote(_ status: SubtitleSync.Status) -> String {
+        switch status {
+        case .listening:
+            return "Vela is lining these captions up with the dialogue as you watch. This takes a couple of minutes."
+        case .unsure:
+            return "Vela couldn’t line these captions up with the dialogue, so they play as downloaded. Another track may fit better."
+        case .synced(let shift, let speed, let via):
+            var parts: [String] = []
+            if abs(shift) >= 0.05 { parts.append("moved \(CaptionTiming.describe(shift).lowercased())") }
+            if let speed { parts.append("sped up or slowed down (\(speed))") }
+            let what = parts.isEmpty ? ", and they were already in time" : ": " + parts.joined(separator: ", ")
+            return "Vela lined these captions up with \(via == .subtitles ? "the video’s own subtitles" : "the dialogue")\(what)."
+        }
     }
 
     /// Current caption choice for the Captions row.

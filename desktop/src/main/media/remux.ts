@@ -28,6 +28,7 @@ import { lastCueStart, mergeCueBlocks, vttFile } from './cues'
 import { ffmpegBin, ffmpegDir, type PlaybackPlan, type ProbeStream } from './ffmpeg'
 import { keyframeTimes } from './keyframes'
 import { mediaLog } from './log'
+import { stopSyncExcept } from '../subtitles/sync'
 
 /** Segments are at least this long, cut on the next keyframe. */
 const TARGET_SEGMENT = 4
@@ -325,6 +326,22 @@ class RemuxSession {
     return file
   }
 
+  /** Stretches of the file (seconds) the runs so far have read, so their subtitle lines are complete there. */
+  coverage(): [number, number][] {
+    const s = this.segments
+    const spans = this.allJobs
+      .map(j => [s[j.start].start, j.next < s.length ? s[j.next].start : s[s.length - 1].end] as [number, number])
+      .filter(([a, b]) => b > a)
+      .sort((x, y) => x[0] - y[0])
+    const out: [number, number][] = []
+    for (const [a, b] of spans) {
+      const last = out[out.length - 1]
+      if (last && a <= last[1] + 0.5) last[1] = Math.max(last[1], b)
+      else out.push([a, b])
+    }
+    return out
+  }
+
   /** Subtitle lines of one track that the runs so far have read. */
   subtitles(stream: number): string {
     this.lastActivity = Date.now()
@@ -429,15 +446,19 @@ class DirectSubtitle {
   }
 }
 
-/** A downloaded subtitle (e.g. from SubDL, unzipped in main), fetched on first request. */
+/**
+ * A downloaded subtitle (SubDL, OpenSubtitles), fetched on first request. With
+ * `retime` (subtitles/sync.ts) its lines are moved to the playing file's time.
+ */
 class RemoteSubtitle {
   readonly id = randomBytes(9).toString('base64url')
   private loading: Promise<string> | null = null
   disposed = false
-  constructor(readonly file: string, private load: () => Promise<string>) {}
-  text(): Promise<string> {
+  constructor(readonly file: string, private load: () => Promise<string>, private retime?: (raw: string, at: number) => string) {}
+  async text(at: number): Promise<string> {
     this.loading ??= this.load().catch(err => { this.loading = null; throw err })
-    return this.loading
+    const raw = await this.loading
+    return this.retime ? this.retime(raw, at) : raw
   }
   dispose() { this.disposed = true }
 }
@@ -473,7 +494,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const at = Math.max(0, Number(query.get('at')) || 0)
     let body: string
     try {
-      body = source instanceof DirectSubtitle ? source.text(at, query.get('paused') === '1') : await source.text()
+      body = source instanceof DirectSubtitle ? source.text(at, query.get('paused') === '1')
+        : source instanceof RemoteSubtitle ? await source.text(at)
+          : source.text()
     } catch { res.writeHead(502).end(); return }
     if (res.destroyed) return
     res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Content-Length': Buffer.byteLength(body) })
@@ -579,10 +602,20 @@ export function forgetSubtitles(file: string) {
   for (const [id, x] of subtitles) if (x.file === file) { x.dispose(); subtitles.delete(id) }
 }
 
+/**
+ * The lines (WebVTT) of one of `file`'s own subtitle tracks that its remux runs have read so far, and the
+ * stretches of the file they cover. Null when the file isn't being remuxed or that track isn't collected.
+ */
+export function remuxedLines(file: string, stream: number): { text: string; covered: [number, number][] } | null {
+  const session = [...sessions.values()].find(s => s.file === file && !s.disposed)
+  return session && session.subtitleStreams.includes(stream) ? { text: session.subtitles(stream), covered: session.coverage() } : null
+}
+
 /** Stops streams and subtitle reads for every file except `file`. */
 export function focusFile(file: string) {
   for (const [id, x] of sessions) if (x.file !== file) { x.dispose(); sessions.delete(id) }
   for (const [id, x] of subtitles) if (x.file !== file) { x.dispose(); subtitles.delete(id) }
+  stopSyncExcept(file)
 }
 
 export interface EmbeddedSubtitle { label: string; url: string; referer: string; origin: 'file' }
@@ -621,11 +654,12 @@ export async function embeddedSubtitles(file: string, url: string, plan: Playbac
 
 /**
  * Local URL for a subtitle that main downloads on first request (`load`
- * returns SRT or WebVTT text). Tied to the playing file `file`.
+ * returns SRT or WebVTT text). Tied to the playing file `file`. `retime`
+ * gets the downloaded text and the viewer's position on every request.
  */
-export async function remoteSubtitle(file: string, load: () => Promise<string>): Promise<string> {
+export async function remoteSubtitle(file: string, load: () => Promise<string>, retime?: (raw: string, at: number) => string): Promise<string> {
   await ensureServer()
-  const sub = new RemoteSubtitle(file, load)
+  const sub = new RemoteSubtitle(file, load, retime)
   subtitles.set(sub.id, sub)
   return `http://127.0.0.1:${port}/${secret}/sub/${sub.id}.vtt`
 }
@@ -636,4 +670,5 @@ export function closeRemux() {
   sessions.clear()
   for (const x of subtitles.values()) x.dispose()
   subtitles.clear()
+  stopSyncExcept()
 }

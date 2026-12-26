@@ -119,6 +119,18 @@ final class VideoPlayerManager {
     @ObservationIgnored private var captionPreference: CaptionPreference?
     @ObservationIgnored private var externalCues: [SubtitleCue] = []
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
+    // MARK: Caption timing for third-party subtitles (SubtitleSync)
+    /// Where caption timing hears the playing file. Set by the view model for Torrentio files in the Apple player
+    /// after `load`, which clears it; nothing is lined up without it (other servers' sound would be a second
+    /// download, and mpv's sound can't be read).
+    @ObservationIgnored var subtitleSyncSource: SubtitleSync.Source?
+    /// What caption timing has done for the selected third-party track (nil for other captions).
+    private(set) var captionSync: SubtitleSync.Status?
+    @ObservationIgnored private var subtitleSync: SubtitleSync?
+    /// The selected third-party track's lines as downloaded (`externalCues` holds them moved).
+    @ObservationIgnored private var externalCuesAsDownloaded: [SubtitleCue] = []
+    @ObservationIgnored private var subtitleSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var syncFeedListener: UUID?
     @ObservationIgnored private var autoCaptionEngine: AutoCaptionEngine?
     @ObservationIgnored private var restoreGeneratedOnForeground = false
     @ObservationIgnored private var generatedToRestore: (locale: String, translated: Bool)?
@@ -346,6 +358,7 @@ final class VideoPlayerManager {
     func setExternalSubtitles(_ tracks: [ExternalSubtitle], autoSelect: Bool) {
         externalSubtitles = tracks
         selectedExternalSubtitleIndex = nil
+        stopSubtitleSync()
         externalCues = []
         currentCaption = nil
         subtitleTask?.cancel()
@@ -361,6 +374,7 @@ final class VideoPlayerManager {
     func selectExternalSubtitle(at index: Int?, remember: Bool = true) {
         if index != nil { stopGeneratedCaptions() }
         subtitleTask?.cancel()
+        stopSubtitleSync()
         externalCues = []
         currentCaption = nil
         guard let index, externalSubtitles.indices.contains(index) else {
@@ -390,6 +404,7 @@ final class VideoPlayerManager {
             guard let self, self.selectedExternalSubtitleIndex == index else { return }
             self.externalCues = cues
             self.updateCaption(at: self.currentTime)
+            if track.thirdParty { self.startSubtitleSync(cues: cues, name: track.label) }
 
             // A track read out of the file as it's repackaged (served from this phone) keeps growing: ask again.
             guard track.url.host == "127.0.0.1" else { return }
@@ -406,6 +421,58 @@ final class VideoPlayerManager {
                 }
             }
         }
+    }
+
+    /// Lines a third-party track up with the playing Torrentio file as it plays (see `SubtitleSync`).
+    private func startSubtitleSync(cues: [SubtitleCue], name: String) {
+        stopSubtitleSync()
+        guard let source = subtitleSyncSource, mpv == nil, cues.count >= 5, sharedAudioFeed() != nil else { return }
+        externalCuesAsDownloaded = cues
+        let fps = source.fps
+        let sync = SubtitleSync(cues: cues, name: name, videoFps: { fps }, ownLines: source.ownLines) { [weak self] alignment, status in
+            guard let self, self.subtitleSync != nil else { return }
+            self.externalCues = SubtitleSync.retimed(self.externalCuesAsDownloaded, by: alignment)
+            self.captionSync = status
+            self.updateCaption(at: self.currentTime)
+        }
+        subtitleSync = sync
+        captionSync = .listening
+        subtitleSyncTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, let sync = self.subtitleSync else { return }
+                sync.tick(playhead: self.currentTime, duration: self.duration)
+                self.updateSyncFeed(sync)
+                if sync.isFinished {
+                    // Everything planned was heard: stop listening (the lines keep their timing).
+                    self.updateSyncFeed(nil)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    /// The Apple player's sound reader runs only while a planned stretch is still to be heard.
+    private func updateSyncFeed(_ sync: SubtitleSync?) {
+        let wanted = sync?.needsSound == true
+        if wanted, syncFeedListener == nil, let feed = sharedAudioFeed() {
+            let levels = sync!.levels
+            syncFeedListener = feed.listen { chunk in levels.add(samples: chunk.samples, rate: chunk.rate, start: chunk.start) }
+        } else if !wanted, let id = syncFeedListener {
+            audioFeed?.stopListening(id)
+            syncFeedListener = nil
+        }
+    }
+
+    private func stopSubtitleSync() {
+        subtitleSyncTask?.cancel()
+        subtitleSyncTask = nil
+        subtitleSync?.stop()
+        subtitleSync = nil
+        if let id = syncFeedListener { audioFeed?.stopListening(id) }
+        syncFeedListener = nil
+        externalCuesAsDownloaded = []
+        captionSync = nil
     }
 
     // Stream (embedded) subtitles. AVPlayerLayer would draw them inside the
@@ -2097,6 +2164,8 @@ final class VideoPlayerManager {
             hook()
         }
         stopGeneratedCaptions()
+        stopSubtitleSync()
+        subtitleSyncSource = nil
         detachLegibleOutput()
         saveProgress()
         artworkTask?.cancel()

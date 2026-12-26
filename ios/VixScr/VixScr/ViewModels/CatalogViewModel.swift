@@ -1461,6 +1461,20 @@ final class CatalogViewModel {
         if let remux {
             subtitles = remux.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") } + subtitles
         }
+        // Torrentio in the Apple player: third-party subtitles are lined up with the file from its local stream.
+        if let remux {
+            let sessionID = remux.id
+            // The file's own full English track, when it has one, to compare against where it's been read.
+            let own = remux.plan.subtitles.first { track in
+                let label = track.label.lowercased()
+                return label.contains("english") && !["forced", "signs", "songs", "commentary"].contains { label.contains($0) }
+            }
+            var ownLines: (() -> [SubtitleCue])?
+            if let ordinal = own?.ordinal {
+                ownLines = { RemuxService.shared.session(id: sessionID)?.cues(track: ordinal) ?? [] }
+            }
+            playerManager.subtitleSyncSource = SubtitleSync.Source(fps: remux.plan.fps, ownLines: ownLines)
+        }
         if !subtitles.isEmpty { playerManager.setExternalSubtitles(subtitles, autoSelect: false) }
         configureIntroSkip(progressID: progressID)
     }

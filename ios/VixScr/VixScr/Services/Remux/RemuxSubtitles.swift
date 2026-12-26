@@ -25,6 +25,12 @@ final class RemuxCueStore: @unchecked Sendable {
         cues[track, default: []].append(SubtitleCue(start: start, end: max(end, start + 0.2), text: text))
     }
 
+    /// Everything collected so far for a track, in time order.
+    func cues(track: Int) -> [SubtitleCue] {
+        lock.lock()
+        defer { lock.unlock() }
+        return (cues[track] ?? []).sorted { $0.start < $1.start }
+    }
     /// Everything collected so far for a track, as a WebVTT file.
     func webVTT(track: Int) -> String {
         lock.lock()

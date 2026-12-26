@@ -27,6 +27,8 @@ struct RemuxPlan: Sendable {
     var videoCodec = ""
     var width = 0
     var height = 0
+    /// Frames per second of the picture, when the file says (not kept by the resume cache).
+    var fps: Double?
     var audioCodec: String?
     var audioLanguage: String?
     var audioChannels = 0
@@ -447,6 +449,8 @@ final class RemuxSession: @unchecked Sendable {
                 video = (Int32(i), codec, Int(parameters.pointee.bits_per_raw_sample))
                 plan.width = Int(parameters.pointee.width)
                 plan.height = Int(parameters.pointee.height)
+                let rate = stream.pointee.avg_frame_rate
+                if rate.num > 0, rate.den > 0 { plan.fps = Double(rate.num) / Double(rate.den) }
                 videoTimeBase = stream.pointee.time_base
             } else if parameters.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
                 var language = ""
@@ -1104,6 +1108,8 @@ final class RemuxSession: @unchecked Sendable {
 
     /// The subtitle lines found so far for one track, as WebVTT.
     func webVTT(track: Int) -> String { cueStore.webVTT(track: track) }
+    /// The same lines, in time order (what caption timing compares third-party subtitles with).
+    func cues(track: Int) -> [SubtitleCue] { cueStore.cues(track: track) }
 
     /// Puts a sound packet in the segment it belongs to by time: before this one is dropped, after it is kept for the next.
     /// `owned` packets (made by the converter) are freed here; the reader's own packet is left empty.

@@ -32,6 +32,24 @@ export function parseVtt(text: string): Cue[] {
   return cues.sort((x, y) => x.start - y.start)
 }
 
+/** How main lined a third-party track up with the playing file (main/subtitles/sync.ts). */
+export interface SubtitleSync {
+  /** Seconds the lines moved at the start of the video (positive: later). */
+  shift: number
+  /** Why the speed changed ("made for 25 fps, video is 23.976"), or null at the same speed. */
+  speed: string | null
+  via: 'speech' | 'subtitles'
+}
+
+/** The timing main applied to a track, from its `NOTE vela-sync` line. */
+export function subtitleSync(text: string): SubtitleSync | null {
+  const m = /^NOTE vela-sync scale=([\d.]+) offset=(-?[\d.]+) via=(speech|subtitles)(?: speed=(.*))?$/m.exec(text)
+  if (!m) return null
+  const scale = Number(m[1]), offset = Number(m[2])
+  if (!(scale > 0) || !Number.isFinite(offset)) return null
+  return { shift: -offset / scale, speed: Math.abs(scale - 1) > 1e-6 ? (m[4]?.trim() || 'another frame rate') : null, via: m[3] as SubtitleSync['via'] }
+}
+
 /** Text for every cue active at `t` (overlapping signs + dialogue render together). */
 export function captionAt(cues: Cue[], t: number): string | null {
   let lo = 0, hi = cues.length - 1, found = -1

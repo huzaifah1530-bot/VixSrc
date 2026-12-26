@@ -20,3 +20,6 @@ tools/caption-lab/.build/
 tunnel/target/
 tunnel/dist/
 tunnel/updates/
+# Local macOS VM notes and scripts (this PC only)
+HANDOFF-macos-vm.md
+.vm/

@@ -9,7 +9,7 @@ import { Icon } from '@/components/Icon'
 import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
-import { captionAt, parseVtt, type Cue } from '@/lib/vtt'
+import { captionAt, parseVtt, subtitleSync, type Cue, type SubtitleSync } from '@/lib/vtt'
 import { cx, formatTime } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
 import { registerPlayer } from '@/lib/remote'
@@ -81,6 +81,15 @@ function sourceIsHls(source: { format?: string; url: string }): boolean {
     ? source.format === 'hls'
     : /\.m3u8|\/hls|playlist|master/i.test(source.url) || !/\.(mp4|webm|mov|mkv)(\?|$)/i.test(source.url)
 }
+
+/** What Vela did to a third-party track's timing, for the Caption timing panel. */
+function autoSyncNote(s: SubtitleSync | 'pending'): string {
+  if (s === 'pending') return 'Vela is lining these captions up with the dialogue. Changes here are added on top.'
+  const parts = [Math.abs(s.shift) >= 0.05 ? `moved ${describeTiming(s.shift)}` : '', s.speed ? `sped up or slowed down (${s.speed})` : ''].filter(Boolean)
+  const what = parts.length ? `: ${parts.join(', ')}` : ', and they were already in time'
+  return `Vela lined these captions up with ${s.via === 'subtitles' ? 'the video’s own subtitles' : 'the dialogue'}${what}. Changes here are added on top.`
+}
+
 export function Player() {
   const p = usePlayer()
   const servers = useSettings(s => (p.kind === 'anime' ? s.animeServers : s.servers))
@@ -139,6 +148,8 @@ export function Player() {
   const [spin, setSpin] = useState<{ back: number; fwd: number }>({ back: 0, fwd: 0 })
   const [caption, setCaption] = useState<Caption>({ kind: 'off' })
   const [cues, setCues] = useState<Cue[]>([])
+  // Third-party captions on a Torrentio file are lined up with it by main: how, or 'pending' while it listens.
+  const [autoSync, setAutoSync] = useState<SubtitleSync | 'pending' | null>(null)
   const [hlsTracks, setHlsTracks] = useState<string[]>([])
   const [hlsCaption, setHlsCaption] = useState<string | null>(null)
   const [genCues, setGenCues] = useState<Cue[]>([])
@@ -330,6 +341,7 @@ export function Player() {
   // ── External captions ───────────────────────────────────────────────
   useEffect(() => {
     setCues([])
+    setAutoSync(null)
     if (hls.current) hls.current.subtitleTrack = caption.kind === 'hls' ? caption.index : -1
     // Cues still load with display off ("hidden" mode); Vela draws them.
     if (hls.current) hls.current.subtitleDisplay = false
@@ -350,7 +362,9 @@ export function Player() {
       window.vela.fetchText(local ? `${track.url}?at=${at}${paused ? '&paused=1' : ''}` : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
         if (!live) return
         setCues(parseVtt(t))
-        if (local && t.includes('NOTE vela-incomplete')) timer = setTimeout(load, 3000)
+        const incomplete = local && t.includes('NOTE vela-incomplete')
+        if (local && track.origin === 'third-party') setAutoSync(subtitleSync(t) ?? (incomplete ? 'pending' : null))
+        if (incomplete) timer = setTimeout(load, 3000)
       }).catch(() => { if (live && local) timer = setTimeout(load, 5000) })
     }
     load()
@@ -856,8 +870,16 @@ export function Player() {
     ] : []),
     ...(native && p.item ? [
       {
-        id: 'caption-timing', icon: 'clock' as const, label: 'Caption timing', value: describeTiming(captionOffset),
-        render: () => <CaptionOffsetControl offset={captionOffset} onChange={offset => p.item && useTitleSettings.getState().update(p.item, s => ({ ...s, captionTiming: { enabled: offset !== 0, offset } }))} />
+        id: 'caption-timing', icon: 'clock' as const, label: 'Caption timing',
+        value: autoSync === 'pending' ? 'Syncing…'
+          : autoSync ? (Math.abs(captionOffset) < 0.05 ? 'Synced automatically' : `Synced, then ${describeTiming(captionOffset)}`)
+            : describeTiming(captionOffset),
+        render: () => (
+          <>
+            {autoSync && <div className="form-hint offset-hint">{autoSyncNote(autoSync)}</div>}
+            <CaptionOffsetControl offset={captionOffset} onChange={offset => p.item && useTitleSettings.getState().update(p.item, s => ({ ...s, captionTiming: { enabled: offset !== 0, offset } }))} />
+          </>
+        )
       },
       ...(segmentsReadable ? [{ id: 'record', icon: 'plus' as const, label: 'Record a segment…', onSelect: () => setRecording(true) }] : []),
       { id: 'title-settings', icon: 'gear' as const, label: `${titleKind(p.item)[0].toUpperCase()}${titleKind(p.item).slice(1)} settings`, onSelect: openShowSettings }

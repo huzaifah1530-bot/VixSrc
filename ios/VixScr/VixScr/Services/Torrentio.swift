@@ -285,7 +285,7 @@ enum Torrentio {
             .compactMap { position, item in
                 guard let url = URL(string: item.sub.url ?? "") else { return nil }
                 return ExternalSubtitle(label: "English · OpenSubtitles \(position + 1)\(item.same ? " (this release)" : "")",
-                                        url: url, referer: "")
+                                        url: url, referer: "", thirdParty: true)
             }
     }
 
@@ -306,7 +306,7 @@ enum Torrentio {
             .compactMap { position, item in
                 guard let url = SubDL.url(for: item.candidate) else { return nil }
                 let label = "English · SubDL \(position + 1)\(item.same ? " (this release)" : "")\(item.candidate.hearingImpaired ? " · SDH" : "")"
-                return ExternalSubtitle(label: label, url: url, referer: "")
+                return ExternalSubtitle(label: label, url: url, referer: "", thirdParty: true)
             }
     }
 

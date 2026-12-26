@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
 import { airedEpisodesBy, airedSeasons, airedSeasonsBy, indexSchedule, isFutureDate, isOut } from '../src/shared/released'
 import { pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate } from '../src/shared/recommended'
+import { acceptable, activityFromLevels, align, frameLevels, RATE, RATIOS } from '../src/main/subtitles/align'
 import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
@@ -109,6 +110,63 @@ function soundCases() {
       codes: codes.map(x => ({ time: x.time, code: x.code }))
     }
   })
+}
+
+// ── Caption timing ───────────────────────────────────────────────────
+/**
+ * Third-party subtitle timing (src/main/subtitles/align.ts): levels and speech activity of some sound, and the
+ * offset and speed found for made-up dialogue moved and stretched the ways other releases are.
+ */
+async function subsyncCases() {
+  // Sound: 16-bit PCM at 8 and 48 kHz, "syllables" over noise.
+  const sound = [{ rate: 8000, seed: 3 }, { rate: 48000, seed: 4 }].map(c => {
+    const random = rng(c.seed)
+    const pcm = new Int16Array(c.rate * (c.rate > 10000 ? 2 : 6))
+    for (let i = 0; i < pcm.length; i++) {
+      const t = i / c.rate
+      const syllable = Math.abs(Math.sin(Math.PI * 4 * t)) * (Math.floor(t) % 2 === 0 ? 1 : 0.1)
+      pcm[i] = Math.round((random() - 0.5) * (600 + 14000 * syllable))
+    }
+    const levels = frameLevels(pcm, c.rate)
+    return { rate: c.rate, samples: b64(new Uint8Array(pcm.buffer)), levels: b64(new Uint8Array(levels.buffer)), activity: b64(new Uint8Array(activityFromLevels(levels).buffer)) }
+  })
+  // Alignment: dialogue over a 45-minute episode, heard in four minutes.
+  const random = rng(11)
+  const spoken: { start: number; end: number }[] = []
+  for (let t = 3; t < 2690; ) { const len = 0.8 + random() * 4.2; spoken.push({ start: t, end: t + len }); t += len + 0.3 + random() * 5.7 }
+  const starts = [120, 810, 1485, 2160]
+  const windows = starts.map(start => {
+    const values = new Float32Array(60 * RATE)
+    for (const s of spoken) for (let i = Math.max(0, Math.round((s.start - start) * RATE)); i < Math.min(values.length, Math.round((s.end - start) * RATE)); i++) values[i] = 1
+    // Smooth it and add noise, so it looks like heard speech rather than lines.
+    const out = new Float32Array(values.length)
+    for (let i = 0; i < values.length; i++) {
+      let sum = 0, n = 0
+      for (let k = Math.max(0, i - 5); k <= Math.min(values.length - 1, i + 5); k++) { sum += values[k]; n++ }
+      out[i] = sum / n + random() * 0.4
+    }
+    return { start, kind: 'speech' as const, values: out }
+  })
+  const film = 24000 / 1001
+  const moves: { scale: number; offset: number; fps: number | null }[] = [
+    { scale: 1, offset: 0, fps: null }, { scale: 1, offset: 4.2, fps: film }, { scale: 1000 / 1001, offset: -1, fps: film },
+    { scale: film / 25, offset: 2, fps: film }, { scale: 24 / 25, offset: -3, fps: null }, { scale: 1001 / 1000, offset: 0.5, fps: 24 }
+  ]
+  const align_ = []
+  for (const m of moves) {
+    const cues = spoken.filter(() => random() > 0.1).map(s => ({ start: m.scale * (s.start - 0.1) + m.offset, end: m.scale * (s.end + 0.4) + m.offset }))
+    const a = await align(windows, cues, { maxShift: 300, ratios: RATIOS, videoFps: m.fps })
+    align_.push({ cues: cues.map(c => [c.start, c.end]), fps: m.fps, scale: a!.scale, offset: a!.offset, agree: a!.agree, voting: a!.windowOffsets.length, acceptable: acceptable(a), confidence: a!.confidence })
+  }
+  // A subtitle for something else, which must not be used.
+  const other = Array.from({ length: 400 }, () => { const s = random() * 2600; return [s, s + 1 + random() * 3] })
+  const none = await align(windows, other.map(([start, end]) => ({ start, end })), { maxShift: 300, ratios: RATIOS })
+  align_.push({ cues: other, fps: null, scale: none!.scale, offset: none!.offset, agree: none!.agree, voting: none!.windowOffsets.length, acceptable: acceptable(none), confidence: none!.confidence })
+  return {
+    sound,
+    windows: windows.map(w => ({ start: w.start, values: b64(new Uint8Array(w.values.buffer)) })),
+    align: align_
+  }
 }
 
 // ── Source ratings ───────────────────────────────────────────────────
@@ -263,7 +321,8 @@ function recommendedCases() {
   const busy = { lists, exclude: titles.filter(() => random() < 0.15).map(t => t.key), limit: 10 }
   const picks = [...hand, busy].map(c => ({ ...c, picked: pickRecommended(c.lists, new Set(c.exclude), c.limit).map(i => i.key) }))
   return { seeds, watched, picks }
-}const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases(), recommended: recommendedCases() })
+}async function main() {
+const text = JSON.stringify({ thumbWidth: THUMB_W, thumbHeight: THUMB_H, picture: pictureCases(), sound: soundCases(), rating: ratingCases(), released: releasedCases(), recommended: recommendedCases(), subsync: await subsyncCases() })
 
 if (process.argv.includes('--write')) {
   writeFileSync(FILE, text)
@@ -274,3 +333,5 @@ if (process.argv.includes('--write')) {
 } else {
   console.log('parity vectors match the committed file')
 }
+}
+main()

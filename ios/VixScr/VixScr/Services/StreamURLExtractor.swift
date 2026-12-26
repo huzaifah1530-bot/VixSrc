@@ -439,6 +439,9 @@ struct ExternalSubtitle: Hashable, Sendable {
     let label: String
     let url: URL
     let referer: String
+    /// From a subtitle site (SubDL, OpenSubtitles), made for some release of the video, maybe not this one: on a
+    /// Torrentio file its timing is found automatically (`SubtitleSync`).
+    var thirdParty = false
 }
 
 /// Determines whether to use native player or WebView embed
