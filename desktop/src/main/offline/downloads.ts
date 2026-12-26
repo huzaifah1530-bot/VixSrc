@@ -68,6 +68,8 @@ interface Saved {
   completedAt?: number
   /** The video's extension: mkv, mp4, webm (a saved stream: m3u8). */
   ext: string
+  /** The file's ETag or Last-Modified when it started: sent as If-Range, so a file that changed starts again and one that didn't carries on. */
+  validator?: string
   /** A saved stream (VixSrc, anime) rather than a Torrentio file, and how to find it again. */
   stream?: StreamRecipe
   /** Labels of the subtitle tracks that came with the stream (anime), saved as subs/<n>.vtt. */
@@ -251,6 +253,8 @@ class Transfer {
   private reason: StopReason | null = null
   private samples: [number, number][] = []
   private link: { url: string; at: number } | null = null
+  /** Answers that sent the file from the start although it was asked for the rest (a server ignoring ranges). */
+  private restarts = 0
 
   constructor(private readonly s: Saved) {}
 
@@ -387,6 +391,7 @@ class Transfer {
       const res = await fetch(this.link.url, {
         headers: {
           'User-Agent': DESKTOP_UA, 'X-Vela-Purpose': 'download', ...(have > 0 ? { Range: `bytes=${have}-` } : {}),
+          ...(have > 0 && s.validator ? { 'If-Range': s.validator } : {}),
           ...(conn?.tunnel ? { 'X-Vela-Device': deviceHeader() } : {})
         },
         signal: request.signal
@@ -400,9 +405,15 @@ class Transfer {
       if (res.status === 416) {
         res.body?.cancel().catch(() => {})
         if (s.total > 0 && have >= s.total) return true
-        // What is on disk doesn't fit the file: start again.
-        await writeFile(partPath(s), '')
-        throw new Error('The saved part didn’t match the file.')
+        // The file's size now. Only a file that really changed starts again; otherwise the link is asked for again.
+        const now = Number(/\/(\d+)$/.exec(res.headers.get('content-range') ?? '')?.[1] ?? 0)
+        if (now > 0 && s.total > 0 && now !== s.total) {
+          await writeFile(partPath(s), '')
+          s.total = 0
+          delete s.validator
+          throw new Error('The file on Real-Debrid changed, so it starts again.')
+        }
+        throw Object.assign(new Error('Real-Debrid refused that part of the file.'), { relink: true })
       }
       if (res.status !== 200 && res.status !== 206) { res.body?.cancel().catch(() => {}); throw new Error(`Real-Debrid returned HTTP ${res.status}.`) }
       let total = 0
@@ -411,10 +422,19 @@ class Transfer {
         if (!m || Number(m[1]) !== have) { res.body?.cancel().catch(() => {}); throw new Error('Real-Debrid sent the wrong part of the file.') }
         total = Number(m[3])
       } else {
-        // The whole file, from the start (a first request, or a server that ignored the range).
+        if (have > 0 && !s.validator) {
+          // Asked for the rest but sent from the start: the server ignored the range. What's on disk is kept; a new
+          // link is tried rather than fetching it all again.
+          res.body?.cancel().catch(() => {})
+          if (++this.restarts > 2) throw new Fatal('Real-Debrid keeps sending this file from the start instead of carrying on. Delete it and download it again.')
+          throw Object.assign(new Error('Real-Debrid didn’t carry on from where it stopped.'), { relink: true })
+        }
+        // The whole file from the start: a first request, or (If-Range) the file changed since, so it starts again.
         have = 0
         total = Number(res.headers.get('content-length')) || 0
       }
+      const validator = res.headers.get('etag') ?? res.headers.get('last-modified')
+      if (validator && validator !== s.validator && (have === 0 || !s.validator)) { s.validator = validator; saveNow() }
       if (total > 0) {
         if (s.total !== total) { s.total = total; saveNow() }
         await ensureSpace(total - have)

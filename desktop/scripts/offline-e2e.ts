@@ -68,6 +68,8 @@ const fake = {
   gone: false,
   /** Cuts the download being sent now. */
   cutNow: false,
+  /** Answers the next download request with the whole file, ignoring its range. */
+  ignoreRange: false,
   resolves: 0,
   downloadLinks: 0,
   ranges: [] as string[],
@@ -108,7 +110,9 @@ function startTunnel(): Promise<void> {
     const download = media[1] === 'dl'
     if (download) { fake.ranges.push(range); fake.purposes.push(String(req.headers['x-vela-purpose'] ?? '')) }
     if (download && fake.gone) { fake.gone = false; res.writeHead(410, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'link_expired', message: 'expired' } })); return }
-    const m = /^bytes=(\d+)-(\d*)$/.exec(range)
+    const ignored = download && fake.ignoreRange && !!range
+    if (ignored) fake.ignoreRange = false
+    const m = ignored ? null : /^bytes=(\d+)-(\d*)$/.exec(range)
     const start = m ? +m[1] : 0, end = m && m[2] ? Math.min(+m[2], data.length - 1) : data.length - 1
     res.writeHead(m ? 206 : 200, { 'Content-Type': 'video/x-matroska', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ...(m ? { 'Content-Range': `bytes ${start}-${end}/${data.length}` } : {}) })
     let at = start
@@ -208,6 +212,13 @@ async function main() {
   await until('the drop', () => fake.ranges.length >= 3, 30_000)
   const dropRange = /^bytes=(\d+)-$/.exec(fake.ranges[2])
   check(!!dropRange && Number(dropRange[1]) > pausedAt, 'after a dropped connection it carries on from what it has', fake.ranges[2])
+  // A server that ignores the range once: what is on disk stays, and the next request carries on from it.
+  const ranged = fake.ranges.length
+  fake.ignoreRange = true
+  fake.cutNow = true
+  await until('the range to be ignored and asked again', () => fake.ranges.length >= ranged + 2, 30_000)
+  const kept = /^bytes=(\d+)-$/.exec(fake.ranges[ranged + 1] ?? '')
+  check(!!kept && Number(kept[1]) > pausedAt, 'a server ignoring the range doesn’t make it start again', `${fake.ranges[ranged]} then ${fake.ranges[ranged + 1]}`)
   const linksBefore = fake.downloadLinks
   fake.gone = true
   fake.cutNow = true
@@ -249,6 +260,9 @@ async function main() {
   }
   // Signed addresses: `tok` changes after 10 segments, and old ones are refused (403), as hosts do when they expire.
   let tok = 1, served = 0, refused = 0
+  // One segment is cut halfway once: it must carry on from what it got (a Range), not start again.
+  let cutOnce = true
+  const segmentRanges: string[] = []
   const hls = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://x')
     if (u.pathname === '/master.m3u8') {
@@ -263,8 +277,23 @@ async function main() {
     }
     const seg = /^\/(seg\d+\.ts)$/.exec(u.pathname)
     if (seg && existsSync(join(hlsDir, seg[1]))) {
+      const body = readFileSync(join(hlsDir, seg[1]))
+      const r = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      if (seg[1] === 'seg005.ts') segmentRanges.push(String(req.headers.range ?? ''))
+      if (seg[1] === 'seg005.ts' && cutOnce && !r) {
+        cutOnce = false
+        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': body.length })
+        res.write(body.subarray(0, Math.floor(body.length / 2)))
+        setTimeout(() => res.destroy(), 100)
+        return
+      }
       if (++served === 10) tok++
-      res.writeHead(200, { 'Content-Type': 'video/mp2t' }).end(readFileSync(join(hlsDir, seg[1])))
+      if (r) {
+        const from = Number(r[1])
+        res.writeHead(206, { 'Content-Type': 'video/mp2t', 'Content-Range': `bytes ${from}-${body.length - 1}/${body.length}`, 'Content-Length': body.length - from }).end(body.subarray(from))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': body.length }).end(body)
       return
     }
     res.writeHead(404).end()
@@ -280,6 +309,9 @@ async function main() {
   const streamDone = find(st.id)!
   check(streamDone.state === 'done', 'a stream-only server’s stream is saved', streamDone.error ?? `${segments} segments`)
   check(refused > 0 && served >= segments, 'when its addresses expire halfway it finds the stream again and carries on', `${refused} refused, ${served} segments served`)
+  check(segmentRanges.length >= 2 && /^bytes=\d+-$/.test(segmentRanges[1]), 'a segment cut halfway carries on from what it got', segmentRanges.join(' then '))
+  const savedSeg = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'v1-s5.ts'))
+  check(sha(savedSeg) === sha(readFileSync(join(hlsDir, 'seg005.ts'))), 'and comes out the same, byte for byte')
   const savedHls = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'm.m3u8'), 'utf8')
   check(/v1\.m3u8/.test(savedHls) && !/v0\.m3u8/.test(savedHls), 'only the best variant is kept', savedHls.split('\n').filter(l => l.endsWith('.m3u8')).join(','))
   const streamPlay = await offlinePlay(st.id)

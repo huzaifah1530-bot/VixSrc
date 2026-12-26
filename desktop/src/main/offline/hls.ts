@@ -6,7 +6,8 @@
 //
 // The names only depend on where a file sits in its playlist, so when the stream's signed addresses expire halfway,
 // the stream is found again and the download carries on with the files it hasn't got.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { open, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { MASTER_NAME, attribute, parsePlaylist, reduceMaster, type HlsRef } from '@shared/resumeHls'
 
@@ -102,23 +103,20 @@ export async function downloadStream(folder: string, resolve: () => Promise<Stre
     const left: HlsRef[] = []
     for (const f of plan.files) {
       const path = join(folder, f.name)
-      if (hasFile(path)) { done++; bytes += statSync(path).size } else left.push(f)
+      if (hasFile(path)) { done++; bytes += statSync(path).size } else { left.push(f); bytes += sizeOf(path + '.part') }
     }
     const report = () => progress({ done, total, bytes, estimate: plan.estimate, seconds: plan.seconds })
     report()
     let expired = false
     const worker = async () => {
       for (let f = left.shift(); f && !expired && !signal.aborted; f = left.shift()) {
-        const data = await fetchFile(f.url, target.headers, signal).catch(err => {
+        const path = join(folder, f.name)
+        const size = await fetchFile(f.url, path, target.headers, signal, n => { bytes += n; report() }).catch(err => {
           if (err instanceof ExpiredError) { expired = true; return null }
           throw err
         })
-        if (!data) return
-        const path = join(folder, f.name)
-        writeFileSync(path + '.part', data)
-        renameSync(path + '.part', path)
+        if (size === null || signal.aborted) return
         done++
-        bytes += data.length
         report()
       }
     }
@@ -133,14 +131,48 @@ export async function downloadStream(folder: string, resolve: () => Promise<Stre
   }
 }
 
-async function fetchFile(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<Buffer> {
+const sizeOf = (path: string) => { try { return statSync(path).size } catch { return 0 } }
+
+/**
+ * Fetches one file of the stream into `path`, writing each chunk as it arrives. A fetch that stops partway (a pause,
+ * a dropped connection) leaves `path.part`, and the next one asks only for the rest of it. Only a server that
+ * doesn't answer ranges makes the file start again. `got` hears each chunk's size. Returns the file's size.
+ */
+async function fetchFile(url: string, path: string, headers: Record<string, string>, signal: AbortSignal, got: (n: number) => void): Promise<number> {
+  const part = path + '.part'
   let last: unknown
   for (let attempt = 0; attempt < 4; attempt++) {
+    const have = sizeOf(part)
     try {
-      const res = await fetch(url, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) })
-      if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) throw new ExpiredError(`HTTP ${res.status}`)
-      if (!res.ok) throw new Error(`The stream answered HTTP ${res.status}.`)
-      return Buffer.from(await res.arrayBuffer())
+      // No time limit on the whole fetch: one that keeps sending may take as long as it needs; one that stalls is cut.
+      const stall = new AbortController()
+      let timer = setTimeout(() => stall.abort(), FETCH_TIMEOUT_MS)
+      const res = await fetch(url, { headers: { ...headers, ...(have > 0 ? { Range: `bytes=${have}-` } : {}) }, signal: AbortSignal.any([signal, stall.signal]) })
+      if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) { res.body?.cancel().catch(() => {}); clearTimeout(timer); throw new ExpiredError(`HTTP ${res.status}`) }
+      // The part on disk is the whole file already (a fetch stopped just before it was renamed).
+      if (res.status === 416 && have > 0) { res.body?.cancel().catch(() => {}); clearTimeout(timer); await rename(part, path); return have }
+      if (res.status !== 200 && res.status !== 206) { res.body?.cancel().catch(() => {}); clearTimeout(timer); throw new Error(`The stream answered HTTP ${res.status}.`) }
+      const resumed = res.status === 206 && have > 0 && new RegExp(`^bytes ${have}-`).test(res.headers.get('content-range') ?? '')
+      // A 200 to a range request: the server sends the file from the start, so the part is written again.
+      if (have > 0 && !resumed) got(-have)
+      const file = await open(part, resumed ? 'a' : 'w')
+      try {
+        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          clearTimeout(timer)
+          timer = setTimeout(() => stall.abort(), FETCH_TIMEOUT_MS)
+          await file.write(chunk)
+          got(chunk.byteLength)
+        }
+      } finally {
+        clearTimeout(timer)
+        await file.close().catch(() => {})
+      }
+      if (signal.aborted) throw new Error('stopped')
+      const expected = Number(res.headers.get('content-length')) || 0
+      const size = sizeOf(part)
+      if (expected > 0 && size !== (resumed ? have : 0) + expected) throw new Error('The stream stopped sending.')
+      await rename(part, path)
+      return size
     } catch (err) {
       if (err instanceof ExpiredError || signal.aborted) throw err
       last = err
