@@ -312,7 +312,7 @@ class Transfer {
         if (err instanceof Fatal) { this.set('failed', err.message); return }
         // Too many requests: wait as long as the server asks (10 s at least), then carry on. Not a failure.
         if (err instanceof RateLimited) {
-          this.set('waiting', `The server asked to slow down. Carrying on in ${Math.round(err.ms / 1000)} s…`)
+          this.set('waiting', `Server busy · resuming in ${Math.round(err.ms / 1000)} s`)
           await sleep(err.ms, this.stop.signal)
           if (!this.stop.signal.aborted) this.set('downloading')
           continue
@@ -351,7 +351,7 @@ class Transfer {
         changed()
       }, ms => {
         // A 429: the segments wait (10 s at least) and carry on by themselves, with one fewer fetching at once.
-        this.set('waiting', `${recipe.server} asked to slow down. Carrying on in ${Math.round(ms / 1000)} s…`)
+        this.set('waiting', `${recipe.server} busy · resuming in ${Math.round(ms / 1000)} s`)
         setTimeout(() => { if (s.state === 'waiting' && !this.stop.signal.aborted) this.set('downloading') }, ms)
       })
       if (this.stop.signal.aborted) return false

@@ -728,7 +728,8 @@ struct DownloadsTabView: View {
                         summary.padding(.horizontal, 20).padding(.top, 4)
                         downloadingList.padding(.horizontal, 20).padding(.top, 14)
                         LazyVGrid(columns: columns, spacing: 18) {
-                            ForEach(offline.titles) { entry in
+                            // The library: titles with something to watch (the rest are in Downloading above).
+                            ForEach(offline.titles.filter { $0.items.contains { $0.state == .done } }) { entry in
                                 card(entry.title, entry.items)
                             }
                         }
@@ -771,22 +772,37 @@ struct DownloadsTabView: View {
                        remote: TMDBImage.url(path: d.episode?.stillPath ?? d.title.posterPath, size: .w500))
                 .frame(width: 88, height: 50)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(d.title.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                Text(d.episode.map { "S\($0.season) · E\($0.episode)\($0.name.isEmpty ? "" : " · \($0.name)")" } ?? d.source.name)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(d.title.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if let e = d.episode {
+                        Text("S\(e.season) · E\(e.episode)\(e.name.isEmpty ? "" : " · \(e.name)")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 OfflineProgressBar(fraction: fraction, state: d.state)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(d.state == .downloading ? (d.total > 0 ? "\(OfflineStore.format(offline.shownBytes(d))) of \(OfflineStore.format(d.total))" : "Starting…") : offline.stateLine(d))
+                        .foregroundStyle(d.state == .failed ? .red : d.state == .waiting ? .orange : .secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(figures(d, fraction)).fontWeight(.bold).monospacedDigit()
+                        .foregroundStyle(d.state == .failed ? .red : d.state == .downloading ? .white : .secondary)
+                        .lineLimit(1).layoutPriority(1)
+                }
+                .font(.caption2)
             }
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("\(Int((fraction * 100).rounded()))%").font(.headline).monospacedDigit()
-                    .foregroundStyle(d.state == .failed ? .red : d.state == .downloading ? .white : .secondary)
-                Text(offline.stateLine(d)).font(.caption2).foregroundStyle(d.state == .failed ? .red : .secondary).lineLimit(1)
-            }
-            .frame(minWidth: 76, alignment: .trailing)
         }
         .padding(10)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .contentShape(Rectangle())
+    }
+
+    /// Percent, then speed and time left while it runs.
+    private func figures(_ d: OfflineDownload, _ fraction: Double) -> String {
+        var parts = ["\(Int((fraction * 100).rounded()))%"]
+        if d.state == .downloading, let speed = offline.speed[d.id], speed > 0 { parts.append("\(OfflineStore.format(Int64(speed)))/s") }
+        if d.state == .downloading, let left = OfflineStore.roughTime(offline.eta[d.id]) { parts.append("\(left.replacingOccurrences(of: "About ", with: "")) left") }
+        return parts.joined(separator: " · ")
     }
 
     private var summary: some View {

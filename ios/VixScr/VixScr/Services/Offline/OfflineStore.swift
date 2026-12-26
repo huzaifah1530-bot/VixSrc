@@ -764,7 +764,7 @@ final class OfflineStore {
         holdUntil[id] = max(holdUntil[id] ?? until, until)
         limit[id] = max(1, (limit[id] ?? (download(id)?.stream != nil ? Self.segmentsAtOnce : Self.piecesAtOnce)) - 1)
         guard first, download(id)?.state == .downloading else { return }
-        set(id, .waiting, error: "The server asked to slow down. Carrying on in \(Int(seconds)) s…")
+        set(id, .waiting, error: "Server busy · resuming in \(Int(seconds)) s")
         Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let d = self.download(id), d.state == .waiting else { return }
