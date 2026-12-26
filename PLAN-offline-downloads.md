@@ -1,5 +1,5 @@
 # Offline downloads
-Branch: `feature/offline-downloads` (worktree `C:\VixScr-offline-downloads`). Status: plan only, nothing built.
+Branch: `feature/offline-downloads` (worktree `C:\VixScr-offline-downloads`). Status: built. Tunnel 0.3.0 (`cargo test`), desktop (`npm run test:offline`, inside Electron against a fake tunnel) and iOS (CI build; not run on a phone yet).
 
 Today "Download" adds a torrent to the viewer's Real-Debrid account. That goes away. "Download" now saves the video file on the computer or phone so it plays with no connection. Only the Torrentio server gets it for now (anime later). It works with a Real-Debrid token and with a Vela Tunnel password.
 
@@ -60,7 +60,7 @@ The rules:
 1. **Streams come first.** Streams are anything being played. They draw from the tunnel bucket as now.
 2. **50 Mbps reserve.** While at least one download is running, 50 Mbps of the tunnel limit is kept for downloads, so streams can't push downloads down to 0. With no downloads running, streams get the whole limit.
 3. **Downloads share what's left.** That's the tunnel limit minus what streams used over the last second, and never less than the 50 Mbps reserve. With a 500 Mbps limit and 120 Mbps of streams, downloads share 380. With 480 Mbps of streams, streams are held to 450 and downloads share 50.
-4. **Equal shares.** Each running download gets an equal fraction of that amount, its fair share, and never more.
+4. **Equal shares, password by password.** What downloads get is split equally between the passwords downloading, then equally between each password's own downloads. Alice with two downloads and Bob with one, sharing 90 Mbps: Alice and Bob get 45 each, Alice's two get 22.5 each. A download never gets more than its share unless others leave theirs unused.
 5. **Spare share goes to the others.** A download that doesn't use its whole share (slow phone, slow Real-Debrid) gives the unused part to the other downloads. If it starts pushing for more again, it gets its fair share back.
 6. **Spare reserve goes to streams.** If the downloads together use less than 50 Mbps, streams may use the rest of the reserve.
 
@@ -183,8 +183,5 @@ The old `downloads` map (desktop `settings.downloads`, iOS `vela_downloads`) syn
 - Desktop keeps its hero-row Download button, after Movie / Show Settings.
 - The tunnel drops the Real-Debrid download calls and tells older apps to update.
 - With a direct Real-Debrid token, downloads aren't slowed while streaming.
-
-## Open question
-**Fair share between people.** Each tunnel password is one person. Say Alice (one password) has two downloads running and Bob (another password) has one, and there's 90 Mbps for downloads:
-- **Per download (planned):** each of the three gets 30. Alice gets 60 in total, Bob 30.
-- **Per password:** Alice and Bob get 45 each, and Alice's two downloads get 22.5 each.
+- Fair share is per password first, then per download.
+- Downloads show a rough time left on their poster, and the exact speed, time left and sizes in their details.
