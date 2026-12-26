@@ -163,6 +163,8 @@ struct RootView: View {
                         Tab("Downloads", systemImage: "arrow.down.circle.fill", value: AppTab.downloads) {
                             DownloadsTabView()
                         }
+                        // How many are on their way (a tab bar only takes a symbol, so a badge stands in for a ring).
+                        .badge(OfflineStore.shared.items.filter(\.isActive).count)
                     }
                     Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
                         SettingsView()
@@ -185,6 +187,7 @@ struct RootView: View {
                     if !OfflineStore.shared.items.isEmpty {
                         DownloadsTabView()
                             .tabItem { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                            .badge(OfflineStore.shared.items.filter(\.isActive).count)
                             .tag(AppTab.downloads)
                     }
                     SettingsView()

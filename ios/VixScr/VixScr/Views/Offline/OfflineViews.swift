@@ -37,6 +37,24 @@ struct OfflineArt: View {
     }
 }
 
+/// The main action of a download sheet: white text on a solid blue capsule, the same shape as the glass buttons.
+struct ProminentCapsuleButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(Capsule().fill(Color.blue.opacity(isEnabled ? 1 : 0.4)))
+            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
 /// A thin bar, filled to how much is downloaded.
 struct OfflineProgressBar: View {
     let fraction: Double
@@ -178,9 +196,8 @@ struct DownloadSetupSheet: View {
             } label: {
                 Label(starting ? "Starting…" : "Download", systemImage: "arrow.down.circle.fill")
             }
-            .buttonStyle(CapsuleGlassButtonStyle(isActive: true, fidelity: fidelity))
+            .buttonStyle(ProminentCapsuleButtonStyle())
             .disabled(source == nil || starting || tooBig)
-            .opacity(source == nil || tooBig ? 0.5 : 1)
         }
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
         .background(.ultraThinMaterial)
@@ -333,7 +350,7 @@ struct DownloadDetailSheet: View {
                     case .done: EmptyView()
                     case .paused, .failed:
                         Button { store.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
-                            .buttonStyle(CapsuleGlassButtonStyle(isActive: true, fidelity: fidelity))
+                            .buttonStyle(ProminentCapsuleButtonStyle())
                     default:
                         Button { store.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
                             .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
@@ -709,6 +726,7 @@ struct DownloadsTabView: View {
                 } else {
                     ScrollView {
                         summary.padding(.horizontal, 20).padding(.top, 4)
+                        downloadingList.padding(.horizontal, 20).padding(.top, 14)
                         LazyVGrid(columns: columns, spacing: 18) {
                             ForEach(offline.titles) { entry in
                                 card(entry.title, entry.items)
@@ -727,6 +745,48 @@ struct DownloadsTabView: View {
             if let viewModel { PlayerSheet(viewModel: viewModel) }
         }
         .sheet(item: Binding(get: { detail.map { DetailID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
+    }
+
+    /// Every download on its way, one row each (a show with several episodes going shows them all).
+    @ViewBuilder private var downloadingList: some View {
+        let going = offline.items.filter { $0.state != .done }.sorted { $0.createdAt < $1.createdAt }
+        if !going.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Downloading").font(.title3.weight(.bold))
+                    Text("\(going.count)").font(.subheadline.weight(.bold)).foregroundStyle(.secondary).monospacedDigit()
+                }
+                ForEach(going) { d in
+                    Button { detail = d.id } label: { downloadingRow(d) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func downloadingRow(_ d: OfflineDownload) -> some View {
+        let fraction = offline.shownFraction(d)
+        return HStack(spacing: 12) {
+            OfflineArt(file: d.episode != nil ? offline.stillURL(d) : offline.posterURL(d.title),
+                       remote: TMDBImage.url(path: d.episode?.stillPath ?? d.title.posterPath, size: .w500))
+                .frame(width: 88, height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(d.title.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(d.episode.map { "S\($0.season) · E\($0.episode)\($0.name.isEmpty ? "" : " · \($0.name)")" } ?? d.source.name)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                OfflineProgressBar(fraction: fraction, state: d.state)
+            }
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("\(Int((fraction * 100).rounded()))%").font(.headline).monospacedDigit()
+                    .foregroundStyle(d.state == .failed ? .red : d.state == .downloading ? .white : .secondary)
+                Text(offline.stateLine(d)).font(.caption2).foregroundStyle(d.state == .failed ? .red : .secondary).lineLimit(1)
+            }
+            .frame(minWidth: 76, alignment: .trailing)
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
     }
 
     private var summary: some View {

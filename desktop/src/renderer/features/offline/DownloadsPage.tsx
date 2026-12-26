@@ -4,8 +4,8 @@ import type { OfflineDownload } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { cx } from '@/lib/format'
 import { useNav } from '@/stores/ui'
-import { formatBytes, formatEta, fractionOf, isActive, titlesOf, useOffline, useOnline } from '@/stores/offline'
-import { ProgressBar, StateText, posterOf } from './common'
+import { formatBytes, formatEta, formatSpeed, fractionOf, isActive, titlesOf, useOffline, useOnline } from '@/stores/offline'
+import { ProgressBar, StateText, episodeLine, posterOf } from './common'
 import { openDownloadDetails } from './DownloadDialogs'
 
 /** What a title's poster says about its downloads as a whole. */
@@ -28,7 +28,8 @@ export function DownloadsPage() {
   const push = useNav(s => s.push)
   const used = list.reduce((n, d) => n + (d.state === 'done' ? d.total : d.bytes), 0)
   const running = list.filter(d => d.state === 'downloading')
-
+  // Every download not finished, oldest first: each one has its own row, whatever title it belongs to.
+  const unfinished = list.filter(d => d.state !== 'done').sort((a, b) => a.createdAt - b.createdAt)
   return (
     <div className="page dl-page">
       <header className="page-head dl-page-head">
@@ -53,6 +54,31 @@ export function DownloadsPage() {
           <p className="muted">Open a movie or show and choose Download. It’s saved on this PC, so it plays without a connection.</p>
         </div>
       ) : (
+        <>
+        {unfinished.length > 0 && (
+          <section className="dl-active" aria-label="Downloading">
+            <h2 className="dl-section-title">Downloading <span>{unfinished.length}</span></h2>
+            <div className="dl-active-list">
+              {unfinished.map(d => (
+                <button key={d.id} className={cx('dl-active-row glass', `is-${d.state}`)} onClick={() => openDownloadDetails(d.id)}>
+                  <div className="dl-active-art">
+                    {(d.art.still ?? posterOf(d.title, d)) ? <img src={(d.art.still ?? posterOf(d.title, d))!} alt="" draggable={false} /> : null}
+                  </div>
+                  <div className="dl-active-text">
+                    <div className="dl-active-title clamp-1">{d.title.title}</div>
+                    <div className="dl-active-sub clamp-1">{episodeLine(d) || d.source.name}</div>
+                    <ProgressBar d={d} />
+                  </div>
+                  <div className="dl-active-meta">
+                    <span className="dl-active-percent">{Math.round(fractionOf(d) * 100)}%</span>
+                    <StateText d={d} />
+                    {d.state === 'downloading' && d.speed > 0 ? <span className="dl-active-speed">{formatSpeed(d.speed)}</span> : null}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         <div className="grid dl-grid">
           {titles.map(({ key, title, items }) => {
             const s = summary(items)
@@ -60,9 +86,9 @@ export function DownloadsPage() {
             const art = posterOf(title, items[0])
             const busy = s.active.length > 0
             const open = () => {
-              // Nothing to watch yet: the download itself, in detail.
-              if (!s.done.length && single) openDownloadDetails(single.id)
-              else if (!s.done.length) openDownloadDetails(s.active[0].id)
+              // A movie with nothing to watch yet: the download itself, in detail. A show: its page, which lists every
+              // episode, downloaded or on its way.
+              if (title.type === 'movie' && !s.done.length && single) openDownloadDetails(single.id)
               else push({ name: 'offline-details', key, title: title.title })
             }
             const meta = title.type === 'movie'
@@ -88,6 +114,7 @@ export function DownloadsPage() {
             )
           })}
         </div>
+        </>
       )}
     </div>
   )

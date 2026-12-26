@@ -114,6 +114,19 @@ export function Segmented<T extends string>({ value, onChange, options }: { valu
   )
 }
 
+/** The Downloads icon while something downloads: a ring that fills as it goes, around a down arrow. */
+function DownloadRing({ fraction }: { fraction: number }) {
+  const r = 6.5, c = 2 * Math.PI * r
+  return (
+    <svg className="download-ring" width="16" height="16" viewBox="0 0 16 16" role="img" aria-label={`Downloading, ${Math.round(fraction * 100)}%`}>
+      <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeOpacity=".22" strokeWidth="1.6" />
+      <circle className="download-ring-arc" cx="8" cy="8" r={r} fill="none" strokeWidth="1.8" strokeLinecap="round"
+        strokeDasharray={`${Math.max(0.04, fraction) * c} ${c}`} transform="rotate(-90 8 8)" />
+      <path d="M8 4.8v5.4M5.9 8.3 8 10.4l2.1-2.1" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
 export function Sidebar() {
   const route = useNav(s => s.route)
   const stack = useNav(s => s.stack)
@@ -124,7 +137,13 @@ export function Sidebar() {
   const section = stack[0]?.name ?? route.name
   // Downloads is only there once something is downloaded (or while it's open).
   const downloads = useOffline(s => s.list.length)
-  const downloading = useOffline(s => s.list.some(d => d.state === 'downloading'))
+  // How far the downloads still going are, together (null when none is): the icon becomes a ring that fills.
+  const progress = useOffline(s => {
+    const going = s.list.filter(d => d.state === 'downloading' || d.state === 'queued' || d.state === 'waiting')
+    if (!going.length) return null
+    const total = going.reduce((n, d) => n + (d.total || d.source.sizeBytes || 0), 0)
+    return total > 0 ? Math.min(1, going.reduce((n, d) => n + d.bytes, 0) / total) : 0
+  })
   const items: { route: Route; label: string; icon: IconName }[] = [
     { route: { name: 'home' }, label: 'Home', icon: 'home' },
     ...(animeEnabled ? [{ route: { name: 'anime' } as Route, label: 'Anime', icon: 'sparkles' as IconName }] : []),
@@ -142,9 +161,11 @@ export function Sidebar() {
           <button key={i.label} className={cx('sidebar-item', section === i.route.name && 'is-active')} aria-current={section === i.route.name ? 'page' : undefined}
             title={collapsed ? i.label : undefined}
             onClick={() => { setQuery(''); root(i.route); document.querySelector('.content')?.scrollTo({ top: 0, behavior: scrollBehavior() }) }}>
-            <Icon name={i.icon} size={16} fill={section === i.route.name && i.icon !== 'download'} stroke={i.icon === 'download' && section === i.route.name ? 2.4 : undefined} />
+            {i.route.name === 'downloads' && progress !== null
+              ? <DownloadRing fraction={progress} />
+              : <Icon name={i.icon} size={16} fill={section === i.route.name && i.icon !== 'download'} stroke={i.icon === 'download' && section === i.route.name ? 2.4 : undefined} />}
             {!collapsed && <span>{i.label}</span>}
-            {i.route.name === 'downloads' && downloading && <span className={cx('sidebar-live', collapsed && 'is-collapsed')} title="Downloading" aria-label="Downloading" />}
+            {i.route.name === 'downloads' && progress !== null && !collapsed && <span className="sidebar-percent">{Math.round(progress * 100)}%</span>}
           </button>
         ))}
       </div>
