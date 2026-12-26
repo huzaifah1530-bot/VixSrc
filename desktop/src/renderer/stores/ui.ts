@@ -5,6 +5,9 @@ export type Route =
   | { name: 'home' }
   | { name: 'anime' }
   | { name: 'favorites' }
+  | { name: 'downloads' }
+  /** A downloaded title's page (`key`: `movie:603`, `tv:1399`). */
+  | { name: 'offline-details'; key: string; title: string }
   | { name: 'details'; item: MediaItem }
   | { name: 'anime-details'; item: MediaItem }
 

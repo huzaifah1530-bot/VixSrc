@@ -67,7 +67,7 @@ struct SyncDoc: Codable, Equatable, Sendable {
         /// Play what is recommended, not one file (absent when off, so older apps read the record as before).
         var recommended: Bool?
     }
-    /// A download started through Vela, keyed by the torrent's hash: which title it's for (see `DownloadLibrary`).
+    /// A Real-Debrid download older versions started, keyed by the torrent's hash. Passed on unchanged, never written.
     struct DownloadRec: Codable, Equatable, Sendable {
         var key: String; var type: String; var tmdbId: String; var title: String; var poster: String
         var season: Int?; var episodes: [Int]?; var name: String; var at: Double; var del: Bool?
@@ -542,21 +542,9 @@ final class SyncEngine {
         for o in p.sourcePrefs where prefs[o.key] == nil {
             if o.del == true { doc.sourcePrefs.append(o) } else { var t = o; t.del = true; t.at = now; doc.sourcePrefs.append(t) }
         }
-        let oldD = Dictionary(p.downloads.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
-        let downloads = DownloadLibrary.all()
-        for (key, info) in downloads.sorted(by: { $0.key < $1.key }) {
-            let rec = SyncDoc.DownloadRec(key: key, type: info.type, tmdbId: info.tmdbId, title: info.title, poster: info.poster,
-                                          season: info.season, episodes: info.episodes.isEmpty ? nil : info.episodes,
-                                          name: info.name, at: first ? 1 : now, del: nil)
-            if let old = oldD[key], old.del != true, SyncMerge.downloadTie(old) == SyncMerge.downloadTie(rec) {
-                doc.downloads.append(old)
-            } else {
-                doc.downloads.append(rec)
-            }
-        }
-        for o in p.downloads where downloads[o.key] == nil {
-            if o.del == true { doc.downloads.append(o) } else { var t = o; t.del = true; t.at = now; doc.downloads.append(t) }
-        }
+        // Real-Debrid downloads were synced here; downloads are now saved on each device and never synced. What older
+        // versions wrote is passed on as it is, so they keep reading the same document.
+        doc.downloads = p.downloads
         return doc
     }
 
@@ -599,11 +587,6 @@ final class SyncEngine {
         SourcePreferences.replaceAll(doc.sourcePrefs.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
             ($0.key, SourcePreference(server: $0.server, name: $0.name, release: $0.release, recommended: $0.recommended == true ? true : nil))
         })
-        DownloadLibrary.replaceAll(doc.downloads.filter { $0.del != true }.sorted { $0.at < $1.at }.map {
-            ($0.key, DownloadInfo(type: $0.type, tmdbId: $0.tmdbId, title: $0.title, poster: $0.poster,
-                                  season: $0.season, episodes: $0.episodes ?? [], name: $0.name))
-        })
-
         func live(_ l: [SyncDoc.Server]) -> [SyncDoc.Server] {
             l.filter { $0.del != true }.sorted { $0.pos != $1.pos ? $0.pos < $1.pos : $0.id < $1.id }
         }

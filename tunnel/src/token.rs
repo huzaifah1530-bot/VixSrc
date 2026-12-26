@@ -22,6 +22,18 @@ pub struct Claims {
     /// The device the link was made for, when the app said which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub d: Option<String>,
+    /// What the link is for: `Some("dl")` for a download (a file saved on a device), `None` for a stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<String>,
+}
+
+/// `Claims::k` of a download link.
+pub const DOWNLOAD: &str = "dl";
+
+impl Claims {
+    pub fn is_download(&self) -> bool {
+        self.k.as_deref() == Some(DOWNLOAD)
+    }
 }
 
 fn mac(secret: &[u8]) -> HmacSha256 {
@@ -51,7 +63,19 @@ mod tests {
     use super::*;
 
     fn claims() -> Claims {
-        Claims { p: "abc".into(), u: "https://20-4.download.real-debrid.com/d/X/file.mkv".into(), exp: 2_000, d: Some("dev-1".into()) }
+        Claims { p: "abc".into(), u: "https://20-4.download.real-debrid.com/d/X/file.mkv".into(), exp: 2_000, d: Some("dev-1".into()), k: None }
+    }
+
+    #[test]
+    fn a_download_link_says_so_and_old_links_are_streams() {
+        let token = sign(b"secret", &Claims { k: Some(DOWNLOAD.into()), ..claims() });
+        assert!(verify(b"secret", &token, 1_000).unwrap().is_download());
+        // A link made before downloads existed has no `k`.
+        let old = URL_SAFE_NO_PAD.encode(br#"{"p":"abc","u":"https://x/y","exp":2000}"#);
+        let mut m = mac(b"secret");
+        m.update(old.as_bytes());
+        let token = format!("{old}.{}", URL_SAFE_NO_PAD.encode(m.finalize().into_bytes()));
+        assert!(!verify(b"secret", &token, 1_000).unwrap().is_download());
     }
 
     #[test]
@@ -66,7 +90,7 @@ mod tests {
         assert_eq!(verify(b"secret", &token, 2_000), None);
         assert_eq!(verify(b"other", &token, 1_000), None);
         let (body, sig) = token.split_once('.').unwrap();
-        let forged = Claims { p: "abc".into(), u: "https://evil.example/x".into(), exp: 2_000, d: None };
+        let forged = Claims { p: "abc".into(), u: "https://evil.example/x".into(), exp: 2_000, d: None, k: None };
         let forged_body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&forged).unwrap());
         assert_eq!(verify(b"secret", &format!("{forged_body}.{sig}"), 1_000), None);
         assert_eq!(verify(b"secret", &format!("{body}.AAAA"), 1_000), None);

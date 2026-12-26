@@ -161,6 +161,8 @@ export interface ResolvedStream {
   origin?: { url: string; headers: Record<string, string> }
   /** Started from the saved copy (the slow-connection warning applies). */
   saved?: boolean
+  /** A download on this PC (set by the player): plays from disk, never through the resume cache. */
+  offline?: boolean
 }
 
 /**
@@ -188,37 +190,98 @@ export interface SourcePreference {
   recommended?: boolean
 }
 
-/** A file the Download page can choose: Torrentio's, including ones Real-Debrid doesn't have yet. */
-export interface DownloadCandidate {
-  /** "1080p · WEB-DL · H.264 · DDP · 3.6 GB" */
+
+/** What is kept about a title with a download, so its page works with no connection. */
+export interface OfflineTitle {
+  tmdbId: string
+  type: MediaType
+  title: string
+  description: string
+  year: string
+  rating?: number | null
+  posterPath?: string | null
+  backdropPath?: string | null
+  /** "Drama, Crime" */
+  genres?: string
+  imdbId: string
+}
+
+/** The episode a download is of. */
+export interface OfflineEpisode {
+  season: number
+  episode: number
+  name: string
+  overview: string
+  runtime?: number | null
+  stillPath?: string | null
+}
+
+/**
+ * queued: waiting its turn · downloading · paused (by the viewer) · waiting: for a connection or a retry ·
+ * failed: stopped, with `error` · done: saved, plays with no connection.
+ */
+export type OfflineState = 'queued' | 'downloading' | 'paused' | 'waiting' | 'failed' | 'done'
+
+/** A movie or episode saved on this PC (Downloads). Never synced: the file is on this PC only. */
+export interface OfflineDownload {
+  /** `movie-<tmdb>` or `tv-<tmdb>-s<season>e<episode>` */
+  id: string
+  title: OfflineTitle
+  episode?: OfflineEpisode
+  /** The Torrentio file: its description ("1080p · WEB-DL · H.264 · 3.6 GB"), release, torrent and name. */
+  source: { name: string; release: string; hash: string; filename: string; sizeBytes?: number; mbps?: number }
+  /** The caption track saved with it, if one was chosen. `saved` is false until its text is on disk. */
+  caption: { label: string; saved: boolean } | null
+  state: OfflineState
+  error?: string
+  /** Bytes saved, and the file's size (0 until known). */
+  bytes: number
+  total: number
+  /** Bytes a second over the last few seconds, while downloading. */
+  speed: number
+  /** Seconds left at that speed; null when it can't be told yet. */
+  eta: number | null
+  createdAt: number
+  completedAt?: number
+  /** Local addresses of the pictures saved with it. */
+  art: { poster?: string; backdrop?: string; still?: string }
+}
+
+/** A file the download setup can choose (the same Real-Debrid files the player lists). */
+export interface OfflineSourceChoice {
+  id: string
   name: string
   release: string
-  /** The torrent's info hash, lower case. */
-  hash: string
-  /** The file's own name inside the torrent, to pick it out of a season pack. */
-  filename: string
   sizeBytes?: number
-  seeders?: number
-  /** Real-Debrid already has it: downloading it is instant. */
-  cached: boolean
 }
-/** A torrent in the Real-Debrid account, as its Torrents page lists it. */
-export interface DebridTorrent {
-  id: string
-  filename: string
-  hash: string
-  bytes: number
-  /** 0…100 */
-  progress: number
-  /** magnet_conversion, waiting_files_selection, queued, downloading, downloaded, error, virus, compressing, uploading, dead */
-  status: string
-  /** Bytes a second, while downloading. */
-  speed?: number
-  seeders?: number
-  added?: string
+
+/** A caption track the download setup can save with the video. */
+export interface OfflineCaptionChoice { id: string; label: string }
+
+/** What the download setup page lists for one movie or episode. */
+export interface OfflineSetup {
+  /** Refers to this listing in `captions` and `start`. */
+  setup: string
+  sources: OfflineSourceChoice[]
+  /** Free space on the disk downloads go to, in bytes. */
+  freeBytes: number | null
 }
-/** One torrent to add: its hash and the files wanted from it, by name (empty: every video file). */
-export interface DownloadStartItem { hash: string; filenames: string[] }
+
+export interface OfflineStartRequest {
+  setup: string
+  sourceId: string
+  captionId: string | null
+  title: OfflineTitle
+  episode?: OfflineEpisode
+  mbps?: number
+}
+
+/** What the player gets for a download. */
+export interface OfflinePlayable {
+  url: string
+  format: ResolvedStream['format']
+  subtitles: ExternalSubtitle[]
+}
 
 /** What the player gets for a Torrentio source once Real-Debrid has the file. */
 export interface TorrentioPlayable {
@@ -255,8 +318,10 @@ export interface TunnelStatus {
   nickname?: string
   /** Megabits a second the password may stream; null is unlimited. */
   capMbps?: number | null
-  /** Whether the password may add and delete Real-Debrid torrents. */
+  /** Whether the password may download files to this PC. */
   allowDownloads?: boolean
+  /** The tunnel hands out download links (version 0.3.0 and later). */
+  offlineDownloads?: boolean
 }
 
 export interface AnimeShow {
@@ -303,7 +368,7 @@ export interface SniffedStream {
 }
 
 export type MenuCommand =
-  | 'home' | 'anime' | 'favorites' | 'settings' | 'search' | 'refresh'
+  | 'home' | 'anime' | 'favorites' | 'downloads' | 'settings' | 'search' | 'refresh'
   | 'toggle-sidebar' | 'back' | 'forward' | 'play-pause' | 'fullscreen'
   | 'export' | 'import' | 'check-updates' | 'about' | 'join-party'
 
@@ -338,14 +403,24 @@ export interface VelaApi {
     clear(): Promise<void>
     /** Checks the address and password with the tunnel, then stores them encrypted (and forgets any Real-Debrid token). Throws if refused. */
     setTunnel(address: string, password: string): Promise<DebridStatus>
-    /** The account's newest torrents, with progress. */
-    torrents(): Promise<DebridTorrent[]>
-    /**
-     * Adds torrents (by hash) and starts the wanted files. `started`: the ones that did; `blocked`: ones Real-Debrid
-     * refuses (its filename filter, HTTP 451), skipped while the rest carry on; `error`: what stopped it otherwise.
-     */
-    startDownloads(items: DownloadStartItem[]): Promise<{ started: string[]; blocked: string[]; error?: string }>
-    deleteTorrent(id: string): Promise<void>
+  }
+  /** Downloads: Torrentio files saved on this PC, to play with no connection (main/offline/downloads.ts). */
+  offline: {
+    /** Every download, newest first. */
+    list(): Promise<OfflineDownload[]>
+    /** The files that can be downloaded for a movie, or an episode when season and episode are set. */
+    candidates(imdbId: string, season?: number, episode?: number): Promise<OfflineSetup>
+    /** The caption tracks that can be saved with one of the setup's files, best match first. */
+    captions(setup: string, sourceId: string): Promise<OfflineCaptionChoice[]>
+    start(req: OfflineStartRequest): Promise<OfflineDownload>
+    /** Downloads more episodes of a show, each with the file closest to `baseId`'s. */
+    more(baseId: string, episodes: OfflineEpisode[]): Promise<{ started: number; missing: string[] }>
+    /** Stops a download if it is running and deletes it. Returns what is left. */
+    remove(id: string): Promise<OfflineDownload[]>
+    pause(id: string): void
+    /** Carries on with a paused download, or tries a failed one again. */
+    resume(id: string): void
+    play(id: string): Promise<OfflinePlayable>
   }
   torrentio: {
     /** Real-Debrid-cached files for a movie, or an episode when season and episode are set. */
@@ -357,8 +432,6 @@ export interface VelaApi {
     resolve(id: string, resumeKey?: string): Promise<TorrentioPlayable>
     /** Stops the local HLS stream, if any, and drops what was downloaded (unless `keepFiles`: a reload). */
     release(keepFiles?: boolean): void
-    /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */
-    downloadCandidates(imdbId: string, season?: number, episode?: number): Promise<DownloadCandidate[]>
   }
   /**
    * Resume cache (Settings › Resume cache): what the player had buffered when the viewer left is kept on disk, so
@@ -456,6 +529,8 @@ export interface VelaApi {
   on(channel: 'embed-sniffed', cb: (s: SniffedStream) => void): () => void
   on(channel: 'maximized', cb: (m: boolean) => void): () => void
   on(channel: 'link', cb: (e: import('./link').LinkEvent) => void): () => void
+  /** A download started, moved on, finished or was deleted. */
+  on(channel: 'offline-changed', cb: (v: null) => void): () => void
   link: {
     status(): Promise<import('./link').LinkStatus | null>
     startPairing(): Promise<import('./link').LinkStatus | null>

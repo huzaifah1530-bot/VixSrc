@@ -8,6 +8,7 @@ import { useLibrary } from '@/stores/library'
 import { cx } from '@/lib/format'
 import { scrollBehavior } from '@/lib/motion'
 import { useLink } from '@/stores/link'
+import { useOffline } from '@/stores/offline'
 
 /** Greys the traffic lights only when the window itself is inactive, like macOS. */
 export function useWindowFocusClass() {
@@ -31,7 +32,8 @@ export function TrafficLights() {
 }
 
 const sectionTitle = (r: Route) =>
-  r.name === 'home' ? 'Home' : r.name === 'anime' ? 'Anime' : r.name === 'favorites' ? 'Favourites' : r.item.title
+  r.name === 'home' ? 'Home' : r.name === 'anime' ? 'Anime' : r.name === 'favorites' ? 'Favourites' : r.name === 'downloads' ? 'Downloads'
+    : r.name === 'offline-details' ? r.title : r.item.title
 
 export function Toolbar() {
   const { route, back, forward, index, stack } = useNav()
@@ -120,11 +122,14 @@ export function Sidebar() {
   const animeEnabled = useSettings(s => s.animeEnabled)
   const setQuery = useSearch(s => s.setQuery)
   const section = stack[0]?.name ?? route.name
-
+  // Downloads is only there once something is downloaded (or while it's open).
+  const downloads = useOffline(s => s.list.length)
+  const downloading = useOffline(s => s.list.some(d => d.state === 'downloading'))
   const items: { route: Route; label: string; icon: IconName }[] = [
     { route: { name: 'home' }, label: 'Home', icon: 'home' },
     ...(animeEnabled ? [{ route: { name: 'anime' } as Route, label: 'Anime', icon: 'sparkles' as IconName }] : []),
-    { route: { name: 'favorites' }, label: 'Favourites', icon: 'heart' }
+    { route: { name: 'favorites' }, label: 'Favourites', icon: 'heart' },
+    ...(downloads > 0 || section === 'downloads' ? [{ route: { name: 'downloads' } as Route, label: 'Downloads', icon: 'download' as IconName }] : [])
   ]
 
   return (
@@ -137,8 +142,9 @@ export function Sidebar() {
           <button key={i.label} className={cx('sidebar-item', section === i.route.name && 'is-active')} aria-current={section === i.route.name ? 'page' : undefined}
             title={collapsed ? i.label : undefined}
             onClick={() => { setQuery(''); root(i.route); document.querySelector('.content')?.scrollTo({ top: 0, behavior: scrollBehavior() }) }}>
-            <Icon name={i.icon} size={16} fill={section === i.route.name} />
+            <Icon name={i.icon} size={16} fill={section === i.route.name && i.icon !== 'download'} stroke={i.icon === 'download' && section === i.route.name ? 2.4 : undefined} />
             {!collapsed && <span>{i.label}</span>}
+            {i.route.name === 'downloads' && downloading && <span className={cx('sidebar-live', collapsed && 'is-collapsed')} title="Downloading" aria-label="Downloading" />}
           </button>
         ))}
       </div>

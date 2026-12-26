@@ -43,7 +43,20 @@ enum Torrentio {
     private static let foreignTags = "\\b(MULTi|DUAL|ITA|iTALiAN|FRENCH|TRUEFRENCH|VFF|VFQ|VOSTFR|GERMAN|RUS|UKR|HINDI|TAMIL|TELUGU|LATINO|SPANISH|ESP|CASTELLANO|POLISH|PLDUB|DUBBED|KOREAN|CZECH|TURKISH|ARABIC|PORTUGUESE|BRAZILIAN|NORDIC)\\b"
 
     static func isResolveLink(_ url: URL) -> Bool {
-        url.absoluteString.hasPrefix(origin + "/resolve/")
+        sameOrigin(url.absoluteString, origin) && url.path.hasPrefix("/resolve/")
+    }
+
+    /// An address's scheme, host and port, with a scheme's own port (443, 80) left out, as the tunnel writes the
+    /// links it hands out. The saved tunnel address always has a port, so comparing text alone fails on :443.
+    static func originKey(_ text: String) -> String? {
+        guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased() else { return nil }
+        let port = parts.port.flatMap { (scheme == "https" && $0 == 443) || (scheme == "http" && $0 == 80) ? nil : $0 }
+        return "\(scheme)://\(host)" + (port.map { ":\($0)" } ?? "")
+    }
+
+    static func sameOrigin(_ a: String, _ b: String) -> Bool {
+        guard let x = originKey(a), let y = originKey(b) else { return false }
+        return x == y
     }
 
     // MARK: Listing
@@ -93,28 +106,6 @@ enum Torrentio {
             .map(\.source)
     }
 
-    /// Every file Torrentio finds for a movie or episode, including the ones Real-Debrid doesn't have yet,
-    /// for the Download page. Files with people sharing them come first within each quality, and the ones
-    /// Real-Debrid already has before those.
-    static func downloadCandidates(imdbId: String, season: Int?, episode: Int?, token: String) async throws -> [Source] {
-        let all = try await listing(imdbId: imdbId, season: season, episode: episode, token: token, options: downloadOptions)
-            .filter { $0.source.hash != nil }
-        let english = all.filter { !$0.foreign }
-        var seen = Set<String>()
-        return (english.isEmpty ? all : english)
-            .sorted {
-                let a = ($0.rank.resolution, $0.rank.tier, $0.rank.codec, $0.source.cached ? 0 : 1, -($0.source.seeders ?? 0), $0.order)
-                let b = ($1.rank.resolution, $1.rank.tier, $1.rank.codec, $1.source.cached ? 0 : 1, -($1.source.seeders ?? 0), $1.order)
-                return a < b
-            }
-            .filter { seen.insert($0.source.name).inserted }
-            .prefix(40)
-            .map(\.source)
-    }
-
-    /// As `options`, but listing files Real-Debrid hasn't got yet too ("[RD download]").
-    private static let downloadOptions = "sort=qualitysize|qualityfilter=brremux,dolbyvision,threed,scr,cam|debridoptions=nocatalog"
-
     private static func listing(imdbId: String, season: Int?, episode: Int?, token: String, options: String) async throws -> [Candidate] {
         guard imdbId.range(of: "^tt\\d{5,10}$", options: .regularExpression) != nil else {
             throw UserFacingError("This title has no IMDb id, which Torrentio needs.")
@@ -152,7 +143,7 @@ enum Torrentio {
     }
 
     private static func describe(_ stream: Stream, order: Int) -> Candidate? {
-        guard let raw = stream.url, raw.hasPrefix(origin + "/resolve/"), let url = URL(string: raw) else { return nil }
+        guard let raw = stream.url, let url = URL(string: raw), isResolveLink(url) else { return nil }
         let lines = (stream.title ?? "").components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -237,6 +228,16 @@ enum Torrentio {
     /// through a file, so resuming and seeking hung.)
     static func playableURL(for source: Source) async throws -> URL {
         try await redirectTarget(of: source.url)
+    }
+
+    /// The link for saving the file on the phone. Through a tunnel it is a download link (`?dl=1`), which needs the
+    /// password's permission and draws on what streams leave of the tunnel's bandwidth.
+    static func playableURL(for source: Source, download: Bool) async throws -> URL {
+        guard download, RealDebrid.isTunnel, var parts = URLComponents(url: source.url, resolvingAgainstBaseURL: false) else {
+            return try await redirectTarget(of: source.url)
+        }
+        parts.percentEncodedQuery = [parts.percentEncodedQuery, "dl=1"].compactMap { $0 }.joined(separator: "&")
+        return try await redirectTarget(of: parts.url ?? source.url)
     }
 
     // MARK: Subtitles (OpenSubtitles, through Stremio's addon)
@@ -353,7 +354,7 @@ enum Torrentio {
         if target.host?.hasSuffix("strem.fun") == true { throw UserFacingError(placeholderMessage(target.path)) }
         if RealDebrid.isTunnel {
             // The file is on the tunnel itself (plain http until it has https).
-            guard target.absoluteString.hasPrefix(origin + "/") else { throw UserFacingError("The tunnel sent a link that isn’t its own.") }
+            guard sameOrigin(target.absoluteString, origin) else { throw UserFacingError("The tunnel sent a link that isn’t its own.") }
         } else {
             guard target.scheme == "https" else { throw UserFacingError("Real-Debrid returned an insecure link.") }
         }

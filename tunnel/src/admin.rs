@@ -170,7 +170,7 @@ async fn login(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Sche
         s.record_failure(ip);
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "bad_password", "That isn’t the admin password."));
     }
-    let token = token::sign(&s.store.media_secret(), &Claims { p: "admin".into(), u: format!("s:{}", s.store.admin_fingerprint()), exp: now() + SESSION_SECS, d: None });
+    let token = token::sign(&s.store.media_secret(), &Claims { p: "admin".into(), u: format!("s:{}", s.store.admin_fingerprint()), exp: now() + SESSION_SECS, d: None, k: None });
     let secure = if scheme == Scheme::Https { "; Secure" } else { "" };
     let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age={SESSION_SECS}{secure}");
     let mut res = Json(json!({ "ok": true })).into_response();
@@ -186,6 +186,7 @@ fn describe(s: &AppState, entry: &PasswordEntry) -> Value {
     let stat = s.stat(&entry.id);
     let mut v = entry.public();
     v["activeStreams"] = json!(stat.active.load(Ordering::Relaxed));
+    v["activeDownloads"] = json!(stat.downloads.load(Ordering::Relaxed));
     v["bytesSent"] = json!(stat.bytes.load(Ordering::Relaxed));
     v
 }
@@ -239,18 +240,21 @@ async fn live(State(s): State<Arc<AppState>>) -> Json<Value> {
     // A second that is more than a few old means the sampler hasn't run (the tunnel just started).
     let fresh = crate::analytics::now_ms() - moment.ts < 4000;
     let by_pw: Map<String, Value> = if fresh {
-        moment.by_pw.iter().map(|(id, bytes, streams)| (id.clone(), json!({ "mbps": mbps(*bytes), "streams": streams }))).collect()
+        moment.by_pw.iter().map(|(id, bytes, streams, downloads)| (id.clone(), json!({ "mbps": mbps(*bytes), "streams": streams, "downloads": downloads }))).collect()
     } else {
         Map::new()
     };
-    let streams: Vec<Value> = s.live_streams().iter().map(|l| json!({
+    let open = s.live_streams();
+    let downloads = open.iter().filter(|l| l.download).count();
+    let streams: Vec<Value> = open.iter().map(|l| json!({
         "id": l.id, "pw": l.pw, "device": l.device, "deviceLabel": l.device_label, "ip": l.ip, "file": l.file,
         "startedAt": l.started_at, "bytes": l.bytes.load(Ordering::Relaxed), "mbps": mbps(l.rate.load(Ordering::Relaxed)),
         "firstByteMs": l.first_byte_ms, "upWaitMs": l.upstream_wait_ms.load(Ordering::Relaxed), "clientWaitMs": l.client_wait_ms.load(Ordering::Relaxed),
-        "range": l.range, "purpose": l.purpose,
+        "range": l.range, "purpose": l.purpose, "download": l.download,
     })).collect();
     Json(json!({
-        "now": crate::analytics::now_ms(), "mbps": if fresh { mbps(moment.bytes) } else { 0.0 }, "openStreams": streams.len(),
+        "now": crate::analytics::now_ms(), "mbps": if fresh { mbps(moment.bytes) } else { 0.0 },
+        "openStreams": open.len() - downloads, "openDownloads": downloads,
         "byPw": by_pw, "streams": streams, "limitMbps": s.store.tunnel_limit_mbps(),
     }))
 }

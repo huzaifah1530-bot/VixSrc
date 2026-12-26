@@ -83,6 +83,30 @@ export async function thirdPartyTracks(c: ThirdPartyCandidates, release: string,
   return [...subdl, ...open]
 }
 
+/** A track that can be fetched as text: for saving one with a download. */
+export interface ThirdPartyChoice { label: string; load: () => Promise<string> }
+
+/** The same tracks as `thirdPartyTracks`, in the same order and with the same names, each with a way to fetch its text. */
+export function thirdPartyChoices(c: ThirdPartyCandidates, release: string): ThirdPartyChoice[] {
+  const subdl = byRelease(release, c.subdl, x => x.releases).slice(0, MAX_SUBDL).map(({ item, same }, i): ThirdPartyChoice => ({
+    label: `English · SubDL ${i + 1}${same ? ' (this release)' : ''}${item.hi ? ' · SDH' : ''}`,
+    load: () => subdlText(item)
+  }))
+  const seen = new Set<string>()
+  const open = byRelease(release, c.open, s => [s.movieReleaseName ?? '', s.subtitleFileName ?? '', s.releaseGroup ?? ''])
+    .filter(x => !seen.has(x.item.url!) && !!seen.add(x.item.url!))
+    .slice(0, MAX_OPEN_SUBTITLES)
+    .map(({ item, same }, i): ThirdPartyChoice => ({
+      label: `English · OpenSubtitles ${i + 1}${same ? ' (this release)' : ''}`,
+      load: async () => {
+        const res = await fetch(item.url!, { headers: { 'User-Agent': DESKTOP_UA }, signal: AbortSignal.timeout(15_000) })
+        if (!res.ok) throw new Error(`OpenSubtitles returned HTTP ${res.status}.`)
+        return res.text()
+      }
+    }))
+  return [...subdl, ...open]
+}
+
 /** For the player on a non-Torrentio server or an anime episode (validated: it comes from the renderer). */
 export async function thirdPartyFor(raw: unknown): Promise<ExternalSubtitle[]> {
   const q = (raw ?? {}) as Record<string, unknown>

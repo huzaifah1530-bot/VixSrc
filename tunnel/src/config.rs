@@ -29,7 +29,7 @@ pub struct PasswordEntry {
     /// The highest average bitrate of the files this password is offered, in megabits a second (the apps hide the
     /// rest). It doesn’t slow anything down. `None` is no limit.
     pub cap_mbps: Option<f64>,
-    /// Whether this password may add, list and delete torrents on the Real-Debrid account.
+    /// Whether this password may download files to its devices (download links, `/resolve/...?dl=1`).
     pub allow_downloads: bool,
     pub enabled: bool,
     pub created: u64,

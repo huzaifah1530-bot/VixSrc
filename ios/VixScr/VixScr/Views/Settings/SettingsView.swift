@@ -195,16 +195,9 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Everything that works through the Real-Debrid account: downloads and how Torrentio's files play.
+    /// How Torrentio's files play. (Downloads are saved on the phone: the Downloads tab.)
     private var torrentioPage: some View {
         Form {
-            Section {
-                NavigationLink { DownloadsView() } label: {
-                    Label("Downloads", systemImage: "arrow.down.circle")
-                }
-            } footer: {
-                Text("What you’ve asked Real-Debrid to fetch, with progress and time left. Start one from a title’s page on the Torrentio server.")
-            }
             torrentioPlayerSection
         }
         .navigationTitle("Torrentio")

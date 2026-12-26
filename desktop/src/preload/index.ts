@@ -18,16 +18,23 @@ const api: VelaApi & { account: AccountApi } = {
     status: () => ipcRenderer.invoke('debrid:status'),
     setToken: token => ipcRenderer.invoke('debrid:set-token', token),
     clear: () => ipcRenderer.invoke('debrid:clear'),
-    setTunnel: (address, password) => ipcRenderer.invoke('debrid:set-tunnel', address, password),
-    torrents: () => ipcRenderer.invoke('debrid:torrents'),
-    startDownloads: items => ipcRenderer.invoke('debrid:start-downloads', items),
-    deleteTorrent: id => ipcRenderer.invoke('debrid:delete-torrent', id)
+    setTunnel: (address, password) => ipcRenderer.invoke('debrid:set-tunnel', address, password)
+  },
+  offline: {
+    list: () => ipcRenderer.invoke('offline:list'),
+    candidates: (imdbId, season, episode) => ipcRenderer.invoke('offline:candidates', imdbId, season, episode),
+    captions: (setup, sourceId) => ipcRenderer.invoke('offline:captions', setup, sourceId),
+    start: req => ipcRenderer.invoke('offline:start', req),
+    more: (baseId, episodes) => ipcRenderer.invoke('offline:more', baseId, episodes),
+    remove: id => ipcRenderer.invoke('offline:remove', id),
+    pause: id => ipcRenderer.send('offline:pause', id),
+    resume: id => ipcRenderer.send('offline:resume', id),
+    play: id => ipcRenderer.invoke('offline:play', id)
   },
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
     resolve: (id, resumeKey) => ipcRenderer.invoke('torrentio:resolve', id, resumeKey),
-    release: keepFiles => ipcRenderer.send('torrentio:release', keepFiles),
-    downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
+    release: keepFiles => ipcRenderer.send('torrentio:release', keepFiles)
   },
   resumeCache: {
     begin: (key, url, headers, position) => ipcRenderer.invoke('resume:begin', key, url, headers, position),
@@ -110,7 +117,7 @@ const api: VelaApi & { account: AccountApi } = {
   showMainWindow: () => ipcRenderer.send('win:show-main'),
   pendingParty: () => ipcRenderer.invoke('party:pending'),
   on: ((channel: string, cb: (v: unknown) => void) => {
-    const allowed = ['open-party', 'open-tmdb-id', 'menu', 'update-check-result', 'update-download-progress', 'embed-sniffed', 'maximized', 'link']
+    const allowed = ['open-party', 'open-tmdb-id', 'menu', 'update-check-result', 'update-download-progress', 'embed-sniffed', 'maximized', 'link', 'offline-changed']
     if (!allowed.includes(channel)) return () => {}
     const listener = (_e: unknown, v: unknown) => cb(v)
     ipcRenderer.on(channel, listener)

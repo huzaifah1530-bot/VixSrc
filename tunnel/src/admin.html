@@ -147,7 +147,13 @@ const S = {
 };
 const nameOf = id => S.state?.passwords.find(p => p.id === id)?.nickname || (id === '-' ? '(unknown password)' : '(deleted)');
 const pwColor = id => PW_COLORS[Math.max(0, S.state?.passwords.findIndex(p => p.id === id) ?? 0) % PW_COLORS.length];
-const liveOf = id => S.live?.byPw?.[id] || { mbps: 0, streams: 0 };
+const liveOf = id => S.live?.byPw?.[id] || { mbps: 0, streams: 0, downloads: 0 };
+/// "2 streams \u00b7 1 download \u00b7 41 Mbps", or null when the password is idle.
+const nowText = l => {
+  const parts = [l.streams ? l.streams + (l.streams > 1 ? ' streams' : ' stream') : null, l.downloads ? l.downloads + (l.downloads > 1 ? ' downloads' : ' download') : null].filter(Boolean);
+  return parts.length ? parts.join(' \u00b7 ') + ' \u00b7 ' + fmtMbps(l.mbps) : null;
+};
+const nowNode = l => nowText(l) ? h('span', { class: 'pill good' }, nowText(l)) : h('span', { class: 'muted' }, 'idle');
 
 // ---------- a table whose rows are kept: a row is only touched when something in it changed
 function mkTable({ cols, key, onRow, empty = 'Nothing yet.', rowClass }) {
@@ -511,9 +517,10 @@ const pwDot = id => h('i', { style: `display:inline-block;width:8px;height:8px;b
 /// Every video stream that is open right now, with its own speed and where it is waiting.
 function mkStreamsTable(pwFilter = null) {
   const t = mkTable({
-    key: s => s.id, empty: 'Nobody is streaming.',
+    key: s => s.id, empty: 'Nobody is streaming or downloading.',
     cols: [
       { label: 'Password', text: s => nameOf(s.pw), node: s => [pwDot(s.pw), nameOf(s.pw)] },
+      { label: 'Kind', text: s => s.download ? 'download' : 'stream', node: s => s.download ? h('span', { class: 'pill' }, 'download') : h('span', { class: 'muted small' }, 'stream') },
       { label: 'Device', text: s => s.deviceLabel || (s.device ? s.device.slice(0, 8) : 'not sent') },
       { label: 'IP address', text: s => s.ip, cls: 'mono small' },
       { label: 'File', text: s => s.file, cls: 'small clip', title: s => s.file },
@@ -596,7 +603,9 @@ function mkLiveKpis(pw = null) {
       const L = S.live; if (!L) return;
       const mine = pw ? liveOf(pw) : null;
       const count = pw ? mine.streams : L.openStreams, mbps = pw ? mine.mbps : L.mbps;
-      kLive.set(String(count), count ? fmtMbps(mbps) + ' now' : 'nobody', pw ? undefined : S.ring);
+      const dls = pw ? mine.downloads : L.openDownloads || 0;
+      const sub = count || dls ? fmtMbps(mbps) + ' now' + (dls ? ' \u00b7 ' + dls + ' downloading' : '') : 'nobody';
+      kLive.set(String(count), sub, pw ? undefined : S.ring);
     },
   };
 }
@@ -626,7 +635,7 @@ function pageOverview() {
     key: p => p.id, onRow: p => { location.hash = 'pw/' + p.id; }, empty: 'No passwords yet. Add one on the Passwords tab.',
     cols: [
       { label: 'Password', text: p => p.nickname + (p.enabled ? '' : ' off'), node: p => [pwDot(p.id), h('b', {}, p.nickname), ' ', statusPill(p)] },
-      { label: 'Now', cls: 'num', text: p => liveOf(p.id).streams ? liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps) : 'idle', node: p => liveOf(p.id).streams ? h('span', { class: 'pill good' }, liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps)) : h('span', { class: 'muted' }, 'idle') },
+      { label: 'Now', cls: 'num', text: p => nowText(liveOf(p.id)) || 'idle', node: p => nowNode(liveOf(p.id)) },
       { label: 'Requests', cls: 'num', text: p => fmtNum(day[p.id]?.requests) }, { label: 'Data', cls: 'num', text: p => fmtBytes(day[p.id]?.bytes) },
       { label: 'Devices', cls: 'num', text: p => fmtNum(day[p.id]?.devices) }, { label: 'IPs', cls: 'num', text: p => fmtNum(day[p.id]?.ips) },
       { label: 'Last used', cls: 'small muted', text: p => day[p.id]?.last ? ago(day[p.id].last) : 'never' },
@@ -718,7 +727,7 @@ function pagePasswords() {
     cols: [
       { label: 'Nickname', text: p => p.nickname + p.enabled + p.allowDownloads, node: p => [pwDot(p.id), h('b', {}, p.nickname), ' ', statusPill(p), p.allowDownloads ? h('span', { class: 'pill', style: 'margin-left:6px' }, 'downloads') : null] },
       { label: 'Max file bitrate', text: p => (p.capMbps ? fmtMbps(p.capMbps) : 'unlimited') + (p.maxDevices || ''), node: p => [p.capMbps ? fmtMbps(p.capMbps) : h('span', { class: 'muted' }, 'unlimited'), p.maxDevices ? h('span', { class: 'pill', style: 'margin-left:6px' }, p.maxDevices + ' device' + (p.maxDevices > 1 ? 's' : '')) : ''] },
-      { label: 'Now', text: p => liveOf(p.id).streams ? liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps) : 'idle', node: p => liveOf(p.id).streams ? h('span', { class: 'pill good' }, liveOf(p.id).streams + ' \u00b7 ' + fmtMbps(liveOf(p.id).mbps)) : h('span', { class: 'muted' }, 'idle') },
+      { label: 'Now', text: p => nowText(liveOf(p.id)) || 'idle', node: p => nowNode(liveOf(p.id)) },
       { label: 'Requests', cls: 'num', text: p => fmtNum(day[p.id]?.requests) }, { label: 'Data', cls: 'num', text: p => fmtBytes(day[p.id]?.bytes) },
       { label: 'Devices', cls: 'num', text: p => fmtNum(day[p.id]?.devices) }, { label: 'IPs', cls: 'num', text: p => fmtNum(day[p.id]?.ips) },
       { label: 'Last used', cls: 'small muted', text: p => day[p.id]?.last ? ago(day[p.id].last) : 'never' },
@@ -728,7 +737,7 @@ function pagePasswords() {
   loadDay(); table.set(S.state.passwords);
   const el = h('div', {},
     h('div', { class: 'card' }, h('h2', {}, 'Add a password'), h('div', { class: 'row' }, nick,
-      h('label', { class: 'row' }, capOn, 'Max file bitrate', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download'), h('label', { class: 'row' }, 'Max devices', dev),
+      h('label', { class: 'row' }, capOn, 'Max file bitrate', cap, 'Mbps'), h('label', { class: 'row' }, dl, 'Can download to devices'), h('label', { class: 'row' }, 'Max devices', dev),
       h('button', { class: 'primary', onclick: () => act(async () => {
         const name = nick.value.trim();
         const r = await api('POST', '/admin/passwords', { nickname: nick.value, capMbps: capOn.checked ? Number(cap.value) : null, allowDownloads: dl.checked, maxDevices: dev.value ? Number(dev.value) : null });
@@ -822,7 +831,7 @@ function pageOnePassword(id) {
     flagsBox,
     h('div', { class: 'card', style: 'margin-bottom:14px' }, h('div', { class: 'row' },
       h('div', { class: 'field' }, h('label', {}, 'Nickname'), nick), h('div', { class: 'field' }, h('label', {}, 'Max file bitrate (Mbps)'), capIn), h('div', { class: 'field' }, h('label', {}, 'Max devices'), devIn),
-      h('label', { class: 'row' }, onBox, 'On'), h('label', { class: 'row' }, dlBox, 'Can download'), h('span', { class: 'spacer' }), nowBox)),
+      h('label', { class: 'row' }, onBox, 'On'), h('label', { class: 'row' }, dlBox, 'Can download to devices'), h('span', { class: 'spacer' }), nowBox)),
     live.el, h('div', { class: 'grid kpis' }, lastReq.el, devCount.el, ipCount.el),
     h('div', { class: 'sec' }, 'Timeline'), timeline.el,
     h('div', { class: 'sec' }, 'Streaming now'), streams.el,
@@ -834,7 +843,7 @@ function pageOnePassword(id) {
     el, crumbs: ['Passwords', p0.nickname],
     onLive() {
       live.update(); streams.update(); timeline.onLive();
-      const l = liveOf(id); nowBox.replaceChildren(l.streams ? h('span', { class: 'pill good' }, l.streams + ' streaming \u00b7 ' + fmtMbps(l.mbps)) : h('span', { class: 'muted' }, 'idle'));
+      nowBox.replaceChildren(nowNode(liveOf(id)));
       if (timeline.following() && ++slow >= 10) { slow = 0; insights.load(timeline.win()); loadEvents(); }
       if (Date.now() - loadedAt > 15000) loadDetails();
     },
@@ -889,7 +898,7 @@ function pageSettings() {
 function tunnelCard(s) {
   const lim = h('input', { type: 'number', min: 1, step: 10, value: s.tunnelLimitMbps ?? '', placeholder: 'no limit', style: 'width:110px' });
   return h('div', { class: 'card' }, h('h2', {}, 'Tunnel bandwidth'),
-    h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Everything the tunnel sends, for every password together, stays within this. A password\u2019s max file bitrate only decides which files it is offered; it doesn\u2019t slow anything down. Leave it empty for no limit.'),
+    h('div', { class: 'muted small', style: 'margin-bottom:8px' }, 'Everything the tunnel sends, for every password together, stays within this. A password\u2019s max file bitrate only decides which files it is offered; it doesn\u2019t slow anything down. Streams always come first; while anything is downloading, 50 Mbps is kept for downloads, which share the rest fairly, password by password. Set this to your home upload speed or a little under, or streams and downloads will compete for the line and streams can stutter. Leave it empty for no limit.'),
     h('div', { class: 'row' }, h('label', { class: 'row' }, 'Limit', lim, 'Mbps'),
       h('button', { class: 'primary', onclick: () => act(() => api('PUT', '/admin/limit', { mbps: lim.value === '' ? null : Number(lim.value) }), lim.value === '' ? 'The tunnel has no limit now' : 'Tunnel limit set to ' + lim.value + ' Mbps') }, 'Save')));
 }

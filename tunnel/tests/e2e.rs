@@ -163,12 +163,22 @@ impl Rig {
         format!("{}/{options}realdebrid={password}/stream/movie/{id}.json", self.url)
     }
 
-    /// The list, then the first entry's link, then the redirect it answers with: the video's address.
-    async fn media_path(&self, password: &str) -> String {
+    /// The first list entry's `/resolve/` link.
+    async fn link(&self, password: &str) -> String {
         let url = self.list_url(password, "sort=qualitysize|debridoptions=nodownloadlinks", "tt0111161");
         let list: Value = self.http.get(url).send().await.unwrap().json().await.unwrap();
-        let link = list["streams"][0]["url"].as_str().unwrap().to_string();
-        let res = self.http.get(&link).send().await.unwrap();
+        list["streams"][0]["url"].as_str().unwrap().to_string()
+    }
+    /// The list, then the first entry's link, then the redirect it answers with: the video's address.
+    async fn media_path(&self, password: &str) -> String {
+        self.follow(&self.link(password).await).await
+    }
+    /// The same for a download (`?dl=1`).
+    async fn download_path(&self, password: &str) -> String {
+        self.follow(&format!("{}?dl=1", self.link(password).await)).await
+    }
+    async fn follow(&self, link: &str) -> String {
+        let res = self.http.get(link).send().await.unwrap();
         assert_eq!(res.status(), 302, "{link}");
         let location = res.headers()[header::LOCATION].to_str().unwrap().to_string();
         location.strip_prefix(&self.url).unwrap_or_else(|| panic!("redirect leaves the tunnel: {location}")).to_string()
@@ -329,23 +339,115 @@ async fn changing_the_tunnel_limit_applies_to_streams_already_playing() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 #[tokio::test]
-async fn downloads_need_their_own_permission() {
+async fn old_real_debrid_downloads_tell_the_app_to_update() {
     let rig = rig().await;
     let plain = rig.add("Plain", None, false).await;
     let trusted = rig.add("Trusted", None, true).await;
     // Real-Debrid's API, with the password as the Bearer token.
     assert_eq!(rig.get("/rest/1.0/user", &plain).send().await.unwrap().status(), 200);
-    assert_eq!(rig.get("/rest/1.0/torrents", &plain).send().await.unwrap().status(), 403);
-    assert_eq!(rig.get("/rest/1.0/torrents", &trusted).send().await.unwrap().status(), 200);
     assert_eq!(rig.get("/rest/1.0/torrents", "wrong-password").send().await.unwrap().status(), 401);
-    // Anything outside the short list is refused even with the permission.
+    // The torrent calls older versions downloaded with answer with a message those versions show as it is.
+    for pw in [&plain, &trusted] {
+        let res = rig.get("/rest/1.0/torrents", pw).send().await.unwrap();
+        assert_eq!(res.status(), 410);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "downloads_moved");
+        assert_eq!(body["error"]["message"], "Downloads now save to your device. Update Vela to download.");
+        let res = rig.http.post(format!("{}/rest/1.0/torrents/addMagnet", rig.url)).bearer_auth(pw).form(&[("magnet", "magnet:?xt=urn:btih:abc")]).send().await.unwrap();
+        assert_eq!(res.status(), 410);
+    }
+    // Anything outside the short list is still refused.
     assert_eq!(rig.get("/rest/1.0/settings", &trusted).send().await.unwrap().status(), 403);
-    // A list that includes files Real-Debrid doesn't have (no `nodownloadlinks`) is a download.
+    // So is a list that includes files Real-Debrid doesn't have (no `nodownloadlinks`).
     let all = |pw: &str| rig.http.get(rig.list_url(pw, "sort=qualitysize|debridoptions=nocatalog", "tt0111161"));
-    assert_eq!(all(&plain).send().await.unwrap().status(), 403);
-    assert_eq!(all(&trusted).send().await.unwrap().status(), 200);
+    assert_eq!(all(&trusted).send().await.unwrap().status(), 410);
     // Streaming what is cached needs no permission.
     assert_eq!(rig.http.get(rig.list_url(&plain, "debridoptions=nodownloadlinks,nocatalog", "tt0111161")).send().await.unwrap().status(), 200);
+}
+
+/// The claims inside a media link (`/m/<token>/<name>`).
+fn link_claims(path: &str) -> Value {
+    use base64::Engine;
+    let token = path.strip_prefix("/m/").unwrap().split('/').next().unwrap();
+    let body = token.split('.').next().unwrap();
+    serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn download_links_need_the_permission_and_last_a_week() {
+    let rig = rig().await;
+    let plain = rig.add("Plain", None, false).await;
+    let trusted = rig.add("Trusted", None, true).await;
+    let hello: Value = rig.get("/v1/hello", &trusted).send().await.unwrap().json().await.unwrap();
+    assert_eq!(hello["offlineDownloads"], true);
+    // Without the permission there is no download link, but streaming still works.
+    let res = rig.http.get(format!("{}?dl=1", rig.link(&plain).await)).send().await.unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(res.json::<Value>().await.unwrap()["error"]["code"], "downloads_not_allowed");
+    let stream = rig.media_path(&plain).await;
+    assert!(link_claims(&stream).get("k").is_none());
+    assert_eq!(rig.http.get(format!("{}{stream}", rig.url)).send().await.unwrap().bytes().await.unwrap().len(), FILE_LEN);
+    // With it, the link says it is a download and lasts a week, not a day.
+    let path = rig.download_path(&trusted).await;
+    let claims = link_claims(&path);
+    assert_eq!(claims["k"], "dl");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let life = claims["exp"].as_u64().unwrap() - now;
+    assert!((7 * 24 * 3600 - 60..=7 * 24 * 3600).contains(&life), "{life}");
+    // It resumes from where it stopped, like any media link.
+    let res = rig.http.get(format!("{}{path}", rig.url)).header(header::RANGE, "bytes=1000000-").send().await.unwrap();
+    assert_eq!(res.status(), 206);
+    assert_eq!(res.bytes().await.unwrap()[..], file_bytes()[1_000_000..]);
+    // A stream link from a password that may download isn't a download.
+    assert!(link_claims(&rig.media_path(&trusted).await).get("k").is_none());
+}
+
+#[tokio::test]
+async fn downloads_are_counted_and_written_down_apart_from_streams() {
+    let rig = rig().await;
+    rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": 0.8 }))).await; // 100 KB/s, so the download stays open
+    let pw = rig.add("Sam", None, true).await;
+    let path = rig.download_path(&pw).await;
+    let res = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await; // a sample of the live second
+    let (_, live) = rig.admin("GET", "/admin/live", None).await;
+    assert_eq!(live["openDownloads"], 1, "{live}");
+    assert_eq!(live["openStreams"], 0, "{live}");
+    assert_eq!(live["streams"][0]["download"], true);
+    let id = live["streams"][0]["pw"].as_str().unwrap().to_string();
+    assert_eq!(live["byPw"][&id]["downloads"], 1, "{live}");
+    assert_eq!(live["byPw"][&id]["streams"], 0, "{live}");
+    drop(res);
+    settle().await;
+    let (_, log) = rig.admin("GET", "/admin/log?limit=50", None).await;
+    let kinds: Vec<&str> = log["rows"].as_array().unwrap().iter().filter_map(|r| r["kind"].as_str()).collect();
+    assert!(kinds.contains(&"download") && kinds.contains(&"download-link"), "{kinds:?}");
+    assert!(!kinds.contains(&"media"), "{kinds:?}");
+}
+
+#[tokio::test]
+async fn turning_downloads_off_ends_running_downloads() {
+    let rig = rig().await;
+    rig.admin("PUT", "/admin/limit", Some(json!({ "mbps": 0.8 }))).await; // 100 KB/s: 3 MB would take half a minute
+    let pw = rig.add("Sam", None, true).await;
+    let path = rig.download_path(&pw).await;
+    let mut res = rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap();
+    assert!(res.chunk().await.unwrap().is_some());
+    let (_, state) = rig.admin("GET", "/admin/state", None).await;
+    let id = state["passwords"][0]["id"].as_str().unwrap().to_string();
+    rig.admin("PATCH", &format!("/admin/passwords/{id}"), Some(json!({ "allowDownloads": false }))).await;
+    let start = Instant::now();
+    let mut got = 0;
+    while let Ok(Some(chunk)) = res.chunk().await {
+        got += chunk.len();
+    }
+    assert!(got < FILE_LEN, "the download kept going");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    // The same link no longer works, and no new one is handed out.
+    assert_eq!(rig.http.get(format!("{}{path}", rig.url)).send().await.unwrap().status(), 403);
+    assert_eq!(rig.http.get(format!("{}?dl=1", rig.link(&pw).await)).send().await.unwrap().status(), 403);
 }
 #[tokio::test]
 async fn turning_a_password_off_stops_it() {

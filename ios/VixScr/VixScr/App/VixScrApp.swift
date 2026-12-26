@@ -25,6 +25,8 @@ struct VelaApp: App {
         let store = AppStore()
         // The source list's recommended file depends on the network type, so start watching it now.
         ConnectionMonitor.shared.start()
+        // Downloads carry on (and reconnect to the ones iOS kept running in the background).
+        OfflineStore.shared.start()
         // Resume cache: what nobody has watched for three days goes. (The local server it plays through starts when
         // the app becomes active.)
         Task.detached(priority: .utility) { ResumeCacheService.shared.purge() }
@@ -156,6 +158,12 @@ struct RootView: View {
                     Tab("Favourites", systemImage: "heart.fill", value: AppTab.favorites) {
                         FavoritesView()
                     }
+                    // Only once something is downloaded (or downloading).
+                    if !OfflineStore.shared.items.isEmpty {
+                        Tab("Downloads", systemImage: "arrow.down.circle.fill", value: AppTab.downloads) {
+                            DownloadsTabView()
+                        }
+                    }
                     Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
                         SettingsView()
                     }
@@ -174,6 +182,11 @@ struct RootView: View {
                     FavoritesView()
                         .tabItem { Label("Favourites", systemImage: "heart.fill") }
                         .tag(AppTab.favorites)
+                    if !OfflineStore.shared.items.isEmpty {
+                        DownloadsTabView()
+                            .tabItem { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                            .tag(AppTab.downloads)
+                    }
                     SettingsView()
                         .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                         .tag(AppTab.settings)
@@ -204,6 +217,7 @@ struct RootView: View {
                     // The resume cache plays through the local server: start it (iOS can also take it away in the
                     // background, and `start` checks that the running one still answers).
                     if ResumeCacheSetting.enabled { Task { _ = try? await LocalHLSServer.shared.start() } }
+                    OfflineStore.shared.appBecameActive()
                     DeviceLink.shared.appBecameActive()
                     PartySession.shared.appBecameActive()
                     // Coming back to the app is when people look for fresh
@@ -224,6 +238,10 @@ struct RootView: View {
             .overlay(alignment: .bottomTrailing) { MiniPlayerOverlay() }
             .overlay(alignment: .top) { PartyPasteBanner() }
             .statusPillHost()
+            // Leave the Downloads tab when the last download is deleted.
+            .onChange(of: OfflineStore.shared.items.isEmpty) { _, empty in
+                if empty, router.selection == .downloads { router.selection = .home }
+            }
             // Leave the Anime tab if it is switched off.
             .onChange(of: store.animeEnabled) { _, enabled in
                 if !enabled {

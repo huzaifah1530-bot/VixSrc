@@ -42,12 +42,20 @@ use tower::Service;
 pub const PORT: u16 = 8000;
 /// How long a media link works. A paused movie can be resumed within this time.
 const MEDIA_LINK_SECS: u64 = 24 * 3600;
+/// How long a download link works. A download that is paused or interrupted for longer resolves the file again.
+const DOWNLOAD_LINK_SECS: u64 = 7 * 24 * 3600;
+/// Real-Debrid sending nothing for this long, while the tunnel waits for the next chunk, ends the stream. (Time the
+/// client spends not reading, such as a paused player, doesn't count.)
+const UPSTREAM_STALL: Duration = Duration::from_secs(30);
 const MAX_FAILURES: u32 = 10;
 const FAILURE_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 pub struct Stat {
     pub bytes: AtomicU64,
+    /// Streams open now (anything being played).
     pub active: AtomicU32,
+    /// Downloads open now (files being saved on a device).
+    pub downloads: AtomicU32,
 }
 
 /// A video stream that is open right now, for the admin page's "Streaming now" list.
@@ -77,6 +85,8 @@ pub struct LiveStream {
     pub content_range: Option<String>,
     /// What the client says the stream is for (`X-Vela-Purpose`).
     pub purpose: Option<String>,
+    /// A download (its link says so), not a stream.
+    pub download: bool,
     /// The body's length as Real-Debrid announced it. A stream that sent this much is complete even though the
     /// server stops reading the body there without asking for its end.
     expected: Option<u64>,
@@ -107,8 +117,9 @@ pub struct Moment {
     pub ts: i64,
     pub bytes: u64,
     pub streams: u32,
-    /// Bytes and open streams for each password that did anything in that second.
-    pub by_pw: Vec<(String, u64, u32)>,
+    pub downloads: u32,
+    /// Bytes, open streams and open downloads for each password that did anything in that second.
+    pub by_pw: Vec<(String, u64, u32, u32)>,
 }
 
 /// Whether a request arrived over HTTPS or plain HTTP (links the tunnel hands out must use the same).
@@ -209,7 +220,8 @@ impl AppState {
     }
 
     pub fn stat(&self, id: &str) -> Arc<Stat> {
-        self.stats.lock().unwrap().entry(id.to_string()).or_insert_with(|| Arc::new(Stat { bytes: AtomicU64::new(0), active: AtomicU32::new(0) })).clone()
+        self.stats.lock().unwrap().entry(id.to_string())
+            .or_insert_with(|| Arc::new(Stat { bytes: AtomicU64::new(0), active: AtomicU32::new(0), downloads: AtomicU32::new(0) })).clone()
     }
 
     /// Changes the tunnel’s limit, for streams already running too.
@@ -329,11 +341,13 @@ async fn sampler(state: Arc<AppState>) {
             let total = stat.bytes.load(Ordering::Relaxed);
             let delta = total.saturating_sub(last.insert(entry.id.clone(), total).unwrap_or(0));
             let streams = stat.active.load(Ordering::Relaxed);
-            if delta > 0 || streams > 0 {
+            let downloads = stat.downloads.load(Ordering::Relaxed);
+            if delta > 0 || streams > 0 || downloads > 0 {
                 state.analytics.sample_at(ts, &entry.id, delta, streams);
                 moment.bytes += delta;
                 moment.streams += streams;
-                moment.by_pw.push((entry.id.clone(), delta, streams));
+                moment.downloads += downloads;
+                moment.by_pw.push((entry.id.clone(), delta, streams, downloads));
             }
         }
         // Each open stream's own speed over the last second.
@@ -426,6 +440,8 @@ async fn hello(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<So
     Ok(Json(json!({
         "app": "vela-tunnel", "version": env!("CARGO_PKG_VERSION"),
         "nickname": who.entry.nickname, "capMbps": who.entry.cap_mbps, "allowDownloads": who.entry.allow_downloads,
+        // This tunnel hands out download links (`/resolve/...?dl=1`) for saving files on a device.
+        "offlineDownloads": true,
         "realDebrid": real_debrid,
     })))
 }
@@ -470,7 +486,13 @@ fn percent_decode(raw: &str) -> String {
 }
 
 fn downloads_refused() -> ApiError {
-    ApiError::new(StatusCode::FORBIDDEN, "downloads_not_allowed", "This password can’t add or manage downloads.")
+    ApiError::new(StatusCode::FORBIDDEN, "downloads_not_allowed", "This password can’t download.")
+}
+
+/// The answer to the calls older Vela versions made to download to the Real-Debrid account. Those versions show a
+/// tunnel's error message as it is.
+fn downloads_moved() -> ApiError {
+    ApiError::new(StatusCode::GONE, "downloads_moved", "Downloads now save to your device. Update Vela to download.")
 }
 
 /// Writes down how a call to a handler turned out, whichever way it went.
@@ -501,9 +523,10 @@ async fn streams(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Sc
         if !matches!(kind.as_str(), "movie" | "series") || !valid_title_id(&title) {
             return Err(ApiError::new(StatusCode::BAD_REQUEST, "bad_title", "That isn’t a title the tunnel can look up."));
         }
-        // A list that includes files Real-Debrid doesn't have yet is for starting downloads.
-        if config.downloads && !who.entry.allow_downloads {
-            return Err(downloads_refused());
+        // A list that includes files Real-Debrid doesn't have yet was how older versions started a download on
+        // the Real-Debrid account.
+        if config.downloads {
+            return Err(downloads_moved());
         }
         let key = s.rd_key()?;
         let password = config.password.clone().unwrap_or_default();
@@ -522,18 +545,24 @@ async fn resolve(State(s): State<Arc<AppState>>, Extension(scheme): Extension<Sc
     let (password, rest) = raw.split_once('/').unwrap_or((raw, ""));
     let who = s.authenticate(Some(&percent_decode(password)), addr.ip(), &headers)?;
     let detail = rest.rsplit('/').next().map(percent_decode).filter(|d| !d.is_empty());
+    // `?dl=1`: the file is to be saved on the device, not played.
+    let download = uri.query().is_some_and(|q| q.split('&').any(|p| p == "dl=1"));
     let outcome = async {
+        if download && !who.entry.allow_downloads {
+            return Err(downloads_refused());
+        }
         let key = s.rd_key()?;
         let location = match s.up.resolve(rest, &key).await? {
             Resolved::Placeholder(location) => location,
             Resolved::File { url, filename } => {
-                let token = token::sign(&s.store.media_secret(), &Claims { p: who.entry.id.clone(), u: url, exp: now() + MEDIA_LINK_SECS, d: who.device.clone() });
+                let (life, k) = if download { (DOWNLOAD_LINK_SECS, Some(token::DOWNLOAD.to_string())) } else { (MEDIA_LINK_SECS, None) };
+                let token = token::sign(&s.store.media_secret(), &Claims { p: who.entry.id.clone(), u: url, exp: now() + life, d: who.device.clone(), k });
                 format!("{}/m/{token}/{filename}", public_base(&headers, &uri, scheme)?)
             }
         };
         Ok((Response::builder().status(StatusCode::FOUND).header(header::LOCATION, location).body(Body::empty()).expect("response"), 0))
     }.await;
-    finish(&s, &who, addr.ip(), "resolve", detail, started, outcome)
+    finish(&s, &who, addr.ip(), if download { "download-link" } else { "resolve" }, detail, started, outcome)
 }
 
 /// Real-Debrid's API, for the few calls Vela makes. The password is the Bearer token.
@@ -544,8 +573,8 @@ async fn real_debrid(State(s): State<Arc<AppState>>, ConnectInfo(addr): ConnectI
     let outcome = async {
         match rd_allowed(&method, &path) {
             None => return Err(ApiError::new(StatusCode::FORBIDDEN, "not_allowed", "The tunnel doesn’t pass that Real-Debrid call.")),
-            Some(Needs::Downloads) if !who.entry.allow_downloads => return Err(downloads_refused()),
-            Some(_) => {}
+            Some(Needs::Moved) => return Err(downloads_moved()),
+            Some(Needs::Anyone) => {}
         }
         let key = s.rd_key()?;
         let (status, content_type, bytes) = s.up.rd_forward(&key, &method, &path, query.as_deref(), body, headers.get(header::CONTENT_TYPE).cloned()).await?;
@@ -570,7 +599,7 @@ struct OpenStream {
 
 impl Drop for OpenStream {
     fn drop(&mut self) {
-        self.stat.active.fetch_sub(1, Ordering::Relaxed);
+        (if self.live.download { &self.stat.downloads } else { &self.stat.active }).fetch_sub(1, Ordering::Relaxed);
         self.state.live.lock().unwrap().remove(&self.live.id);
         let l = &self.live;
         let sent = l.bytes.load(Ordering::Relaxed);
@@ -580,7 +609,7 @@ impl Drop for OpenStream {
             None => ("client", "connection closed".to_string()),
         });
         self.state.analytics.request(Logged {
-            ts: l.started_at, pw: l.pw.clone(), device: l.device.clone(), ip: l.ip.clone(), kind: "media",
+            ts: l.started_at, pw: l.pw.clone(), device: l.device.clone(), ip: l.ip.clone(), kind: if l.download { "download" } else { "media" },
             detail: Some(l.file.clone()), status: self.status, bytes: l.bytes.load(Ordering::Relaxed), ms: l.started.elapsed().as_millis() as u64,
             first_byte_ms: l.first_byte_ms, up_wait_ms: l.upstream_wait_ms.load(Ordering::Relaxed), client_wait_ms: l.client_wait_ms.load(Ordering::Relaxed),
             range: l.range.clone(), content_range: l.content_range.clone(), req_id: l.id, purpose: l.purpose.clone(),
@@ -607,6 +636,10 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     let fail = |e: ApiError| (claims.p.clone(), device.clone(), e);
     let entry = s.store.get(&claims.p).filter(|e| e.enabled)
         .ok_or_else(|| fail(ApiError::new(StatusCode::FORBIDDEN, "password_disabled", "This password has been turned off.")))?;
+    let download = claims.is_download();
+    if download && !entry.allow_downloads {
+        return Err(fail(downloads_refused()));
+    }
     let head = *method == Method::HEAD;
     let upstream = s.up.open_media(&claims.u, head, headers).await.map_err(|e| fail(e.into()))?;
     let answered_in = started.elapsed();
@@ -630,9 +663,10 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     let range = header_text(headers, "range", 100);
     let content_range = header_text(upstream.headers(), "content-range", 100);
     let purpose = header_text(headers, "x-vela-purpose", 160);
+    let kind = if download { "download" } else { "media" };
     if head || status == StatusCode::RANGE_NOT_SATISFIABLE {
         s.analytics.request(Logged {
-            ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind: "media", detail: Some(name), status: status.as_u16(),
+            ts: started_at, pw: entry.id.clone(), device, ip: ip.to_string(), kind, detail: Some(name), status: status.as_u16(),
             ms: started.elapsed().as_millis() as u64, first_byte_ms: answered_in.as_millis() as u64,
             range, content_range, purpose, closed_by: Some("complete"), close_reason: Some(if head { "HEAD" } else { "range not satisfiable" }.into()),
             ..Default::default()
@@ -641,15 +675,17 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     }
 
     let limiter = s.limiter();
+    // A download draws from its own share of what streams leave; a stream from the streams' bucket.
+    let lane = download.then(|| Arc::new(limiter.download(&entry.id)));
     let stat = s.stat(&entry.id);
-    stat.active.fetch_add(1, Ordering::Relaxed);
+    (if download { &stat.downloads } else { &stat.active }).fetch_add(1, Ordering::Relaxed);
     let device_label = device.as_deref().and_then(|d| s.analytics.device_label(&entry.id, d));
     let live = Arc::new(LiveStream {
         id: s.next_stream.fetch_add(1, Ordering::Relaxed), pw: entry.id.clone(), device, device_label, ip: ip.to_string(), file: name,
         started_at, started, bytes: AtomicU64::new(0), first_byte_ms: answered_in.as_millis() as u64,
         upstream_wait_ms: AtomicU64::new(0), client_wait_ms: AtomicU64::new(0), last_yield_ms: AtomicU64::new(0),
         rate: AtomicU64::new(0), prev_bytes: AtomicU64::new(0),
-        range, content_range, purpose, end: Mutex::new(None),
+        range, content_range, purpose, download, end: Mutex::new(None),
         expected: upstream.content_length(),
     });
     s.live.lock().unwrap().insert(live.id, live.clone());
@@ -657,7 +693,7 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
     let state = s.clone();
     let id = entry.id.clone();
     let stream = futures_util::stream::unfold((Box::pin(upstream.bytes_stream()), guard), move |(mut chunks, guard)| {
-        let (limiter, stat, state, id) = (limiter.clone(), stat.clone(), state.clone(), id.clone());
+        let (limiter, lane, stat, state, id) = (limiter.clone(), lane.clone(), stat.clone(), state.clone(), id.clone());
         async move {
             let live = guard.live.clone();
             // Time since the last chunk went out is the client taking it (the body is only polled when it can write).
@@ -667,19 +703,41 @@ async fn open_media(s: &Arc<AppState>, ip: IpAddr, token: &str, name: String, me
                 live.client_wait_ms.fetch_add(since_start.saturating_sub(last), Ordering::Relaxed);
             }
             let asked = Instant::now();
-            let Some(chunk) = chunks.next().await else {
-                live.ended("complete", "Real-Debrid sent everything asked for");
-                return None;
+            let chunk = match tokio::time::timeout(UPSTREAM_STALL, chunks.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => {
+                    live.ended("complete", "Real-Debrid sent everything asked for");
+                    return None;
+                }
+                Err(_) => {
+                    live.ended("upstream", format!("Real-Debrid sent nothing for {} s", UPSTREAM_STALL.as_secs()));
+                    return None;
+                }
             };
             live.upstream_wait_ms.fetch_add(asked.elapsed().as_millis() as u64, Ordering::Relaxed);
-            // A password turned off or deleted mid-stream ends its streams at the next chunk.
-            if state.store.get(&id).is_none_or(|e| !e.enabled) {
-                live.ended("tunnel", "password turned off");
-                return None;
+            // A password turned off or deleted mid-stream ends its streams at the next chunk, and one that may no
+            // longer download ends its downloads.
+            match state.store.get(&id) {
+                Some(e) if !e.enabled => {
+                    live.ended("tunnel", "password turned off");
+                    return None;
+                }
+                Some(e) if live.download && !e.allow_downloads => {
+                    live.ended("tunnel", "downloads turned off for this password");
+                    return None;
+                }
+                None => {
+                    live.ended("tunnel", "password deleted");
+                    return None;
+                }
+                Some(_) => {}
             }
             match &chunk {
                 Ok(bytes) => {
-                    limiter.take(bytes.len()).await;
+                    match &lane {
+                        Some(lane) => lane.take(bytes.len()).await,
+                        None => limiter.take(bytes.len()).await,
+                    }
                     stat.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     live.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                 }

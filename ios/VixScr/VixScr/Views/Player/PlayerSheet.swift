@@ -4,7 +4,11 @@ struct PlayerSheet: View {
     @Bindable var viewModel: CatalogViewModel
     @Environment(\.glassFidelity) private var fidelity
     @State private var showSourcePicker = false
-    @State private var downloadRequest: DownloadRequest?
+    @State private var setupRequest: DownloadSetupRequest?
+    @State private var managing: String?
+    @State private var downloadDetail: String?
+    /// Download is offered: Real-Debrid is connected, through a key or a tunnel password that may download.
+    @State private var downloadAllowed = false
 
     var body: some View {
         NavigationStack {
@@ -44,8 +48,32 @@ struct PlayerSheet: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: viewModel.toastMessage)
-        .sheet(item: $downloadRequest) { request in
-            DownloadSheet(request: request)
+        .sheet(item: $setupRequest) { request in
+            DownloadSetupSheet(request: request)
+        }
+        .sheet(item: Binding(get: { managing.map { SheetID(id: $0) } }, set: { managing = $0?.id })) { key in
+            ManageDownloadSheet(titleKey: key.id, credential: viewModel.store.credential)
+        }
+        .sheet(item: Binding(get: { downloadDetail.map { SheetID(id: $0) } }, set: { downloadDetail = $0?.id })) { d in
+            DownloadDetailSheet(id: d.id)
+        }
+        // A downloaded copy of what was opened, with no connection or only mobile data.
+        .alert(viewModel.offlinePrompt?.offline == true ? "You’re offline" : "You’re on mobile data",
+               isPresented: Binding(get: { viewModel.offlinePrompt != nil }, set: { if !$0 { viewModel.offlinePrompt = nil } }),
+               presenting: viewModel.offlinePrompt) { prompt in
+            Button("Play download") { Task { await viewModel.answerOfflinePrompt(playDownload: true) } }
+            if !prompt.offline {
+                Button("Stream anyway") { Task { await viewModel.answerOfflinePrompt(playDownload: false) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { prompt in
+            Text(prompt.offline
+                 ? "There’s no connection, but this is downloaded. Play it from this phone?"
+                 : "Streaming uses your data. This is downloaded, so it can play from this phone instead.")
+        }
+        .task(id: viewModel.isOnTorrentio) {
+            guard viewModel.isOnTorrentio, RealDebrid.token() != nil else { downloadAllowed = false; return }
+            downloadAllowed = !RealDebrid.isTunnel || ((try? await VelaTunnel.info())?.allowDownloads ?? true)
         }
         // Link prompts must come from the front-most presentation.
         .deviceLinkPrompts()
@@ -71,6 +99,38 @@ struct PlayerSheet: View {
 
     private var portraitLayout: some View {
         ScrollView {
+            if viewModel.isOffline { offlineLayout } else { streamingLayout }
+        }
+    }
+
+    /// A download playing from the phone: no server, source or cast. Reload, Save and Movie / Show Settings move up
+    /// where the server and source were, then Manage download, the description and the downloaded episodes.
+    private var offlineLayout: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            playerFrame
+                .padding(.horizontal, 20)
+            nextEpisodeButton
+                .padding(.horizontal, 20)
+            actionRow
+                .padding(.horizontal, 20)
+            titleSettings
+                .padding(.horizontal, 20)
+            Button {
+                managing = viewModel.offlineDownload?.titleKey
+            } label: {
+                Label("Manage download", systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
+            .padding(.horizontal, 20)
+            descriptionView
+                .padding(.horizontal, 20)
+            OfflineEpisodeSection(viewModel: viewModel)
+                .padding(.horizontal, 20)
+        }
+        .padding(.vertical, 20)
+    }
+
+    private var streamingLayout: some View {
             VStack(alignment: .leading, spacing: 20) {
                 playerFrame
                     .padding(.horizontal, 20)
@@ -99,7 +159,6 @@ struct PlayerSheet: View {
                     .padding(.horizontal, 20)
             }
             .padding(.vertical, 20)
-        }
     }
 
     @ViewBuilder private var nextEpisodeButton: some View {
@@ -126,19 +185,6 @@ struct PlayerSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                // Torrentio: download this movie, or a whole season, to Real-Debrid.
-                if viewModel.isOnTorrentio {
-                    Button {
-                        downloadRequest = viewModel.downloadRequest()
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.blue)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(viewModel.selected?.type == .tv ? "Download a season" : "Download")
-                    .padding(.trailing, 8)
-                }
                 Button {
                     showSourcePicker = true
                 } label: {
@@ -224,14 +270,6 @@ struct PlayerSheet: View {
                         HStack(spacing: 10) {
                             Button("Dismiss") { viewModel.dismissStreamError() }
                                 .buttonStyle(.bordered)
-                            if viewModel.streamErrorOffersDownload {
-                                Button {
-                                    downloadRequest = viewModel.downloadRequest()
-                                } label: {
-                                    Label("Download", systemImage: "arrow.down.circle.fill")
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
                             if viewModel.streamErrorIsCertificate {
                                 Button("Connect anyway") { viewModel.connectToTorrentioAnyway() }
                                     .buttonStyle(.borderedProminent)
@@ -295,7 +333,8 @@ struct PlayerSheet: View {
         options.sourceDetail = { viewModel.sourceDetail(for: $0) }
         // Only the servers the viewer sees; the menu's positions map back to the stored list.
         let shown = viewModel.shownServerIndices
-        options.servers = shown.map { viewModel.store.servers[$0].shownName }
+        // A download plays from the phone: no servers to pick.
+        options.servers = viewModel.isOffline ? [] : shown.map { viewModel.store.servers[$0].shownName }
         options.selectedServer = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
         options.onSelectServer = { position in
             if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
@@ -317,8 +356,45 @@ struct PlayerSheet: View {
 
     // MARK: - Action row
 
-    /// Two Liquid Glass capsule buttons — Reload and Save.
+    /// Two Liquid Glass capsule buttons — Reload and Save — and on Torrentio a full-width Download under them.
     private var actionRow: some View {
+        VStack(spacing: 10) {
+            reloadAndSave
+            if !viewModel.isOffline { downloadButton }
+        }
+    }
+
+    /// The download of the movie or episode on screen, if there is one.
+    private var currentDownload: OfflineDownload? {
+        guard let item = viewModel.selected else { return nil }
+        if item.type == .movie { return OfflineStore.shared.download("movie-\(item.tmdbId)") }
+        guard let s = viewModel.selectedSeason?.seasonNumber, let e = viewModel.selectedEpisode?.episodeNumber else { return nil }
+        return OfflineStore.shared.download("tv-\(item.tmdbId)-s\(s)e\(e)")
+    }
+
+    @ViewBuilder private var downloadButton: some View {
+        if viewModel.isOnTorrentio, downloadAllowed, viewModel.selected != nil {
+            let d = currentDownload
+            let done = d?.state == .done
+            Button {
+                if let d, d.state == .done { managing = d.titleKey }
+                else if let d, d.state != .failed { downloadDetail = d.id }
+                else { setupRequest = viewModel.downloadSetupRequest() }
+            } label: {
+                if let d, d.state == .done {
+                    Label("Downloaded", systemImage: "checkmark.circle.fill")
+                } else if let d, d.state != .failed {
+                    Label("Downloading · \(Int((OfflineStore.shared.shownFraction(d) * 100).rounded()))%", systemImage: "arrow.down.circle")
+                } else {
+                    Label(viewModel.selected?.type == .tv ? "Download Episode" : "Download", systemImage: "arrow.down.circle")
+                }
+            }
+            .buttonStyle(CapsuleGlassButtonStyle(isActive: done, fidelity: fidelity))
+            .disabled(viewModel.selected?.type == .tv && viewModel.selectedEpisode == nil)
+        }
+    }
+
+    private var reloadAndSave: some View {
         let isFav = viewModel.selected.map(viewModel.store.isFavorite) == true
 
         return HStack(spacing: 10) {
@@ -680,3 +756,6 @@ struct CastRow: View {
         // their own 20pt indent so nothing clips at the screen edge.
     }
 }
+
+/// Identifies a sheet shown for a download or a title (its id, or the title's key).
+private struct SheetID: Identifiable { let id: String }

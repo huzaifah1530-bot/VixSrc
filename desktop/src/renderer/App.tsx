@@ -24,7 +24,10 @@ import { ConfirmDialog } from './features/party/ConfirmDialog'
 import { StatusPill } from './components/StatusPill'
 import { requestSync } from './lib/syncStatus'
 import { TitleSettingsHost } from './features/titlesettings/TitleSettingsDialog'
-import { DownloadHost } from './features/downloads/DownloadDialog'
+import { DownloadSetupHost } from './features/offline/SetupDialog'
+import { DownloadDialogsHost } from './features/offline/DownloadDialogs'
+import { DownloadsPage } from './features/offline/DownloadsPage'
+import { OfflineDetailsPage } from './features/offline/OfflineDetailsPage'
 
 const useJoinDialog = create<{ open: boolean }>(() => ({ open: false }))
 
@@ -34,7 +37,7 @@ function runCommand(cmd: MenuCommand) {
   // Browsing while a video is open shrinks it into the mini-player.
   const playerOpen = player.open && !player.minimized && !player.docked
   switch (cmd) {
-    case 'home': case 'anime': case 'favorites':
+    case 'home': case 'anime': case 'favorites': case 'downloads':
       if (cmd === 'anime' && !useSettings.getState().animeEnabled) return
       if (playerOpen) player.minimize()
       useSearch.getState().setQuery(''); nav.root({ name: cmd }); break
@@ -120,7 +123,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase()
       if (e.ctrlKey && !e.shiftKey && !e.altKey) {
-        const map: Record<string, MenuCommand> = { j: 'join-party', '1': 'home', '2': 'anime', '3': 'favorites', f: 'search', k: 'search', '\\': 'toggle-sidebar', ',': 'settings', r: 'refresh', e: 'export', o: 'import' }
+        const map: Record<string, MenuCommand> = { j: 'join-party', '1': 'home', '2': 'anime', '3': 'favorites', '4': 'downloads', f: 'search', k: 'search', '\\': 'toggle-sidebar', ',': 'settings', r: 'refresh', e: 'export', o: 'import' }
         if (map[k]) { e.preventDefault(); runCommand(map[k]) }
       } else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault(); runCommand(e.key === 'ArrowLeft' ? 'back' : 'forward')
@@ -137,10 +140,12 @@ export function App() {
       <Sidebar />
       <div className="main" inert={playerOpen}>
         <Toolbar />
-        <div className="content" key={JSON.stringify(route.name === 'details' || route.name === 'anime-details' ? route.item.tmdbId : route.name)}>
+        <div className="content" key={JSON.stringify(route.name === 'details' || route.name === 'anime-details' ? route.item.tmdbId : route.name === 'offline-details' ? route.key : route.name)}>
           {route.name === 'home' && <HomePage />}
           {route.name === 'anime' && <AnimePage />}
           {route.name === 'favorites' && <FavoritesPage />}
+          {route.name === 'downloads' && <DownloadsPage />}
+          {route.name === 'offline-details' && <OfflineDetailsPage keyName={route.key} />}
           {route.name === 'details' && <DetailsPage item={route.item} />}
           {route.name === 'anime-details' && <AnimeDetailsPage item={route.item} />}
         </div>
@@ -155,7 +160,8 @@ export function App() {
       <UpdateDialog />
       {joinOpen && <JoinPartyDialog onClose={() => useJoinDialog.setState({ open: false })} />}
       <TitleSettingsHost />
-      <DownloadHost />
+      <DownloadSetupHost />
+      <DownloadDialogsHost />
       <ContextMenuHost />
       <Toast />
       <StatusPill />

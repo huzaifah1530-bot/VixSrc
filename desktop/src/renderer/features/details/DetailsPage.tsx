@@ -15,8 +15,12 @@ import { guardPartyLeave } from '../party/ConfirmDialog'
 import { PlayerSlot, revealPlayer } from './PlayerSlot'
 import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
 import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
-import { openDownload } from '../downloads/DownloadDialog'
-import { useCanDownload } from '../downloads/downloads'
+import { openDownloadSetup } from '../offline/SetupDialog'
+import { openDownloadDetails } from '../offline/DownloadDialogs'
+import { useCanDownload } from '../offline/common'
+import { confirmAction } from '../party/ConfirmDialog'
+import { finishedDownload, fractionOf, titleKeyOf, useOffline } from '@/stores/offline'
+import { useNav } from '@/stores/ui'
 
 export function DetailsPage({ item }: { item: MediaItem }) {
   const [tv, setTv] = useState<TvDetails | null>(null)
@@ -35,7 +39,19 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => { startTmdb(...args); revealPlayer() })
   const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
   const canDownload = useCanDownload()
-
+  const downloads = useOffline(s => s.list)
+  const movieDownload = item.type === 'movie' ? downloads.find(d => titleKeyOf(d.title) === titleKeyOf(item)) : undefined
+  const hasDownloads = downloads.some(d => titleKeyOf(d.title) === titleKeyOf(item))
+  /**
+   * With no connection, a movie or episode that is downloaded plays from this PC (after asking); anything else is
+   * tried as usual.
+   */
+  const offlineFirst = async (season: number | null, episode: number | null, stream: () => void) => {
+    const saved = !navigator.onLine ? finishedDownload(useOffline.getState().list, item, season, episode) : undefined
+    if (!saved) { stream(); return }
+    const ok = await confirmAction('You’re offline', `There’s no connection, but ${item.type === 'movie' ? 'this movie' : 'this episode'} is downloaded. Play it from this PC?`, 'Play download')
+    if (ok) guardPartyLeave(`Playing ${item.title}`, () => { usePlayer.getState().playOffline(saved); revealPlayer() })
+  }
   useEffect(() => {
     let live = true
     setError(null)
@@ -70,13 +86,17 @@ export function DetailsPage({ item }: { item: MediaItem }) {
     return !q || !episodes ? episodes ?? [] : episodes.filter(e => String(e.episode_number) === q || e.name.toLowerCase().includes(q))
   }, [episodes, epQuery])
 
-  const playEpisode = (ep: TvEpisode) => playTmdb(item, { seasons, season: ep.season_number, episode: ep.episode_number, episodeTitle: ep.name })
+  const playEpisode = (ep: TvEpisode) => void offlineFirst(ep.season_number, ep.episode_number, () => playTmdb(item, { seasons, season: ep.season_number, episode: ep.episode_number, episodeTitle: ep.name }))
   const play = () => {
-    if (item.type === 'movie') { playTmdb(item); return }
-    if (!seasons.length) return
-    const s = recent?.resumeSeason ?? seasons[0].seasonNumber
+    if (item.type === 'movie') { void offlineFirst(null, null, () => playTmdb(item)); return }
+    const s = recent?.resumeSeason ?? seasons[0]?.seasonNumber ?? null
     const e = recent?.resumeEpisode ?? 1
-    playTmdb(item, { seasons, season: s, episode: e, episodeTitle: recent?.resumeTitle })
+    void offlineFirst(s, e, () => { if (seasons.length && s !== null) playTmdb(item, { seasons, season: s, episode: e, episodeTitle: recent?.resumeTitle }) })
+  }
+  const download = () => {
+    if (movieDownload?.state === 'done') { useNav.getState().push({ name: 'offline-details', key: titleKeyOf(item), title: item.title }); return }
+    if (movieDownload && movieDownload.state !== 'failed') { openDownloadDetails(movieDownload.id); return }
+    openDownloadSetup(item, item.type === 'tv' && season !== null ? { season, episode: recent?.resumeSeason === season ? recent?.resumeEpisode ?? 1 : 1 } : null)
   }
   const resumeLabel = item.type === 'tv' && recent?.resumeEpisode ? `Resume S${recent.resumeSeason} · E${recent.resumeEpisode}` : progress.some(p => p.id === `movie:${item.tmdbId}` && !p.completed) ? 'Resume' : 'Play'
   const genres = tv?.genres?.map(g => g.name).slice(0, 3).join(', ')
@@ -110,10 +130,18 @@ export function DetailsPage({ item }: { item: MediaItem }) {
                 <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons.map(s => s.seasonNumber))}>
                   <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie' : 'Show'} Settings
                 </button>
-                {canDownload && (
-                  <button className="btn" onClick={() => openDownload(item, season !== null ? { season, episode: 1 } : null)}
-                    title={item.type === 'tv' ? 'Download a season to Real-Debrid' : 'Download to Real-Debrid'}>
-                    <Icon name="download" size={14} />Download
+                {(canDownload || movieDownload) && (
+                  <button className={cx('btn', movieDownload?.state === 'done' && 'is-active')} onClick={download}
+                    title={movieDownload?.state === 'done' ? 'Downloaded on this PC' : item.type === 'tv' ? 'Download episodes to watch without a connection' : 'Download to watch without a connection'}>
+                    <Icon name={movieDownload?.state === 'done' ? 'check' : 'download'} size={14} stroke={movieDownload?.state === 'done' ? 2.6 : undefined} />
+                    {movieDownload?.state === 'done' ? 'Downloaded'
+                      : movieDownload && movieDownload.state !== 'failed' ? `Downloading ${Math.round(fractionOf(movieDownload) * 100)}%`
+                        : 'Download'}
+                  </button>
+                )}
+                {item.type === 'tv' && hasDownloads && (
+                  <button className="btn" title="The episodes downloaded on this PC" onClick={() => useNav.getState().push({ name: 'offline-details', key: titleKeyOf(item), title: item.title })}>
+                    <Icon name="check" size={14} stroke={2.6} />Downloaded episodes
                   </button>
                 )}
                 <button className="btn btn-icon" aria-label="View on TMDB" title="View on TMDB" onClick={() => window.vela.openExternal(`https://www.themoviedb.org/${item.type}/${item.tmdbId}`)}><Icon name="info" size={15} /></button>

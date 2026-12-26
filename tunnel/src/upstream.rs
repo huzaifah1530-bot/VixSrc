@@ -19,7 +19,7 @@ pub struct Upstream {
     rd_api: String,
     /// Doesn't follow redirects (Torrentio answers with one to the real file).
     api: Client,
-    /// For the media itself: follows redirects, has no overall time limit.
+    /// For the media itself: follows redirects, has no overall time limit (the server gives up on a stalled read).
     media: Client,
 }
 
@@ -52,11 +52,14 @@ pub struct RdUser {
     pub expiration: Option<String>,
 }
 
-/// Which permission a Real-Debrid call needs.
+/// What the tunnel does with a Real-Debrid call.
 #[derive(PartialEq, Eq, Debug)]
 pub enum Needs {
+    /// Passed on, for any password.
     Anyone,
-    Downloads,
+    /// One of the calls older Vela versions used to download to the Real-Debrid account. Downloads now save the
+    /// file on the device, so these get an answer that tells those versions to update.
+    Moved,
 }
 
 /// The only Real-Debrid calls clients may make. Everything else (settings, unrestrict, hosts, traffic
@@ -66,11 +69,11 @@ pub fn rd_allowed(method: &Method, path: &str) -> Option<Needs> {
     let parts: Vec<&str> = path.split('/').collect();
     match (method.as_str(), parts.as_slice()) {
         ("GET", ["user"]) => Some(Needs::Anyone),
-        ("GET", ["torrents"]) => Some(Needs::Downloads),
-        ("GET", ["torrents", "info", i]) if id(i) => Some(Needs::Downloads),
-        ("POST", ["torrents", "addMagnet"]) => Some(Needs::Downloads),
-        ("POST", ["torrents", "selectFiles", i]) if id(i) => Some(Needs::Downloads),
-        ("DELETE", ["torrents", "delete", i]) if id(i) => Some(Needs::Downloads),
+        ("GET", ["torrents"]) => Some(Needs::Moved),
+        ("GET", ["torrents", "info", i]) if id(i) => Some(Needs::Moved),
+        ("POST", ["torrents", "addMagnet"]) => Some(Needs::Moved),
+        ("POST", ["torrents", "selectFiles", i]) if id(i) => Some(Needs::Moved),
+        ("DELETE", ["torrents", "delete", i]) if id(i) => Some(Needs::Moved),
         _ => None,
     }
 }
@@ -249,9 +252,9 @@ mod tests {
     fn only_listed_real_debrid_calls_pass() {
         let get = Method::GET;
         assert_eq!(rd_allowed(&get, "user"), Some(Needs::Anyone));
-        assert_eq!(rd_allowed(&get, "torrents"), Some(Needs::Downloads));
-        assert_eq!(rd_allowed(&Method::POST, "torrents/addMagnet"), Some(Needs::Downloads));
-        assert_eq!(rd_allowed(&Method::DELETE, "torrents/delete/ABC123"), Some(Needs::Downloads));
+        assert_eq!(rd_allowed(&get, "torrents"), Some(Needs::Moved));
+        assert_eq!(rd_allowed(&Method::POST, "torrents/addMagnet"), Some(Needs::Moved));
+        assert_eq!(rd_allowed(&Method::DELETE, "torrents/delete/ABC123"), Some(Needs::Moved));
         assert_eq!(rd_allowed(&get, "settings"), None);
         assert_eq!(rd_allowed(&Method::POST, "unrestrict/link"), None);
         assert_eq!(rd_allowed(&Method::DELETE, "torrents/delete/../settings"), None);

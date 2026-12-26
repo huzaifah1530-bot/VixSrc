@@ -63,38 +63,135 @@ final class CatalogViewModel {
     var capMessage: String? { tunnelCapMbps.map(VelaTunnel.capMessage) }
     /// The error is the network swapping Torrentio's security certificate, which the viewer can choose to accept.
     var streamErrorIsCertificate: Bool { streamErrorMessage == TorrentioTrust.explanation }
-    /// Torrentio found nothing Real-Debrid already has: the error offers to download it instead.
-    var streamErrorOffersDownload: Bool {
-        guard let message = streamErrorMessage else { return false }
-        return message.hasSuffix(Self.notCachedMessage) && activeServer?.isTorrentio == true
-    }
-    static let notCachedMessage = "Real-Debrid doesn’t have this yet. Download it, or try another server."
-    /// The Torrentio server is the one being watched (it offers Download next to its files).
+    static let notCachedMessage = "Real-Debrid doesn’t have this yet. Try another server."
+    /// The Torrentio server is the one being watched (it offers Download under Reload and Save).
     var isOnTorrentio: Bool { activeServer?.isTorrentio == true }
 
-    /// What the Download page needs for the title on screen.
-    func downloadRequest() -> DownloadRequest? {
+    // MARK: - Downloads
+
+    /// The download playing from the phone; nil while streaming.
+    private(set) var offlineDownload: OfflineDownload?
+    var isOffline: Bool { offlineDownload != nil }
+    /// A downloaded copy of what was opened, and the question asked about it (no connection, or mobile data).
+    var offlinePrompt: OfflinePrompt?
+
+    struct OfflinePrompt: Identifiable {
+        let id = UUID()
+        let download: OfflineDownload
+        /// No connection at all (else: on mobile data).
+        let offline: Bool
+    }
+
+    /// What the download setup page needs for the movie or episode on screen.
+    func downloadSetupRequest() -> DownloadSetupRequest? {
         guard let item = selected else { return nil }
+        var episode: OfflineEpisode?
+        if item.type == .tv {
+            guard let season = selectedSeason?.seasonNumber, let e = selectedEpisode else { return nil }
+            episode = OfflineEpisode(season: season, episode: e.episodeNumber, name: e.name ?? "", overview: e.overview ?? "",
+                                     runtime: e.runtime, stillPath: e.stillPath)
+        }
         let client = client
         let credential = store.credential
-        let loadedSeason = selectedSeason?.seasonNumber
-        let loadedEpisodes = episodes
-        let schedule = tvDetails?.schedule
-        var remembered = SourcePreferences.load("\(item.type.rawValue):\(item.tmdbId)")
-        if remembered?.server != SourcePreferences.serverKey(Torrentio.base) { remembered = nil }
-        return DownloadRequest(
-            item: item,
-            seasons: item.type == .tv ? (tvDetails?.usableSeasons.map(\.seasonNumber) ?? []) : [],
-            season: item.type == .tv ? loadedSeason : nil,
-            episode: item.type == .tv ? selectedEpisode?.episodeNumber : nil,
+        let episodeMinutes = selectedEpisode?.runtime
+        return DownloadSetupRequest(
+            item: item, episode: episode,
             imdbID: { await client.imdbID(type: item.type, tmdbId: item.tmdbId, credential: credential) },
-            episodes: { season in
-                if season == loadedSeason, !loadedEpisodes.isEmpty { return loadedEpisodes }
-                return (try? await client.season(tvId: item.tmdbId, seasonNumber: season, credential: credential, schedule: schedule))?.episodes ?? []
-            },
-            runtime: { await client.runtimeMinutes(type: item.type, tmdbId: item.tmdbId, credential: credential) },
-            remembered: remembered
+            runtime: { await CatalogViewModel.runtimeMinutes(client: client, type: item.type, tmdbId: item.tmdbId, credential: credential, episodeMinutes: episodeMinutes) }
         )
+    }
+
+    /// Opens a download's title and plays it from the phone (Downloads tab), with no connection needed.
+    @MainActor
+    func openOffline(_ download: OfflineDownload) async {
+        let item = download.title.mediaItem
+        let key = partyKey(for: item, season: download.episode?.season, episode: download.episode?.episode)
+        guard await PartySession.shared.confirmLeave("Playing \(item.title)", mediaKey: key) else { return }
+        MiniPlayerCenter.shared.release(playerManager)
+        heroCycleTask?.cancel()
+        castTask?.cancel()
+        selected = item
+        hero = item
+        tvDetails = nil
+        cast = []
+        resumeIntent = false
+        isPlayerPresented = true
+        playOffline(download)
+    }
+
+    /// Plays a finished download from the phone: mpv, or Apple's player through the phone's converter, like any
+    /// Torrentio file. Its tracks: the caption saved with it, the file's own, and with a connection the online ones.
+    func playOffline(_ download: OfflineDownload) {
+        guard let item = selected else { return }
+        offlineDownload = download
+        offlinePrompt = nil
+        streamResolutionTask?.cancel()
+        rejectedNativeStreamURLs.removeAll()
+        streamErrorMessage = nil
+        streamErrorDismissed = false
+        isResolvingStream = false
+        currentStreamURL = nil
+        currentNativeVideoURL = nil
+        if let ep = download.episode {
+            let same = OfflineStore.shared.downloads(of: download.titleKey).filter { $0.state == .done && $0.episode?.season == ep.season }
+            selectedSeason = SeasonSummary(id: ep.season, seasonNumber: ep.season, episodeCount: same.count, name: "Season \(ep.season)", airDate: nil)
+            episodes = same.compactMap { d in
+                d.episode.map { Episode(id: $0.season * 10_000 + $0.episode, episodeNumber: $0.episode, name: $0.name, overview: $0.overview,
+                                        stillPath: $0.stillPath, runtime: $0.runtime, airDate: nil, seasonNumber: $0.season) }
+            }
+            selectedEpisode = episodes.first { $0.episodeNumber == ep.episode }
+            store.addRecent(item, season: ep.season, episode: ep.episode, episodeTitle: ep.name.isEmpty ? nil : ep.name)
+        } else {
+            selectedSeason = nil
+            selectedEpisode = nil
+            episodes = []
+            store.addRecent(item)
+        }
+        playerManager.cleanup()
+        playerManager.setNowPlayingMetadata(title: item.title, subtitle: nowPlayingEpisodeSubtitle, artworkURL: item.posterURL)
+        let file = OfflineStore.shared.videoURL(download)
+        // Already on the phone: never through the resume cache.
+        cacheBypassURLs.insert(file)
+        var stream = StreamURLExtractor.ResolvedStream(id: "offline:\(download.id)", name: download.source.name, url: file)
+        stream.usesMPV = true
+        stream.release = download.source.release
+        var saved: [ExternalSubtitle] = []
+        if let caption = download.caption, caption.saved {
+            saved = [ExternalSubtitle(label: "\(caption.label) · Downloaded", url: OfflineStore.shared.captionURL(download), referer: "")]
+        }
+        stream.subtitles = saved
+        nativeSources = [stream]
+        selectedNativeSourceIndex = 0
+        loadNativeSource(at: 0)
+        guard ConnectionMonitor.shared.isOnline else { return }
+        let imdb = download.title.imdbId, season = download.episode?.season, number = download.episode?.episode
+        let release = download.source.release, id = download.id
+        Task { @MainActor [weak self] in
+            async let open = Torrentio.openSubtitles(imdbId: imdb, season: season, episode: number)
+            async let subdl = SubDL.search(imdbId: imdb, season: season, episode: number)
+            let (o, s) = await (open, subdl)
+            let online = Torrentio.subdlSubtitles(s, for: release) + Torrentio.subtitles(o, for: release)
+            guard let self, self.offlineDownload?.id == id, !online.isEmpty else { return }
+            if self.nativeSources.indices.contains(0) { self.nativeSources[0].subtitles = saved + online }
+            self.playerManager.setExternalSubtitles(saved + online, autoSelect: false)
+        }
+    }
+
+    /// The viewer's answer about the downloaded copy: play it, or stream as usual.
+    @MainActor
+    func answerOfflinePrompt(playDownload: Bool) async {
+        guard let prompt = offlinePrompt else { return }
+        offlinePrompt = nil
+        if playDownload { playOffline(prompt.download); return }
+        if let item = selected { await open(item, askAboutDownload: false) }
+    }
+
+    /// The next downloaded episode of the show playing from the phone.
+    private var nextOffline: OfflineDownload? {
+        guard let current = offlineDownload, current.episode != nil else { return nil }
+        let list = OfflineStore.shared.downloads(of: current.titleKey).filter { $0.state == .done }
+        guard let i = list.firstIndex(where: { $0.id == current.id }), i + 1 < list.count else { return nil }
+        return list[i + 1]
     }
     /// The viewer closed an error; the player area then offers "Try again".
     private(set) var streamErrorDismissed = false
@@ -560,12 +657,18 @@ final class CatalogViewModel {
 
     // MARK: - Opening content / player
 
+    /// `askAboutDownload`: when the movie or episode is downloaded and there's no connection, or only mobile data,
+    /// the viewer is asked whether to play the downloaded copy (on Wi-Fi it streams as usual).
     @MainActor
-    func open(_ item: MediaItem) async {
+    func open(_ item: MediaItem, askAboutDownload: Bool = true) async {
         // A party viewer opening their own pick leaves the party: ask first.
         // Room-driven opens (loadPartyMedia) never ask.
         let key = partyKey(for: item, season: item.resumeSeason, episode: item.resumeEpisode)
-        guard await PartySession.shared.confirmLeave("Opening \(item.title)", mediaKey: key) else { return }
+        if askAboutDownload || !isPlayerPresented {
+            guard await PartySession.shared.confirmLeave("Opening \(item.title)", mediaKey: key) else { return }
+        }
+        offlineDownload = nil
+        offlinePrompt = nil
         // The new title replaces whatever the mini player was showing.
         MiniPlayerCenter.shared.release(playerManager)
         heroCycleTask?.cancel()
@@ -589,6 +692,16 @@ final class CatalogViewModel {
         resumeIntent = true
         isPlayerPresented = true
 
+        if askAboutDownload {
+            let offline = !ConnectionMonitor.shared.isOnline
+            let downloads = OfflineStore.shared
+            let saved = downloads.finished(item, season: item.resumeSeason, episode: item.resumeEpisode)
+                ?? (offline && item.type == .tv ? downloads.downloads(of: item.id).first { $0.state == .done } : nil)
+            if let saved, offline || ConnectionMonitor.shared.kind != .wifi {
+                offlinePrompt = OfflinePrompt(download: saved, offline: offline)
+                return
+            }
+        }
         // Cancel any in-flight cast fetch, otherwise a slow response for a
         // previously-opened title can overwrite the cast of this one.
         castTask?.cancel()
@@ -705,6 +818,10 @@ final class CatalogViewModel {
 
     /// Label for the player's Next Episode button, crossing seasons.
     var nextEpisodeLabel: String? {
+        if isOffline {
+            guard let e = nextOffline?.episode else { return nil }
+            return "S\(e.season)E\(e.episode)" + (e.name.isEmpty ? "" : " · \(e.name)")
+        }
         if let next = nextEpisode {
             return "S\(next.seasonNumber ?? selectedSeason?.seasonNumber ?? 0)E\(next.episodeNumber)" + (next.name.map { " · \($0)" } ?? "")
         }
@@ -714,6 +831,13 @@ final class CatalogViewModel {
 
     func playNextEpisode() async {
         guard let item = selected else { return }
+        if isOffline {
+            guard let next = nextOffline else { return }
+            let key = partyKey(for: item, season: next.episode?.season, episode: next.episode?.episode)
+            guard await PartySession.shared.confirmLeave("Playing the next episode", mediaKey: key) else { return }
+            playOffline(next)
+            return
+        }
         if let next = nextEpisode {
             let key = partyKey(for: item, season: next.seasonNumber ?? selectedSeason?.seasonNumber, episode: next.episodeNumber)
             guard await PartySession.shared.confirmLeave("Playing the next episode", mediaKey: key) else { return }
@@ -803,6 +927,7 @@ final class CatalogViewModel {
     /// Builds the stream for the selected movie / episode on the current
     /// server, or hands it to the paired computer when that's the target.
     func startPlaybackForCurrentSelection() {
+        if let download = offlineDownload { playOffline(download); return }
         streamErrorDismissed = false
         guard let item = selected else { return }
         rejectedNativeStreamURLs.removeAll()
@@ -841,6 +966,7 @@ final class CatalogViewModel {
     }
 
     func reloadPlayer() {
+        if let download = offlineDownload { playOffline(download); return }
         if DeviceLink.shared.routesPlayback || currentStreamIsProvider {
             startPlaybackForCurrentSelection()
             return
@@ -1916,6 +2042,8 @@ final class CatalogViewModel {
         streamResolutionTask?.cancel()
         restoredFile = nil
         restoredTask?.cancel()
+        offlineDownload = nil
+        offlinePrompt = nil
         playerManager.cleanup()
         startHeroCycle()
     }

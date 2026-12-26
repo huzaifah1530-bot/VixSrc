@@ -57,8 +57,10 @@ enum VelaTunnel {
         let nickname: String?
         /// Megabits a second the password may stream; nil is unlimited.
         let capMbps: Double?
-        /// Whether the password may add and delete Real-Debrid torrents.
+        /// Whether the password may download files to the phone.
         let allowDownloads: Bool
+        /// The tunnel hands out download links (version 0.3.0 and later).
+        let offlineDownloads: Bool
         /// The Real-Debrid account behind the tunnel, when it has one and it could be checked.
         let account: RealDebrid.Account?
         /// Why the account couldn't be read (the tunnel has no key yet, or Real-Debrid refused it).
@@ -108,6 +110,7 @@ enum VelaTunnel {
         return Info(address: address, nickname: json?["nickname"] as? String,
                     capMbps: (json?["capMbps"] as? NSNumber)?.doubleValue,
                     allowDownloads: json?["allowDownloads"] as? Bool ?? false,
+                    offlineDownloads: json?["offlineDownloads"] as? Bool ?? false,
                     account: account, accountProblem: problem)
     }
 
