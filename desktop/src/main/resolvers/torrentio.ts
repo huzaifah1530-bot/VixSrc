@@ -11,7 +11,7 @@ import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remuxKeyframes, remuxedLines, retagRemux } from '../media/remux'
 import { openCached, releaseCached, UpstreamError, type CacheHandle } from '../media/fileCache'
-import { beginFileCache, sideUrl, takeOverSaved } from '../resumeCache/files'
+import { attachSaved, beginFileCache, findSaved, sideUrl } from '../resumeCache/files'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
@@ -333,8 +333,18 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
 
   // Resume cache: this episode is already playing from what was saved last time, from this same file. The file takes
   // over without the player noticing (same local address).
-  const restored = resume ? takeOverSaved(resume, entry.release, target.href, conn.tunnel) : null
+  const restored = resume ? findSaved(resume, entry.release) : null
   if (restored) {
+    // The saved copy reads on from the app's download cache, which asks the tunnel for bounded pieces only as they're
+    // needed: player → Quick Resume → download cache → tunnel, never the player's open-ended reads straight to it.
+    // The cache is opened now that the file is known (its identity and link). If it can't be, the link itself.
+    let from = target.href
+    let tag = conn.tunnel
+    try {
+      from = (await openCached(target.href, file, name, conn.tunnel)).url('resume')
+      tag = false
+    } catch { /* read the link itself */ }
+    attachSaved(restored, from, tag)
     // Readers other than the player (the scanner, subtitle tracks, caption sync, a probe) read the saved file through
     // the same session, so nothing is downloaded twice, and say so, so what they read isn't taken for the viewer's run.
     const side = (reader: string) => sideUrl(restored.fileUrl, reader)

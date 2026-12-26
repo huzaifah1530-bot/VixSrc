@@ -134,19 +134,35 @@ export async function instantFile(key: string, position: number): Promise<{ id: 
  * and its address is returned (the player keeps playing). Any other saved copy playing is stopped.
  */
 export function takeOverSaved(key: string, release: string, file: string, tag = false): Playing | null {
+  const p = findSaved(key, release)
+  if (p) attachSaved(p, file, tag)
+  return p
+}
+
+/**
+ * The saved copy of this same file playing for `key`, still waiting for its link, or null. Any other saved copy
+ * playing for `key` (another file was picked) is stopped.
+ */
+export function findSaved(key: string, release: string): Playing | null {
   const service = resumeService()
   for (const [id, p] of playing) {
     if (p.key !== key || !p.waiting) continue
-    if (p.release === release && !service.failure(id)) {
-      service.attach(id, file, {}, tag)
-      p.waiting = false
-      return p
-    }
+    if (p.release === release && !service.failure(id)) return p
     // Another file was picked: the saved copy has nothing to do with it.
     service.finish(id, 0, 0)
     forget(id)
   }
   return null
+}
+
+/**
+ * Hands the saved copy where it carries on reading from: the app's download cache for the file (so the tunnel only
+ * ever gets its bounded requests), or the link itself when the cache can't be used. `tag`: tell the tunnel what each
+ * request is for (only when reading the link itself; the cache tags its own).
+ */
+export function attachSaved(p: Playing, from: string, tag = false) {
+  resumeService().attach(p.id, from, {}, tag)
+  p.waiting = false
 }
 
 /** Where the viewer is. A converted file's progress comes from its converter (what FFmpeg has read). */
