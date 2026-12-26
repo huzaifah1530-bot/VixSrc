@@ -6,6 +6,8 @@ enum AppTab: Hashable {
     case home
     case anime
     case favorites
+    /// Shown once something is downloaded.
+    case downloads
     case settings
 }
 

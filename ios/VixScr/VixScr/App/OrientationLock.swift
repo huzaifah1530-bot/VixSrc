@@ -98,4 +98,14 @@ final class VelaAppDelegate: NSObject, UIApplicationDelegate {
         // UIKit calls this on the main thread.
         MainActor.assumeIsolated { OrientationLock.mask }
     }
+
+    /// Downloads finished pieces while the app was away: iOS relaunches it for the session's events.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == OfflineSessionDelegate.identifier else { completionHandler(); return }
+        MainActor.assumeIsolated {
+            OfflineStore.shared.backgroundCompletion = completionHandler
+            OfflineStore.shared.start()
+        }
+    }
 }

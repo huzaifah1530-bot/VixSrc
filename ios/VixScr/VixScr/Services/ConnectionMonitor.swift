@@ -11,7 +11,10 @@ final class ConnectionMonitor: @unchecked Sendable {
     private let queue = DispatchQueue(label: "vela.connection.monitor")
     private let lock = NSLock()
     private var latest: ConnectionKind = .cellular
+    private var online = true
     private var started = false
+    /// Posted when the phone gets or loses a connection.
+    static let changed = Notification.Name("vela.connectionChanged")
 
     func start() {
         lock.lock()
@@ -22,9 +25,13 @@ final class ConnectionMonitor: @unchecked Sendable {
         monitor.pathUpdateHandler = { [weak self] path in
             let kind: ConnectionKind = path.isConstrained ? .lowData
                 : (path.isExpensive || path.usesInterfaceType(.cellular)) ? .cellular : .wifi
+            let satisfied = path.status == .satisfied
             self?.lock.lock()
             self?.latest = kind
+            let was = self?.online
+            self?.online = satisfied
             self?.lock.unlock()
+            if was != satisfied { NotificationCenter.default.post(name: ConnectionMonitor.changed, object: nil) }
         }
         monitor.start(queue: queue)
     }
@@ -34,6 +41,14 @@ final class ConnectionMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return latest
+    }
+
+    /// Whether there is any connection at all (`kind` says what sort it would be).
+    var isOnline: Bool {
+        start()
+        lock.lock()
+        defer { lock.unlock() }
+        return online
     }
 }
 
