@@ -24,7 +24,7 @@ import { findThirdParty, thirdPartyChoices, thirdPartyTracks, type ThirdPartyCan
 import { ffmpegDir, planPlayback, probe } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux } from '../media/remux'
 import { artUrl, captionUrl, startOfflineServer, streamUrl, subUrl, videoUrl } from './server'
-import { downloadStream, streamComplete, StreamError, type StreamTarget } from './hls'
+import { downloadStream, RateLimited, retryAfter, streamComplete, StreamError, type StreamTarget } from './hls'
 import { resolveStreams } from '../resolvers/streams'
 import * as animeSite from '../resolvers/animekai'
 
@@ -310,6 +310,13 @@ class Transfer {
       } catch (err) {
         if (this.stop.signal.aborted) break
         if (err instanceof Fatal) { this.set('failed', err.message); return }
+        // Too many requests: wait as long as the server asks (10 s at least), then carry on. Not a failure.
+        if (err instanceof RateLimited) {
+          this.set('waiting', `The server asked to slow down. Carrying on in ${Math.round(err.ms / 1000)} s…`)
+          await sleep(err.ms, this.stop.signal)
+          if (!this.stop.signal.aborted) this.set('downloading')
+          continue
+        }
         // A request that got some of the file before it dropped: carry on at once.
         if ((s.stream ? s.bytes : fileSize(partPath(s))) > before) { failures = 0; relinks = 0; continue }
         if ((err as { relink?: boolean }).relink) {
@@ -342,6 +349,10 @@ class Transfer {
         this.note(p.bytes)
         saveSoon()
         changed()
+      }, ms => {
+        // A 429: the segments wait (10 s at least) and carry on by themselves, with one fewer fetching at once.
+        this.set('waiting', `${recipe.server} asked to slow down. Carrying on in ${Math.round(ms / 1000)} s…`)
+        setTimeout(() => { if (s.state === 'waiting' && !this.stop.signal.aborted) this.set('downloading') }, ms)
       })
       if (this.stop.signal.aborted) return false
       writeFileSync(join(streamDir(s.id), 'bytes'), String(result.bytes))
@@ -396,6 +407,7 @@ class Transfer {
         },
         signal: request.signal
       }).catch(err => { throw request.signal.aborted && !this.stop.signal.aborted ? new Error('Real-Debrid stopped sending.') : err })
+      if (res.status === 429) { res.body?.cancel().catch(() => {}); throw new RateLimited(retryAfter(res)) }
       if (res.status === 404 || res.status === 410) { res.body?.cancel().catch(() => {}); throw Object.assign(new Error('The link expired.'), { relink: true }) }
       if (res.status === 401 || res.status === 403) {
         const body = await res.json().catch(() => null) as { error?: { message?: unknown } } | null

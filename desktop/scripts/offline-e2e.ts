@@ -263,6 +263,9 @@ async function main() {
   // One segment is cut halfway once: it must carry on from what it got (a Range), not start again.
   let cutOnce = true
   const segmentRanges: string[] = []
+  // seg012 answers 429 the first time: everything waits 10 s, then carries on.
+  let limited = 0
+  const seg12: number[] = []
   const hls = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://x')
     if (u.pathname === '/master.m3u8') {
@@ -278,6 +281,10 @@ async function main() {
     const seg = /^\/(seg\d+\.ts)$/.exec(u.pathname)
     if (seg && existsSync(join(hlsDir, seg[1]))) {
       const body = readFileSync(join(hlsDir, seg[1]))
+      if (seg[1] === 'seg012.ts') {
+        seg12.push(Date.now())
+        if (limited++ === 0) { res.writeHead(429, { 'Retry-After': '1' }).end(); return }
+      }
       const r = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
       if (seg[1] === 'seg005.ts') segmentRanges.push(String(req.headers.range ?? ''))
       if (seg[1] === 'seg005.ts' && cutOnce && !r) {
@@ -309,6 +316,7 @@ async function main() {
   const streamDone = find(st.id)!
   check(streamDone.state === 'done', 'a stream-only server’s stream is saved', streamDone.error ?? `${segments} segments`)
   check(refused > 0 && served >= segments, 'when its addresses expire halfway it finds the stream again and carries on', `${refused} refused, ${served} segments served`)
+  check(seg12.length >= 2 && seg12[1] - seg12[0] >= 9_500, 'a 429 waits 10 seconds, then carries on by itself', seg12.length >= 2 ? `asked again after ${((seg12[1] - seg12[0]) / 1000).toFixed(1)} s` : `${seg12.length} request(s)`)
   check(segmentRanges.length >= 2 && /^bytes=\d+-$/.test(segmentRanges[1]), 'a segment cut halfway carries on from what it got', segmentRanges.join(' then '))
   const savedSeg = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'v1-s5.ts'))
   check(sha(savedSeg) === sha(readFileSync(join(hlsDir, 'seg005.ts'))), 'and comes out the same, byte for byte')

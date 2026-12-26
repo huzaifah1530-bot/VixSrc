@@ -20,6 +20,17 @@ const FETCH_TIMEOUT_MS = 30_000
 
 export class ExpiredError extends Error {}
 export class StreamError extends Error {}
+/** The server said too many requests (429): wait `ms`, then carry on. Never counted as a failure. */
+export class RateLimited extends Error {
+  constructor(readonly ms: number) { super('The server asked to slow down.') }
+}
+
+/** How long a 429 asks to wait: its Retry-After (seconds or a date), and never less than 10 seconds. */
+export function retryAfter(res: Response): number {
+  const raw = res.headers.get('retry-after') ?? ''
+  const seconds = /^\d+$/.test(raw.trim()) ? Number(raw) : Number.isFinite(Date.parse(raw)) ? (Date.parse(raw) - Date.now()) / 1000 : 0
+  return Math.min(5 * 60_000, Math.max(10_000, seconds * 1000))
+}
 
 interface Plan {
   /** Every file to fetch, by local name. */
@@ -33,6 +44,7 @@ const hasFile = (path: string) => { try { return statSync(path).size > 0 } catch
 
 async function fetchText(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<string> {
   const res = await fetch(url, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) })
+  if (res.status === 429) { res.body?.cancel().catch(() => {}); throw new RateLimited(retryAfter(res)) }
   if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) throw new ExpiredError(`The stream answered HTTP ${res.status}.`)
   if (!res.ok) throw new Error(`The stream answered HTTP ${res.status}.`)
   return res.text()
@@ -92,11 +104,16 @@ export interface HlsProgress { done: number; total: number; bytes: number; estim
  * expire); it is asked once at the start and again whenever the host refuses an old address.
  */
 export async function downloadStream(folder: string, resolve: () => Promise<StreamTarget>, signal: AbortSignal,
-  progress: (p: HlsProgress) => void): Promise<HlsProgress> {
+  progress: (p: HlsProgress) => void, onWait?: (ms: number) => void): Promise<HlsProgress> {
   let relinks = 0
   for (;;) {
     const target = await resolve()
-    const plan = await planStream(target, folder, signal)
+    let plan: Plan
+    try { plan = await planStream(target, folder, signal) } catch (err) {
+      // Too many requests while reading the playlists: wait, then try again.
+      if (err instanceof RateLimited) { await pause(err.ms, signal); if (signal.aborted) return { done: 0, total: 0, bytes: 0, estimate: 0, seconds: 0 }; continue }
+      throw err
+    }
     const total = plan.files.length
     let bytes = 0
     let done = 0
@@ -108,19 +125,32 @@ export async function downloadStream(folder: string, resolve: () => Promise<Stre
     const report = () => progress({ done, total, bytes, estimate: plan.estimate, seconds: plan.seconds })
     report()
     let expired = false
-    const worker = async () => {
+    // A 429 makes every worker wait until `holdUntil`, and leaves one fewer of them fetching from then on.
+    let holdUntil = 0
+    let parallel = PARALLEL
+    const worker = async (n: number) => {
       for (let f = left.shift(); f && !expired && !signal.aborted; f = left.shift()) {
+        if (holdUntil > Date.now()) await pause(holdUntil - Date.now(), signal)
+        if (n >= parallel) { left.unshift(f); return }
         const path = join(folder, f.name)
-        const size = await fetchFile(f.url, path, target.headers, signal, n => { bytes += n; report() }).catch(err => {
+        const size = await fetchFile(f.url, path, target.headers, signal, k => { bytes += k; report() }).catch(err => {
           if (err instanceof ExpiredError) { expired = true; return null }
+          if (err instanceof RateLimited) {
+            holdUntil = Math.max(holdUntil, Date.now() + err.ms)
+            parallel = Math.max(1, parallel - 1)
+            onWait?.(err.ms)
+            left.unshift(f!)
+            return 'again' as const
+          }
           throw err
         })
+        if (size === 'again') continue
         if (size === null || signal.aborted) return
         done++
         report()
       }
     }
-    await Promise.all(Array.from({ length: PARALLEL }, worker))
+    await Promise.all(Array.from({ length: PARALLEL }, (_, n) => worker(n)))
     if (signal.aborted) return { done, total, bytes, estimate: plan.estimate, seconds: plan.seconds }
     if (!expired) {
       writeFileSync(join(folder, 'complete'), String(Date.now()))
@@ -148,6 +178,7 @@ async function fetchFile(url: string, path: string, headers: Record<string, stri
       const stall = new AbortController()
       let timer = setTimeout(() => stall.abort(), FETCH_TIMEOUT_MS)
       const res = await fetch(url, { headers: { ...headers, ...(have > 0 ? { Range: `bytes=${have}-` } : {}) }, signal: AbortSignal.any([signal, stall.signal]) })
+      if (res.status === 429) { res.body?.cancel().catch(() => {}); clearTimeout(timer); throw new RateLimited(retryAfter(res)) }
       if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) { res.body?.cancel().catch(() => {}); clearTimeout(timer); throw new ExpiredError(`HTTP ${res.status}`) }
       // The part on disk is the whole file already (a fetch stopped just before it was renamed).
       if (res.status === 416 && have > 0) { res.body?.cancel().catch(() => {}); clearTimeout(timer); await rename(part, path); return have }
@@ -174,13 +205,18 @@ async function fetchFile(url: string, path: string, headers: Record<string, stri
       await rename(part, path)
       return size
     } catch (err) {
-      if (err instanceof ExpiredError || signal.aborted) throw err
+      if (err instanceof ExpiredError || err instanceof RateLimited || signal.aborted) throw err
       last = err
       await new Promise(r => setTimeout(r, 1000 * (attempt + 1)))
     }
   }
   throw last instanceof Error ? last : new Error('The stream stopped sending.')
 }
+
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+  const t = setTimeout(resolve, ms)
+  signal.addEventListener('abort', () => { clearTimeout(t); resolve() }, { once: true })
+})
 
 /** The saved stream is complete and can play. */
 export const streamComplete = (folder: string) => existsSync(join(folder, 'complete')) && existsSync(join(folder, MASTER_NAME))

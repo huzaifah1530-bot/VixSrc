@@ -142,6 +142,10 @@ final class OfflineStore {
     private static let piecesInBackground = 64
     /// The app is away (or iOS launched it in the background for the session's events).
     @ObservationIgnored private var inBackground = false
+    /// After a 429 (too many requests): nothing more goes out for that download until this time, and from then on it
+    /// fetches fewer at once.
+    @ObservationIgnored private var holdUntil: [String: Date] = [:]
+    @ObservationIgnored private var limit: [String: Int] = [:]
     private static let maxActive = 2
     private static let backoff: [UInt64] = [2, 5, 10, 20, 30, 60]
     private static let maxFailures = 8
@@ -540,7 +544,7 @@ final class OfflineStore {
     }
 
     private func next(_ id: String) async {
-        guard let d = download(id), d.state == .downloading else { return }
+        guard let d = download(id), d.state == .downloading, (holdUntil[id] ?? .distantPast) <= Date() else { return }
         if d.stream != nil { await nextSegments(id) } else { await nextPieces(id) }
     }
 
@@ -644,7 +648,8 @@ final class OfflineStore {
         let have = d.bytes
         if d.total > 0, have >= d.total { finish(id); return }
         var onTheWay = pieces[id] ?? []
-        let atOnce = inBackground ? Self.piecesInBackground : Self.piecesAtOnce
+        // After a 429 it stays at its lowered count, in the background too.
+        let atOnce = limit[id] ?? (inBackground ? Self.piecesInBackground : Self.piecesAtOnce)
         guard onTheWay.count < atOnce else { return }
         do {
             var link = links[id]
@@ -728,12 +733,46 @@ final class OfflineStore {
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 429 { throw Limited(seconds: waitFor(response as? HTTPURLResponse)) }
         if [401, 403, 404, 410].contains(status) { throw Expired() }
         guard (200..<300).contains(status) else { throw UserFacingError("The stream answered HTTP \(status).") }
         return String(decoding: data, as: UTF8.self)
     }
 
     private struct Expired: Error {}
+    /// A 429 while reading the stream's playlists.
+    private struct Limited: Error { let seconds: Double }
+
+    /// Retry-After, in seconds (a number or a date), and never less than 10.
+    nonisolated static func waitFor(_ response: HTTPURLResponse?) -> Double {
+        let raw = response?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) ?? ""
+        var seconds = Double(raw) ?? 0
+        if seconds == 0, !raw.isEmpty {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            if let date = f.date(from: raw) { seconds = date.timeIntervalSinceNow }
+        }
+        return min(300, max(10, seconds))
+    }
+
+    /// Too many requests: everything of this download waits (10 s at least), fetches one fewer at once from then on,
+    /// and carries on by itself. Never counted as a failure.
+    private func hold(_ id: String, seconds: Double) {
+        let until = Date().addingTimeInterval(seconds)
+        let first = (holdUntil[id] ?? .distantPast) <= Date()
+        holdUntil[id] = max(holdUntil[id] ?? until, until)
+        limit[id] = max(1, (limit[id] ?? (download(id)?.stream != nil ? Self.segmentsAtOnce : Self.piecesAtOnce)) - 1)
+        guard first, download(id)?.state == .downloading else { return }
+        set(id, .waiting, error: "The server asked to slow down. Carrying on in \(Int(seconds)) s…")
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let d = self.download(id), d.state == .waiting else { return }
+            self.holdUntil[id] = nil
+            self.set(id, .downloading)
+            await self.next(id)
+        }
+    }
 
     /// Segment names FFmpeg's HLS reader accepts; anything else (some hosts disguise segments as pictures) is saved as .ts.
     private static let segmentExtensions: Set<String> = ["ts", "m4s", "mp4", "m4v", "m4a", "aac", "mp3", "vtt", "webvtt", "key"]
@@ -818,6 +857,10 @@ final class OfflineStore {
                 planning.remove(id)
                 failed(id, UserFacingError("The server refused the stream."))
                 return
+            } catch let limited as Limited {
+                planning.remove(id)
+                hold(id, seconds: limited.seconds)
+                return
             } catch {
                 planning.remove(id)
                 failed(id, error)
@@ -832,7 +875,8 @@ final class OfflineStore {
             completed(id)
             return
         }
-        while inBackground || work.onTheWay.count < Self.segmentsAtOnce, !work.missing.isEmpty {
+        let atOnce = limit[id] ?? (inBackground ? Int.max : Self.segmentsAtOnce)
+        while work.onTheWay.count < atOnce, !work.missing.isEmpty {
             let ref = work.missing.removeFirst()
             let key = "\(id)/\(ref.name)"
             let task: URLSessionDownloadTask
@@ -875,6 +919,8 @@ final class OfflineStore {
         case pastEnd(total: Int64)
         /// It stopped partway; `resume` carries on from what arrived.
         case stopped(String, resume: Data?)
+        /// Too many requests (429): wait this long, then ask again.
+        case limited(seconds: Double)
     }
 
     func finished(_ job: OfflineSessionDelegate.Job, result: TransferResult) {
@@ -919,6 +965,10 @@ final class OfflineStore {
                 requeue(id, name)
             }
             failed(id, UserFacingError(message))
+            return
+        case .limited(let seconds):
+            if case .segment(_, let name) = job { requeue(id, name) }
+            hold(id, seconds: seconds)
             return
         }
         guard let now = download(id), now.state == .downloading else {
@@ -989,6 +1039,7 @@ final class OfflineStore {
     /// Carries on with a paused download, or tries a failed one again.
     func resume(_ id: String) {
         guard let d = download(id), d.state == .paused || d.state == .failed else { return }
+        holdUntil[id] = nil
         failures[id] = nil
         relinks[id] = nil
         set(id, .queued)
@@ -1120,6 +1171,8 @@ final class OfflineSessionDelegate: NSObject, URLSessionDownloadDelegate, @unche
                 do { try fm.moveItem(at: location, to: target); report(job, .saved(total: size)) } catch { report(job, .refused("The download couldn’t be saved.")) }
             case 200:
                 report(job, .wrongPart)
+            case 429:
+                report(job, .limited(seconds: OfflineStore.waitFor(http)))
             case 404, 410:
                 report(job, .relink)
             case 401, 403:
@@ -1140,6 +1193,8 @@ final class OfflineSessionDelegate: NSObject, URLSessionDownloadDelegate, @unche
                 do { try fm.moveItem(at: location, to: target); report(job, .saved(total: 0)) } catch {
                     report(job, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
                 }
+            case 429:
+                report(job, .limited(seconds: OfflineStore.waitFor(http)))
             case 401, 403, 404, 410:
                 report(job, .relink)
             default:
