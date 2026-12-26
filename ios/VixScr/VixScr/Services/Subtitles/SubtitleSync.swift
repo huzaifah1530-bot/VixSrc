@@ -1,31 +1,37 @@
 import Foundation
 
 /// Automatic timing for a third-party subtitle (SubDL, OpenSubtitles) on a Torrentio file: finds the offset and
-/// speed (`SubtitleAligner`) that line its lines up with the playing file, as the viewer watches.
+/// speed (`SubtitleAligner`) that line its lines up with the playing file, as the viewer watches. Works like the
+/// desktop app's subtitles/sync.ts, except that it only hears what plays.
 ///
 /// It listens only to the Apple player's local stream (the file repackaged on this phone, read through
-/// `HLSAudioFeed`), so nothing is downloaded twice; files mpv plays aren't lined up. That means it hears the file
-/// as it plays: the two minutes from where the viewer turned the track on give the offset, and later minutes, a
-/// few minutes apart, show whether the subtitle runs at another speed (made for another frame rate) and correct
-/// both together.
-/// Where the Apple player has read the file's own subtitle track there, its lines stand in for the sound.
+/// `HLSAudioFeed`), so nothing is downloaded twice; files mpv plays aren't lined up. Wherever the viewer is, the
+/// two minutes from there are heard; this happens again whenever they're five minutes from every pair heard so
+/// far (they seek, or watch on), so a jump from 40:00 to 5:00 is checked at 5:00 too. Every minute heard is lined
+/// up together: minutes far apart show whether the subtitle runs at another speed (made for another frame rate),
+/// and minutes that agree among themselves but not with the rest (a subtitle made for a different cut) get their
+/// own timing for the lines nearest them. Where the Apple player has read the file's own subtitle track, its
+/// lines stand in for the sound.
 @MainActor
 final class SubtitleSync {
     enum Status: Equatable, Sendable {
-        /// Listening to the first minutes.
+        /// Listening, with no timing yet.
         case listening
-        /// Lined up: lines show `shift` seconds later than the file had them at the start (negative: earlier),
-        /// and `speed` says why their speed changed (nil at the same speed).
-        case synced(shift: Double, speed: String?, via: SubtitleAligner.Window.Kind)
-        /// Listened, but nothing matched clearly: the lines play as downloaded.
+        /// Lined up where the viewer is: lines show `shift` seconds later than the file had them at the start
+        /// (negative: earlier); `speed` says why their speed changed (nil at the same speed); `parts` is how many
+        /// timings the subtitle is split into (more than one: made for a different cut).
+        case synced(shift: Double, speed: String?, via: SubtitleAligner.Window.Kind, parts: Int)
+        /// Listened where the viewer is, and nothing matched clearly: the lines play as downloaded.
         case unsure
     }
 
     /// Seconds of each stretch listened to.
     static let windowSeconds = 60.0
-    /// Later stretches start this long after the previous one.
-    private static let spacing = 180.0
-    private static let maxWindows = 8
+    /// A pair is heard where the viewer is when they're this far from every pair so far…
+    private static let verifySeconds = 300.0
+    /// …or this far, where the subtitle is split into parts or a minute heard nearby fitted nothing.
+    private static let verifyCutSeconds = 120.0
+    private static let maxPairs = 16
     /// Largest offset looked for, either way.
     private static let maxShift = 300.0
     /// A stretch of the file's own subtitle track needs this many lines to stand in for its sound.
@@ -33,22 +39,25 @@ final class SubtitleSync {
 
     let levels = SpeechLevels()
     private(set) var status: Status = .listening
-    private(set) var alignment: SubtitleAligner.Alignment?
+    private(set) var anchors: [SubtitleAligner.Anchor] = []
     private let cues: [SubtitleAligner.Span]
     private let videoFps: () -> Double?
     private let ownLines: (() -> [SubtitleCue])?
-    private let onChange: (SubtitleAligner.Alignment?, Status) -> Void
+    private let onChange: ([SubtitleAligner.Anchor], Status) -> Void
     private let name: String
-    /// Stretches planned (start times), and the ones heard, in the order heard.
-    private var planned: [Double] = []
-    private var heard: [SubtitleAligner.Window] = []
-    private var abandoned: Set<Double> = []
+    /// Pairs of window starts planned where the viewer was, and the windows heard.
+    private var pairs: [[Double]] = []
+    private var heard: [Double: SubtitleAligner.Window] = [:]
+    /// Windows with enough lines to say anything (the rest are music or quiet), from the last alignment.
+    private var voting: Set<Double> = []
     private var analysing = false
+    private var again = false
     private var stopped = false
+    private var playhead = 0.0
 
     /// `ownLines`: lines of the file's own (full, English) subtitle track read so far, when there is one.
     init(cues: [SubtitleCue], name: String, videoFps: @escaping () -> Double?, ownLines: (() -> [SubtitleCue])?,
-         onChange: @escaping (SubtitleAligner.Alignment?, Status) -> Void) {
+         onChange: @escaping ([SubtitleAligner.Anchor], Status) -> Void) {
         self.cues = cues.map { SubtitleAligner.Span(start: $0.start, end: $0.end) }
         self.name = name
         self.videoFps = videoFps
@@ -56,49 +65,55 @@ final class SubtitleSync {
         self.onChange = onChange
     }
 
-    /// Whether a planned stretch is still waiting for its sound (sources can rest otherwise).
-    var needsSound: Bool { !stopped && planned.contains { !isHeard($0) && !abandoned.contains($0) } }
+    /// The pair being heard where the viewer is, if any.
+    private var current: [Double]? {
+        let spacing = spacing(at: playhead)
+        return pairs.first { abs($0[0] - playhead) < spacing }
+    }
 
-    /// No more listening is planned: everything that will be heard has been.
-    var isFinished: Bool { stopped || (planned.count >= Self.maxWindows && !needsSound) }
+    /// Whether the pair where the viewer is still has minutes to hear (the sound reader can rest otherwise).
+    var needsSound: Bool { !stopped && (current?.contains { heard[$0] == nil } ?? false) }
+
+    /// No more listening will be planned.
+    var isFinished: Bool { stopped || (pairs.count >= Self.maxPairs && !needsSound) }
 
     func stop() { stopped = true }
 
     /// Called every couple of seconds with where playback is.
     func tick(playhead: Double, duration: Double) {
-        guard !stopped, cues.count >= 5, playhead.isFinite, duration > Self.windowSeconds else { return }
+        guard !stopped, cues.count >= 5, playhead.isFinite, duration > 2 * Self.windowSeconds else { return }
+        self.playhead = playhead
         plan(playhead: playhead, duration: duration)
-        levels.wanted = planned.filter { !isHeard($0) && !abandoned.contains($0) }.map { ($0, $0 + Self.windowSeconds) }
+        let listening = current?.filter { heard[$0] == nil } ?? []
+        levels.wanted = listening.map { ($0, $0 + Self.windowSeconds) }
         var added = false
-        for start in planned where !isHeard(start) && !abandoned.contains(start) {
-            if let window = window(at: start) {
-                heard.append(window)
-                added = true
-                RemuxLog.shared.add(String(format: "caption timing: heard %.0f–%.0f s (%@) for %@", start, start + Self.windowSeconds, window.kind.rawValue, name))
-            } else if playhead > start + Self.windowSeconds + 30 {
-                // The viewer moved on (or skipped) before it was all heard.
-                abandoned.insert(start)
-            }
+        for start in listening {
+            guard let window = window(at: start) else { continue }
+            heard[start] = window
+            added = true
+            RemuxLog.shared.add(String(format: "caption timing: heard %.0f–%.0f s (%@) for %@", start, start + Self.windowSeconds, window.kind.rawValue, name))
         }
         levels.prune()
-        if added { analyse() }
+        if added { analyse() } else { report() }
     }
 
-    private func isHeard(_ start: Double) -> Bool { heard.contains { $0.start == start } }
-
-    /// Plans the stretches to listen to: the two minutes from where the viewer first is, then one every few
-    /// minutes from wherever they are then.
-    private func plan(playhead: Double, duration: Double) {
-        guard planned.count < Self.maxWindows else { return }
-        let start = min(max(0, playhead.rounded(.down)), (duration - Self.windowSeconds).rounded(.down))
-        if planned.isEmpty {
-            planned = [start]
-            if start + 2 * Self.windowSeconds <= duration { planned.append(start + Self.windowSeconds) }
-            return
+    /// How far apart pairs are heard around `at`: closer together where the subtitle is split into parts, or
+    /// where a minute heard nearby has lines no timing explains (maybe a cut, which needs a third minute).
+    private func spacing(at: Double) -> Double {
+        if anchors.count > 1 { return Self.verifyCutSeconds }
+        let complete = pairs.filter { $0.allSatisfy { heard[$0] != nil } }
+        guard let nearest = complete.min(by: { abs($0[0] - at) < abs($1[0] - at) }), abs(nearest[0] - at) < Self.verifySeconds else {
+            return Self.verifySeconds
         }
-        // Wait for what's planned before planning more, and keep stretches apart.
-        guard !needsSound, planned.allSatisfy({ abs($0 - start) >= Self.spacing }) else { return }
-        planned.append(start)
+        let explained = Set(anchors.flatMap(\.windows))
+        return nearest.contains { voting.contains($0) && !explained.contains($0) } ? Self.verifyCutSeconds : Self.verifySeconds
+    }
+
+    /// A pair from where the viewer is, unless one is near already.
+    private func plan(playhead: Double, duration: Double) {
+        guard pairs.count < Self.maxPairs, current == nil else { return }
+        let first = min(max(0, playhead.rounded(.down)), (duration - 2 * Self.windowSeconds).rounded(.down))
+        pairs.append([first, first + Self.windowSeconds])
     }
 
     /// The stretch from `start`, once all of it has been heard.
@@ -115,39 +130,58 @@ final class SubtitleSync {
     }
 
     private func analyse() {
-        guard !analysing, heard.count >= 2 else { return }
+        guard !analysing else { again = true; return }
+        guard heard.count >= 2 else { report(); return }
         analysing = true
-        let windows = heard
+        let windows = heard.values.sorted { $0.start < $1.start }
         let cues = cues
         let fps = videoFps()
-        // Minutes side by side show the offset; the speed needs minutes far apart.
-        let span = (windows.map(\.start).max() ?? 0) - (windows.map(\.start).min() ?? 0)
-        let ratios = span < Self.spacing ? [SubtitleAligner.ratios[0]] : SubtitleAligner.ratios
         let maxShift = Self.maxShift
         Task.detached(priority: .utility) { [weak self] in
-            let found = SubtitleAligner.align(windows, cues: cues, maxShift: maxShift, ratios: ratios, videoFps: fps)
+            let found = SubtitleAligner.anchors(windows, cues: cues, maxShift: maxShift, videoFps: fps)
             await self?.finish(found, windows: windows)
         }
     }
 
-    private func finish(_ found: SubtitleAligner.Alignment?, windows: [SubtitleAligner.Window]) {
+    private func finish(_ found: (global: SubtitleAligner.Alignment?, anchors: [SubtitleAligner.Anchor]), windows: [SubtitleAligner.Window]) {
         analysing = false
         guard !stopped else { return }
-        let detail = found.map {
+        let detail = found.global.map {
             String(format: "scale %.6f, offset %.3f s (%@), confidence %.1f, margin %.2f, %d of %d minutes agree",
                    $0.scale, $0.offset, $0.label, $0.confidence, $0.margin, $0.agree, $0.windowOffsets.count)
         } ?? "nothing to compare"
-        RemuxLog.shared.add("caption timing for \(name) over \(windows.count) minutes: \(detail)\(found?.isAcceptable == true ? " (used)" : "")")
-        if let found, found.isAcceptable {
-            alignment = found
-            let via: SubtitleAligner.Window.Kind = windows.allSatisfy { $0.kind == .subtitles } ? .subtitles : .speech
-            status = .synced(shift: -found.offset / found.scale, speed: found.scale == 1 ? nil : found.label, via: via)
-        } else if alignment == nil, isFinished || heard.count >= 4 {
-            status = .unsure
+        let parts = found.anchors.map { String(format: "%.3f s%@", $0.offset, $0.local ? " (part)" : "") }.joined(separator: ", ")
+        RemuxLog.shared.add("caption timing for \(name) over \(windows.count) minutes: \(detail); timings: \(parts.isEmpty ? "none" : parts)")
+        anchors = found.anchors
+        voting = Set(found.global?.windowStarts ?? [])
+        report(force: true)
+        if again { again = false; analyse() }
+    }
+
+    /// Works out the status where the viewer is, and tells the player when it or the timings changed.
+    private func report(force: Bool = false) {
+        let new: Status
+        if let a = nearestAnchor(to: playhead) {
+            let via: SubtitleAligner.Window.Kind = a.windows.allSatisfy { heard[$0]?.kind == .subtitles } ? .subtitles : .speech
+            new = .synced(shift: -a.offset / a.scale, speed: a.scale == 1 ? nil : a.label, via: via, parts: anchors.count)
+        } else {
+            new = analysing || needsSound || heard.isEmpty ? .listening : .unsure
         }
-        onChange(alignment, status)
-        // More was heard while this ran.
-        if heard.count > windows.count { analyse() }
+        guard force || new != status else { return }
+        status = new
+        onChange(anchors, status)
+    }
+
+    /// The timing in effect at video time `at`: the one whose windows are nearest.
+    private func nearestAnchor(to at: Double) -> SubtitleAligner.Anchor? {
+        var best: SubtitleAligner.Anchor?, distance = Double.infinity
+        for a in anchors {
+            for w in a.windows {
+                let d = at < w ? w - at : at > w + Self.windowSeconds ? at - w - Self.windowSeconds : 0
+                if d < distance { best = a; distance = d }
+            }
+        }
+        return best
     }
 
     /// A Torrentio file the Apple player plays, repackaged on this phone (set by the view model): the sound
@@ -159,11 +193,12 @@ final class SubtitleSync {
         let ownLines: (() -> [SubtitleCue])?
     }
 
-    /// `cues` moved to the playing file's time by `alignment`.
-    static func retimed(_ cues: [SubtitleCue], by alignment: SubtitleAligner.Alignment?) -> [SubtitleCue] {
-        guard let alignment else { return cues }
+    /// `cues`, each moved to the playing file's time by its timing (as they are without one).
+    static func retimed(_ cues: [SubtitleCue], by anchors: [SubtitleAligner.Anchor]) -> [SubtitleCue] {
+        guard !anchors.isEmpty else { return cues }
         return cues.compactMap { cue in
-            let start = alignment.videoTime(cue.start), end = alignment.videoTime(cue.end)
+            guard let a = SubtitleAligner.anchor(for: cue.start, in: anchors, length: windowSeconds) else { return cue }
+            let start = a.videoTime(cue.start), end = a.videoTime(cue.end)
             return end > 0 ? SubtitleCue(start: max(0, start), end: end, text: cue.text) : nil
         }
     }

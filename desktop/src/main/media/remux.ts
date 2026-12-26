@@ -28,7 +28,7 @@ import { lastCueStart, mergeCueBlocks, vttFile } from './cues'
 import { ffmpegBin, ffmpegDir, type PlaybackPlan, type ProbeStream } from './ffmpeg'
 import { keyframeTimes } from './keyframes'
 import { mediaLog } from './log'
-import { stopSyncExcept } from '../subtitles/sync'
+import { stopSyncExcept, type PlayView } from '../subtitles/sync'
 
 /** Segments are at least this long, cut on the next keyframe. */
 const TARGET_SEGMENT = 4
@@ -454,11 +454,11 @@ class RemoteSubtitle {
   readonly id = randomBytes(9).toString('base64url')
   private loading: Promise<string> | null = null
   disposed = false
-  constructor(readonly file: string, private load: () => Promise<string>, private retime?: (raw: string, at: number) => string) {}
-  async text(at: number): Promise<string> {
+  constructor(readonly file: string, private load: () => Promise<string>, private retime?: (raw: string, view: PlayView) => string) {}
+  async text(view: PlayView): Promise<string> {
     this.loading ??= this.load().catch(err => { this.loading = null; throw err })
     const raw = await this.loading
-    return this.retime ? this.retime(raw, at) : raw
+    return this.retime ? this.retime(raw, view) : raw
   }
   dispose() { this.disposed = true }
 }
@@ -495,7 +495,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     let body: string
     try {
       body = source instanceof DirectSubtitle ? source.text(at, query.get('paused') === '1')
-        : source instanceof RemoteSubtitle ? await source.text(at)
+        : source instanceof RemoteSubtitle
+          ? await source.text({ at, ahead: Math.max(0, Number(query.get('ahead')) || 0), behind: Math.max(0, Number(query.get('behind')) || 0) })
           : source.text()
     } catch { res.writeHead(502).end(); return }
     if (res.destroyed) return
@@ -657,7 +658,7 @@ export async function embeddedSubtitles(file: string, url: string, plan: Playbac
  * returns SRT or WebVTT text). Tied to the playing file `file`. `retime`
  * gets the downloaded text and the viewer's position on every request.
  */
-export async function remoteSubtitle(file: string, load: () => Promise<string>, retime?: (raw: string, at: number) => string): Promise<string> {
+export async function remoteSubtitle(file: string, load: () => Promise<string>, retime?: (raw: string, view: PlayView) => string): Promise<string> {
   await ensureServer()
   const sub = new RemoteSubtitle(file, load, retime)
   subtitles.set(sub.id, sub)

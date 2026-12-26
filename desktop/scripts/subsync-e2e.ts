@@ -18,7 +18,7 @@ import { configureCache, openCached, releaseCached, stopCache } from '../src/mai
 import { ffmpegBin, ffmpegDir, planPlayback, probe } from '../src/main/media/ffmpeg'
 import { setMediaLogQuiet } from '../src/main/media/log'
 import { stopRemux } from '../src/main/media/remux'
-import { parseCues, stopSyncExcept, SYNC_NOTE, trackSync, type SyncSource } from '../src/main/subtitles/sync'
+import { parseCues, stopSyncExcept, SYNC_NOTE, SYNC_PENDING, SYNC_UNSURE, trackSync, type PlayView, type SyncSource } from '../src/main/subtitles/sync'
 setMediaLogQuiet(!process.env.VELA_E2E_LOG)
 
 const FILM = 'https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov'
@@ -85,11 +85,20 @@ function moved(srt: string, scale: number, offset: number): string {
 }
 
 /** Asks for the track the way the player does (every 3 s while it says it's incomplete) until it's final. */
-async function settle(render: (raw: string, at: number) => string, raw: string, at = 0): Promise<{ vtt: string; seconds: number }> {
+/**
+ * Asks for the track the way the player does, from `view`, until it has stopped listening and hasn't changed
+ * for 3 s (the far windows may still improve a timing found from the first two). `seconds`: until the first
+ * timing (or the end).
+ */
+async function settle(render: (raw: string, view: PlayView) => string, raw: string, view: PlayView, then?: PlayView): Promise<{ vtt: string; seconds: number }> {
   const began = Date.now()
-  for (;;) {
-    const vtt = render(raw, at)
-    if (!vtt.includes('NOTE vela-incomplete')) return { vtt, seconds: (Date.now() - began) / 1000 }
+  let last = '', since = Date.now(), first: number | null = null
+  // `then`: where the viewer is from the second ask on (they watch on from `view`).
+  for (let n = 0; ; n++) {
+    const vtt = render(raw, n > 0 && then ? then : view)
+    if (first === null && vtt.includes(`${SYNC_NOTE} `)) first = (Date.now() - began) / 1000
+    if (vtt !== last) { last = vtt; since = Date.now() }
+    if (!vtt.includes(SYNC_PENDING) && Date.now() - since > 3000) return { vtt, seconds: first ?? (Date.now() - began) / 1000 }
     assert.ok(Date.now() - began < 180_000, 'never finished')
     await sleep(250)
   }
@@ -134,11 +143,45 @@ async function main() {
     const via = track ? 'subtitles' : 'speech'
     const beforeSync = total(up.sent)
 
+    if (!track) {
+      await test('a slow connection: nothing the player hasn’t downloaded is read', async () => {
+        const before = total(up.sent)
+        const render = trackSync(source, 'slow')
+        // 5 s buffered at 5:00: neither the two minutes from there nor the far ones are downloaded yet.
+        let vtt = ''
+        for (let i = 0; i < 20; i++) { vtt = render(original, { at: 300, ahead: 5, behind: 0 }); await sleep(250) }
+        assert.ok(vtt.includes(SYNC_PENDING), 'should still be listening')
+        assert.equal(total(up.sent), before, `read ${MB(total(up.sent) - before)}`)
+        // Once the player has those two minutes, they're heard (and only they).
+        const { vtt: done } = await settle(render, original, { at: 425, ahead: 5, behind: 125 })
+        assert.ok(done.includes(`${SYNC_NOTE} `), 'no timing from the two minutes downloaded')
+        const read = total(up.sent) - before
+        console.log(`        read ${MB(read)} for two minutes (a minute of this file is about ${MB(statSync(file).size / plan.duration * 60)})`)
+        assert.ok(read < statSync(file).size / plan.duration * 60 * 3.2, 'read more than the two minutes')
+      })
+
+      await test('a seek is checked again: nothing fits at 10:00, then the viewer goes back to 3:50', async () => {
+        const late = moved(original, 1, 3)
+        const render = trackSync(source, 'seek')
+        // A slow connection (no far minutes), starting at 10:00 in the credits: the two minutes there have no lines.
+        const first = await settle(render, late, { at: 600, ahead: 25, behind: 0 }, { at: 700, ahead: 25, behind: 100 })
+        assert.ok(first.vtt.includes(SYNC_UNSURE), 'expected nothing to fit in the credits')
+        // The viewer jumps back to 3:50, and once the player has those two minutes they're heard.
+        render(late, { at: 230, ahead: 0, behind: 0 })
+        const { vtt } = await settle(render, late, { at: 330, ahead: 25, behind: 100 })
+        const note = vtt.split('\n').find(l => l.startsWith(`${SYNC_NOTE} `))
+        const e = errors(vtt, original)
+        console.log(`        at 10:00: nothing fits · after going back: ${note?.slice(15)} · lines off by ${e.median.toFixed(2)} s (median)`)
+        assert.ok(note, 'not checked again after the seek')
+        assert.ok(e.median < 0.25, 'lines too far off')
+      })
+    }
+
     for (const [name, scale, offset] of cases) {
       await test(name, async () => {
         const raw = moved(original, scale, offset)
-        const { vtt, seconds } = await settle(trackSync(source, name), raw)
-        const note = vtt.split('\n').find(l => l.startsWith(SYNC_NOTE))
+        const { vtt, seconds } = await settle(trackSync(source, name), raw, { at: 0, ahead: 999, behind: 0 })
+        const note = vtt.split('\n').find(l => l.startsWith(`${SYNC_NOTE} `))
         const e = errors(vtt, original)
         console.log(`        ${note?.slice(SYNC_NOTE.length + 1) ?? 'not moved'} · lines off by ${e.median.toFixed(2)} s (median), ${e.p90.toFixed(2)} s (90 %) · ${seconds.toFixed(1)} s`)
         if (scale === 1 && offset === 0 && !note) return // nothing to fix, nothing done
@@ -154,8 +197,8 @@ async function main() {
       const end = cues[cues.length - 1].end + 5
       const wrong = cues.map(c => ({ start: end - c.end, end: end - c.start, text: c.text })).reverse()
         .map((c, i) => `${i + 1}\n${stamp(c.start)} --> ${stamp(c.end)}\n${c.text}\n`).join('\n')
-      const { vtt } = await settle(trackSync(source, 'wrong'), wrong)
-      assert.ok(!vtt.includes(SYNC_NOTE), `was moved: ${vtt.split('\n').find(l => l.startsWith(SYNC_NOTE))}`)
+      const { vtt } = await settle(trackSync(source, 'wrong'), wrong, { at: 0, ahead: 999, behind: 0 })
+      assert.ok(vtt.includes(SYNC_UNSURE), `was moved: ${vtt.split('\n').find(l => l.startsWith(SYNC_NOTE))}`)
     })
 
     await test('each byte crosses the network once, after every track and a full play', async () => {

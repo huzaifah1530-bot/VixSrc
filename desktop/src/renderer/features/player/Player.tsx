@@ -9,7 +9,7 @@ import { Icon } from '@/components/Icon'
 import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
-import { captionAt, parseVtt, subtitleSync, type Cue, type SubtitleSync } from '@/lib/vtt'
+import { captionAt, parseVtt, syncState, type Cue, type SubtitleSync } from '@/lib/vtt'
 import { cx, formatTime } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
 import { registerPlayer } from '@/lib/remote'
@@ -83,11 +83,13 @@ function sourceIsHls(source: { format?: string; url: string }): boolean {
 }
 
 /** What Vela did to a third-party track's timing, for the Caption timing panel. */
-function autoSyncNote(s: SubtitleSync | 'pending'): string {
+function autoSyncNote(s: SubtitleSync | 'pending' | 'unsure'): string {
   if (s === 'pending') return 'Vela is lining these captions up with the dialogue. Changes here are added on top.'
+  if (s === 'unsure') return 'Vela couldn’t line these captions up with the dialogue here, so they play as downloaded. It tries again as you watch; another track may fit better.'
   const parts = [Math.abs(s.shift) >= 0.05 ? `moved ${describeTiming(s.shift)}` : '', s.speed ? `sped up or slowed down (${s.speed})` : ''].filter(Boolean)
   const what = parts.length ? `: ${parts.join(', ')}` : ', and they were already in time'
-  return `Vela lined these captions up with ${s.via === 'subtitles' ? 'the video’s own subtitles' : 'the dialogue'}${what}. Changes here are added on top.`
+  const cut = s.parts > 1 ? ' They seem to be made for a different cut, so parts of the episode are timed separately.' : ''
+  return `Vela lined these captions up with ${s.via === 'subtitles' ? 'the video’s own subtitles' : 'the dialogue'}${what}.${cut} Changes here are added on top.`
 }
 
 export function Player() {
@@ -149,7 +151,7 @@ export function Player() {
   const [caption, setCaption] = useState<Caption>({ kind: 'off' })
   const [cues, setCues] = useState<Cue[]>([])
   // Third-party captions on a Torrentio file are lined up with it by main: how, or 'pending' while it listens.
-  const [autoSync, setAutoSync] = useState<SubtitleSync | 'pending' | null>(null)
+  const [autoSync, setAutoSync] = useState<SubtitleSync | 'pending' | 'unsure' | null>(null)
   const [hlsTracks, setHlsTracks] = useState<string[]>([])
   const [hlsCaption, setHlsCaption] = useState<string | null>(null)
   const [genCues, setGenCues] = useState<Cue[]>([])
@@ -354,16 +356,25 @@ export function Player() {
     // Subtitles inside a Torrentio file are read by FFmpeg in main, starting
     // where the viewer is; keep fetching until it has read the whole file.
     const local = track.url.startsWith('http://127.0.0.1:')
+    let last = ''
     const load = () => {
-      const now = video.current?.currentTime ?? 0
+      const v = video.current
+      const now = v?.currentTime ?? 0
       const at = Math.floor(now > 1 ? now : usePlayer.getState().resumeAt)
       // While paused, main reads nothing new for the captions.
-      const paused = !!video.current?.paused && started.current
-      window.vela.fetchText(local ? `${track.url}?at=${at}${paused ? '&paused=1' : ''}` : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
+      const paused = !!v?.paused && started.current
+      // How much is buffered around the viewer: caption timing reads ahead only while the connection keeps up.
+      let ahead = 0, behind = 0
+      if (v) for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= now + 0.5 && v.buffered.end(i) >= now) { ahead = v.buffered.end(i) - now; behind = now - v.buffered.start(i) }
+      }
+      const query = `?at=${at}&ahead=${ahead.toFixed(1)}&behind=${behind.toFixed(1)}${paused ? '&paused=1' : ''}`
+      window.vela.fetchText(local ? track.url + query : track.url, track.referer ? { Referer: track.referer } : {}).then(t => {
         if (!live) return
-        setCues(parseVtt(t))
+        // Asked again every few seconds: only a changed file is parsed again.
+        if (t !== last) { last = t; setCues(parseVtt(t)) }
         const incomplete = local && t.includes('NOTE vela-incomplete')
-        if (local && track.origin === 'third-party') setAutoSync(subtitleSync(t) ?? (incomplete ? 'pending' : null))
+        if (local && track.origin === 'third-party') setAutoSync(syncState(t))
         if (incomplete) timer = setTimeout(load, 3000)
       }).catch(() => { if (live && local) timer = setTimeout(load, 5000) })
     }
@@ -872,6 +883,7 @@ export function Player() {
       {
         id: 'caption-timing', icon: 'clock' as const, label: 'Caption timing',
         value: autoSync === 'pending' ? 'Syncing…'
+          : autoSync === 'unsure' ? (Math.abs(captionOffset) < 0.05 ? 'Not synced' : `Not synced, ${describeTiming(captionOffset)}`)
           : autoSync ? (Math.abs(captionOffset) < 0.05 ? 'Synced automatically' : `Synced, then ${describeTiming(captionOffset)}`)
             : describeTiming(captionOffset),
         render: () => (

@@ -408,13 +408,14 @@ struct PlayerSettingsPanel: View {
         case .listening:
             return "Vela is lining these captions up with the dialogue as you watch. This takes a couple of minutes."
         case .unsure:
-            return "Vela couldn’t line these captions up with the dialogue, so they play as downloaded. Another track may fit better."
-        case .synced(let shift, let speed, let via):
+            return "Vela couldn’t line these captions up with the dialogue here, so they play as downloaded. It tries again as you watch; another track may fit better."
+        case .synced(let shift, let speed, let via, let count):
             var parts: [String] = []
             if abs(shift) >= 0.05 { parts.append("moved \(CaptionTiming.describe(shift).lowercased())") }
             if let speed { parts.append("sped up or slowed down (\(speed))") }
             let what = parts.isEmpty ? ", and they were already in time" : ": " + parts.joined(separator: ", ")
-            return "Vela lined these captions up with \(via == .subtitles ? "the video’s own subtitles" : "the dialogue")\(what)."
+            let cut = count > 1 ? " They seem to be made for a different cut, so parts of the episode are timed separately." : ""
+            return "Vela lined these captions up with \(via == .subtitles ? "the video’s own subtitles" : "the dialogue")\(what).\(cut)"
         }
     }
 

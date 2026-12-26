@@ -429,9 +429,9 @@ final class VideoPlayerManager {
         guard let source = subtitleSyncSource, mpv == nil, cues.count >= 5, sharedAudioFeed() != nil else { return }
         externalCuesAsDownloaded = cues
         let fps = source.fps
-        let sync = SubtitleSync(cues: cues, name: name, videoFps: { fps }, ownLines: source.ownLines) { [weak self] alignment, status in
+        let sync = SubtitleSync(cues: cues, name: name, videoFps: { fps }, ownLines: source.ownLines) { [weak self] anchors, status in
             guard let self, self.subtitleSync != nil else { return }
-            self.externalCues = SubtitleSync.retimed(self.externalCuesAsDownloaded, by: alignment)
+            self.externalCues = SubtitleSync.retimed(self.externalCuesAsDownloaded, by: anchors)
             self.captionSync = status
             self.updateCaption(at: self.currentTime)
         }

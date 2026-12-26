@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { AudioFingerprinter, hashThumb, PictureArea, THUMB_BYTES, THUMB_H, THUMB_W } from '../src/shared/segments'
 import { airedEpisodesBy, airedSeasons, airedSeasonsBy, indexSchedule, isFutureDate, isOut } from '../src/shared/released'
 import { pickRecommended, seedsFrom, watchedKeys, watchedTitles, type RecCandidate } from '../src/shared/recommended'
-import { acceptable, activityFromLevels, align, frameLevels, RATE, RATIOS } from '../src/main/subtitles/align'
+import { acceptable, activityFromLevels, align, anchorFor, anchorsFor, frameLevels, RATE, RATIOS, toVideoTime } from '../src/main/subtitles/align'
 import { budgetMbps, fitsConnection, parseSourceName, rateQuality, rateSpeed, recommendedOrder, type Network } from '../src/shared/sourceRating'
 
 const FILE = join(__dirname, '..', '..', 'ios', 'ParityTests', 'vectors.json')
@@ -158,6 +158,34 @@ async function subsyncCases() {
     const a = await align(windows, cues, { maxShift: 300, ratios: RATIOS, videoFps: m.fps })
     align_.push({ cues: cues.map(c => [c.start, c.end]), fps: m.fps, scale: a!.scale, offset: a!.offset, agree: a!.agree, voting: a!.windowOffsets.length, acceptable: acceptable(a), confidence: a!.confidence })
   }
+  // A different cut: 5 s more from a scene at 1700 s. Heard: two minutes at the start, some far ones, then after a
+  // seek to 2160 s two pairs (closer together, since nothing fitted there).
+  const cutStarts = [120, 180, 810, 1485, 1545, 2160, 2220, 2280]
+  const cutWindows = cutStarts.map(start => {
+    const values = new Float32Array(60 * RATE)
+    for (const s of spoken) for (let i = Math.max(0, Math.round((s.start - start) * RATE)); i < Math.min(values.length, Math.round((s.end - start) * RATE)); i++) values[i] = 1
+    const out = new Float32Array(values.length)
+    for (let i = 0; i < values.length; i++) {
+      let sum = 0, n = 0
+      for (let k = Math.max(0, i - 5); k <= Math.min(values.length - 1, i + 5); k++) { sum += values[k]; n++ }
+      out[i] = sum / n + random() * 0.4
+    }
+    return { start, kind: 'speech' as const, values: out }
+  })
+  const cutCues = spoken.filter(() => random() > 0.1).map(s => {
+    const d = s.start >= 1700 ? 5 : 0
+    return { start: s.start - 0.1 + d, end: s.end + 0.4 + d }
+  })
+  const cut = await anchorsFor(cutWindows, cutCues, { maxShift: 300, ratios: RATIOS, videoFps: film })
+  const parts = {
+    windows: cutWindows.map(w => ({ start: w.start, values: b64(new Uint8Array(w.values.buffer)) })),
+    cues: cutCues.map(c => [c.start, c.end]),
+    fps: film,
+    anchors: cut.anchors.map(a => ({ scale: a.scale, offset: a.offset, local: a.local, windows: a.windows })),
+    // Where some lines land (subtitle time → video time).
+    probes: [300, 1600, 1650, 1800, 2000, 2300, 2600].map(v => { const s = v >= 1700 ? v + 5 : v; return [s, toVideoTime(anchorFor(cut.anchors, s, 60), s)] })
+  }
+
   // A subtitle for something else, which must not be used.
   const other = Array.from({ length: 400 }, () => { const s = random() * 2600; return [s, s + 1 + random() * 3] })
   const none = await align(windows, other.map(([start, end]) => ({ start, end })), { maxShift: 300, ratios: RATIOS })
@@ -165,7 +193,8 @@ async function subsyncCases() {
   return {
     sound,
     windows: windows.map(w => ({ start: w.start, values: b64(new Uint8Array(w.values.buffer)) })),
-    align: align_
+    align: align_,
+    parts
   }
 }
 

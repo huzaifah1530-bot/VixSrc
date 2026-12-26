@@ -69,8 +69,10 @@ export interface Alignment {
   confidence: number
   /** Best match over the runner-up more than 2 s away (1 = a tie). */
   margin: number
-  /** The best offset each window has on its own at the chosen scale. */
+  /** The best offset each window with enough lines has on its own at the chosen scale. */
   windowOffsets: number[]
+  /** Where those windows start, in the same order. */
+  windowStarts: number[]
   /** Windows whose own best offset is within AGREE_SECONDS of the joint one. */
   agree: number
 }
@@ -81,14 +83,20 @@ export const MIN_MARGIN = 1.1
 /** Windows agree when their own best offsets are this close to the joint one. */
 export const AGREE_SECONDS = 0.5
 
+/** Windows that must agree on an alignment for it to be used, out of `voting`. */
+export function agreementNeeded(voting: number): number {
+  return Math.max(voting >= 4 ? 3 : 2, Math.ceil(voting * 0.3))
+}
+
 /**
  * Whether an alignment can be used. Above all, separate windows (minutes apart) must agree on it on their
- * own: a subtitle for something else matches each window somewhere, but never at the same place. That takes
- * two windows at least, and three in five.
+ * own: a subtitle for something else matches each window somewhere, but at a different place each time (the
+ * odds of three random minutes landing within a second of each other are about one in a hundred thousand).
+ * So two windows must agree, three once four or more have been heard, and never fewer than 30 % of them:
+ * minutes of music or silence that match nothing don't count against it.
  */
 export const acceptable = (a: Alignment | null): a is Alignment =>
-  !!a && a.confidence >= MIN_CONFIDENCE && a.margin >= MIN_MARGIN &&
-  a.agree >= Math.max(2, Math.ceil(a.windowOffsets.length * 0.6))
+  !!a && a.confidence >= MIN_CONFIDENCE && a.margin >= MIN_MARGIN && a.agree >= agreementNeeded(a.windowOffsets.length)
 
 /** Video time of a subtitle time under an alignment. */
 export const toVideoTime = (a: { scale: number; offset: number }, s: number) => (s - a.offset) / a.scale
@@ -205,7 +213,7 @@ export async function align(windows: RefWindow[], cues: Span[], opts: AlignOptio
     const from = p.w.start, to = p.w.start + p.n / RATE
     let lines = 0
     for (const c of sorted) { const v = (c.start - offset) / scale; if (v >= from && v < to) lines++ }
-    return { lines, offset: windowOffsets[k] }
+    return { lines, offset: windowOffsets[k], start: p.w.start }
   }).filter(x => x.lines >= MIN_VOTING_LINES)
   return {
     scale,
@@ -214,8 +222,87 @@ export async function align(windows: RefWindow[], cues: Span[], opts: AlignOptio
     confidence,
     margin,
     windowOffsets: voting.map(x => x.offset),
+    windowStarts: voting.map(x => x.start),
     agree: voting.filter(x => Math.abs(x.offset - offset) < AGREE_SECONDS).length
   }
+}
+
+// ── Timing by part of the file ──────────────────────────────────────
+
+/**
+ * One timing for part of the file. Usually there's one for all of it; a subtitle made for a different cut
+ * (a scene added or removed) needs another from the cut on.
+ */
+export interface Anchor {
+  scale: number
+  offset: number
+  label: string
+  /** Starts of the windows that agree with it: it applies to the lines nearest them. */
+  windows: number[]
+  /** Found from two minutes side by side only, where the timing for the whole file didn't fit. */
+  local: boolean
+}
+
+/** Most timings one subtitle is split into. */
+const MAX_PARTS = 3
+/**
+ * Whether `members` windows that agree with each other make a timing that can be used (`first`: the first part).
+ *
+ * Two minutes side by side see the same stretch of the subtitle, so they aren't independent: a subtitle for
+ * something else fits both now and then (5 of 600 made-up ones), and neither confidence nor how closely they
+ * agree tells those apart from right ones. Two are still enough for the first timing (it's replaced as soon as
+ * minutes elsewhere agree on another), but another part of a subtitle that already has a timing needs three.
+ */
+function trustworthy(a: Alignment | null, members: number, first: boolean): a is Alignment {
+  return acceptable(a) && a.agree >= 2 && (members >= 3 || first)
+}
+
+/**
+ * The timings for a subtitle, from every window heard. Windows are grouped by the timing they agree on (they
+ * needn't be side by side): the largest group gives the timing for the whole file, with its speed; three or
+ * more windows left over that agree among themselves (a subtitle made for a different cut: a scene added or
+ * removed) give another, at the same speed, up to MAX_PARTS. Each group is lined up again on its own windows,
+ * and has to pass on its own. `global` is the first alignment over everything, for the log.
+ */
+export async function anchorsFor(windows: RefWindow[], cues: Span[], opts: AlignOptions): Promise<{ global: Alignment | null; anchors: Anchor[] }> {
+  const anchors: Anchor[] = []
+  let global: Alignment | null = null
+  let remaining = windows
+  let ratios: Ratio[] = opts.ratios
+  for (let round = 0; round < MAX_PARTS && remaining.length >= 2; round++) {
+    const a = await align(remaining, cues, { ...opts, ratios })
+    if (round === 0) global = a
+    if (!a) break
+    const members = a.windowStarts.filter((_, i) => Math.abs(a.windowOffsets[i] - a.offset) < AGREE_SECONDS)
+    if (members.length < 2) break
+    // The group on its own: its timing, and whether it holds up without the others.
+    const group = remaining.filter(w => members.includes(w.start))
+    const fit = await align(group, cues, { ...opts, ratios: [{ scale: a.scale, label: a.label }] })
+    if (!trustworthy(fit, members.length, round === 0)) break
+    anchors.push({ scale: fit.scale, offset: fit.offset, label: fit.label, windows: members, local: round > 0 })
+    // Later parts run at the same speed: a cut moves lines, it doesn't change their speed.
+    ratios = [{ scale: fit.scale, label: fit.label }]
+    // Windows with too few lines to vote can't start a part of their own either.
+    const voting = new Set(a.windowStarts)
+    remaining = remaining.filter(w => voting.has(w.start) && !members.includes(w.start))
+  }
+  return { global, anchors }
+}
+
+/**
+ * The timing for the line at subtitle time `s`: the one whose windows are nearest the line (each judged where
+ * it would put the line). With one timing, that one. `length` is the windows' length in seconds.
+ */
+export function anchorFor(anchors: Anchor[], s: number, length: number): Anchor {
+  let best = anchors[0], bestDistance = Infinity
+  for (const a of anchors) {
+    const v = toVideoTime(a, s)
+    let distance = Infinity
+    for (const w of a.windows) distance = Math.min(distance, v < w ? w - v : v > w + length ? v - w - length : 0)
+    // Ties go to the earlier one (the whole file's timing is first).
+    if (distance < bestDistance) { best = a; bestDistance = distance }
+  }
+  return best
 }
 
 /** A speed other than 1 must score this much better than the best at speed 1. */

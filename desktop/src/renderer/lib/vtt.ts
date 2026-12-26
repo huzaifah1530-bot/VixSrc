@@ -39,15 +39,27 @@ export interface SubtitleSync {
   /** Why the speed changed ("made for 25 fps, video is 23.976"), or null at the same speed. */
   speed: string | null
   via: 'speech' | 'subtitles'
+  /** Timings in use: more than one when the subtitle was made for a different cut. */
+  parts: number
 }
 
-/** The timing main applied to a track, from its `NOTE vela-sync` line. */
+/** The timing main applied to a track where the viewer is, from its `NOTE vela-sync` line. */
 export function subtitleSync(text: string): SubtitleSync | null {
-  const m = /^NOTE vela-sync scale=([\d.]+) offset=(-?[\d.]+) via=(speech|subtitles)(?: speed=(.*))?$/m.exec(text)
+  const m = /^NOTE vela-sync scale=([\d.]+) offset=(-?[\d.]+) via=(speech|subtitles)(?: parts=(\d+))?(?: speed=(.*))?$/m.exec(text)
   if (!m) return null
   const scale = Number(m[1]), offset = Number(m[2])
   if (!(scale > 0) || !Number.isFinite(offset)) return null
-  return { shift: -offset / scale, speed: Math.abs(scale - 1) > 1e-6 ? (m[4]?.trim() || 'another frame rate') : null, via: m[3] as SubtitleSync['via'] }
+  return {
+    shift: -offset / scale,
+    speed: Math.abs(scale - 1) > 1e-6 ? (m[5]?.trim() || 'another frame rate') : null,
+    via: m[3] as SubtitleSync['via'],
+    parts: Number(m[4]) || 1
+  }
+}
+
+/** Where main's timing of a third-party track stands: lined up, still listening, or nothing matched. */
+export function syncState(text: string): SubtitleSync | 'pending' | 'unsure' | null {
+  return subtitleSync(text) ?? (/^NOTE vela-sync-pending$/m.test(text) ? 'pending' : /^NOTE vela-sync-unsure$/m.test(text) ? 'unsure' : null)
 }
 
 /** Text for every cue active at `t` (overlapping signs + dialogue render together). */

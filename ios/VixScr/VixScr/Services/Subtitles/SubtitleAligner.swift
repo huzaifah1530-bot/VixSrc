@@ -64,6 +64,8 @@ enum SubtitleAligner {
         let margin: Double
         /// The best offset each window with enough lines has on its own at the chosen scale.
         let windowOffsets: [Double]
+        /// Where those windows start, in the same order.
+        let windowStarts: [Double]
         /// Windows whose own best offset is within `agreeSeconds` of the joint one.
         let agree: Int
 
@@ -71,12 +73,82 @@ enum SubtitleAligner {
         func videoTime(_ s: Double) -> Double { (s - offset) / scale }
 
         /// Whether it can be used. Above all, separate windows (minutes apart) must agree on it on their own:
-        /// a subtitle for something else matches each window somewhere, but never at the same place. That takes
-        /// two windows at least, and three in five.
+        /// a subtitle for something else matches each window somewhere, but at a different place each time. So
+        /// two windows must agree, three once four or more have been heard, and never fewer than 30 % of them:
+        /// minutes of music or silence that match nothing don't count against it.
         var isAcceptable: Bool {
             confidence >= SubtitleAligner.minConfidence && margin >= SubtitleAligner.minMargin
-                && agree >= max(2, Int((Double(windowOffsets.count) * 0.6).rounded(.up)))
+                && agree >= SubtitleAligner.agreementNeeded(windowOffsets.count)
         }
+    }
+
+    /// Windows that must agree on an alignment for it to be used, out of `voting`.
+    static func agreementNeeded(_ voting: Int) -> Int {
+        max(voting >= 4 ? 3 : 2, Int((Double(voting) * 0.3).rounded(.up)))
+    }
+
+    /// One timing for part of the file. Usually there's one for all of it; a subtitle made for a different cut
+    /// (a scene added or removed) needs another from the cut on.
+    struct Anchor: Sendable, Equatable {
+        let scale: Double
+        let offset: Double
+        let label: String
+        /// Starts of the windows that agree with it: it applies to the lines nearest them.
+        let windows: [Double]
+        /// Another part of the file (the subtitle was made for a different cut).
+        let local: Bool
+
+        func videoTime(_ s: Double) -> Double { (s - offset) / scale }
+    }
+
+    /// Most timings one subtitle is split into.
+    private static let maxParts = 3
+
+    /// The timings for a subtitle, from every window heard. Windows are grouped by the timing they agree on
+    /// (they needn't be side by side): the largest group gives the timing for the whole file, with its speed;
+    /// three or more windows left over that agree among themselves (a subtitle made for a different cut) give
+    /// another, at the same speed, up to `maxParts`. Each group is lined up again on its own windows and has to
+    /// pass on its own. Two minutes side by side see the same stretch of the subtitle, so a subtitle for
+    /// something else fits both now and then (5 of 600 made-up ones): two are enough for the first timing (it's
+    /// replaced as soon as minutes elsewhere agree on another), but another part needs three. `global` is the
+    /// first alignment over everything, for the log. Same as anchorsFor in the desktop app's align.ts.
+    static func anchors(_ windows: [Window], cues: [Span], maxShift: Double, ratios: [Ratio] = ratios,
+                        videoFps: Double? = nil) -> (global: Alignment?, anchors: [Anchor]) {
+        var anchors: [Anchor] = []
+        var global: Alignment?
+        var remaining = windows
+        var ratios = ratios
+        for round in 0..<maxParts where remaining.count >= 2 {
+            guard let a = align(remaining, cues: cues, maxShift: maxShift, ratios: ratios, videoFps: videoFps) else { break }
+            if round == 0 { global = a }
+            let members = zip(a.windowStarts, a.windowOffsets).filter { abs($0.1 - a.offset) < agreeSeconds }.map(\.0)
+            guard members.count >= 2 else { break }
+            let group = remaining.filter { members.contains($0.start) }
+            let ratio = Ratio(scale: a.scale, label: a.label, on: nil)
+            guard let fit = align(group, cues: cues, maxShift: maxShift, ratios: [ratio], videoFps: videoFps),
+                  fit.isAcceptable, fit.agree >= 2, members.count >= 3 || round == 0 else { break }
+            anchors.append(Anchor(scale: fit.scale, offset: fit.offset, label: fit.label, windows: members, local: round > 0))
+            // Later parts run at the same speed: a cut moves lines, it doesn't change their speed.
+            ratios = [Ratio(scale: fit.scale, label: fit.label, on: nil)]
+            // Windows with too few lines to vote can't start a part of their own either.
+            let voting = Set(a.windowStarts)
+            remaining = remaining.filter { voting.contains($0.start) && !members.contains($0.start) }
+        }
+        return (global, anchors)
+    }
+
+    /// The timing for the line at subtitle time `s`: the one whose windows are nearest the line (each judged
+    /// where it would put the line). `length` is the windows' length in seconds.
+    static func anchor(for s: Double, in anchors: [Anchor], length: Double) -> Anchor? {
+        var best: Anchor?, bestDistance = Double.infinity
+        for a in anchors {
+            let v = a.videoTime(s)
+            var distance = Double.infinity
+            for w in a.windows { distance = min(distance, v < w ? w - v : v > w + length ? v - w - length : 0) }
+            // Ties go to the earlier one (the whole file's timing is first).
+            if distance < bestDistance { best = a; bestDistance = distance }
+        }
+        return best
     }
 
     static let minConfidence = 5.0
@@ -205,7 +277,7 @@ enum SubtitleAligner {
         let offset = scale * (Double(lag) / Double(rate))
         let windowOffsets = best.perWindow.map { (offsetOf(argmax($0)) * 100).rounded() / 100 }
         // Only windows the subtitle has a few lines in can vote: in a quiet minute any offset fits.
-        var voting: [Double] = []
+        var voting: [(offset: Double, start: Double)] = []
         for (k, p) in prepared.enumerated() {
             let from = p.window.start, to = p.window.start + Double(p.n) / Double(rate)
             var lines = 0
@@ -213,11 +285,11 @@ enum SubtitleAligner {
                 let v = (c.start - offset) / scale
                 if v >= from && v < to { lines += 1 }
             }
-            if lines >= minVotingLines { voting.append(windowOffsets[k]) }
+            if lines >= minVotingLines { voting.append((windowOffsets[k], p.window.start)) }
         }
         return Alignment(scale: scale, offset: offset, label: best.ratio.label, confidence: quality.confidence,
-                         margin: quality.margin, windowOffsets: voting,
-                         agree: voting.filter { abs($0 - offset) < agreeSeconds }.count)
+                         margin: quality.margin, windowOffsets: voting.map(\.offset), windowStarts: voting.map(\.start),
+                         agree: voting.filter { abs($0.offset - offset) < agreeSeconds }.count)
     }
 
     /// The lag (in bins) near `coarse` where line starts best meet the moments talking starts. Matching whole

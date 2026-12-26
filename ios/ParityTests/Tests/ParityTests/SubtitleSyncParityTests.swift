@@ -18,7 +18,15 @@ final class SubtitleSyncParityTests: XCTestCase {
             let acceptable: Bool
             let confidence: Double
         }
-        struct Subsync: Decodable { let sound: [Sound]; let windows: [Window]; let align: [Case] }
+        struct Anchor: Decodable { let scale: Double; let offset: Double; let local: Bool; let windows: [Double] }
+        struct Parts: Decodable {
+            let windows: [Window]
+            let cues: [[Double]]
+            let fps: Double?
+            let anchors: [Anchor]
+            let probes: [[Double]]
+        }
+        struct Subsync: Decodable { let sound: [Sound]; let windows: [Window]; let align: [Case]; let parts: Parts }
         let subsync: Subsync
     }
 
@@ -64,6 +72,27 @@ final class SubtitleSyncParityTests: XCTestCase {
             XCTAssertEqual(found.agree, item.agree, "case \(index): windows agreeing")
             XCTAssertEqual(found.windowOffsets.count, item.voting, "case \(index): windows voting")
             XCTAssertEqual(found.confidence, item.confidence, accuracy: max(0.05, item.confidence * 0.01), "case \(index): confidence")
+        }
+    }
+
+    /// A subtitle made for a different cut: the same timings for the same parts, and lines land where the desktop
+    /// app puts them.
+    func testPartsMatchDesktop() throws {
+        let data = try vectors().parts
+        let windows = try data.windows.map { SubtitleAligner.Window(start: $0.start, values: try floats($0.values), kind: .speech) }
+        let cues = data.cues.map { SubtitleAligner.Span(start: $0[0], end: $0[1]) }
+        let found = SubtitleAligner.anchors(windows, cues: cues, maxShift: 300, videoFps: data.fps).anchors
+        print("subsync parity parts: \(found.map { String(format: "%.3f%@ %@", $0.offset, $0.local ? " (part)" : "", $0.windows.map { String(Int($0)) }.joined(separator: ",")) })")
+        XCTAssertEqual(found.count, data.anchors.count, "timings")
+        for (mine, theirs) in zip(found, data.anchors) {
+            XCTAssertEqual(mine.scale, theirs.scale, accuracy: 1e-9)
+            XCTAssertEqual(mine.offset, theirs.offset, accuracy: 0.021)
+            XCTAssertEqual(mine.local, theirs.local)
+            XCTAssertEqual(mine.windows.sorted(), theirs.windows.sorted())
+        }
+        for probe in data.probes {
+            let a = try XCTUnwrap(SubtitleAligner.anchor(for: probe[0], in: found, length: 60))
+            XCTAssertEqual(a.videoTime(probe[0]), probe[1], accuracy: 0.021, "line at \(probe[0])")
         }
     }
 

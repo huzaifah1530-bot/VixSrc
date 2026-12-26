@@ -2,7 +2,7 @@
 // a constant offset, NTSC and PAL drift, both at once, lines missing and extra, and a subtitle that doesn't
 // belong to the file at all (which must not be "aligned").
 import assert from 'node:assert/strict'
-import { acceptable, align, lineActivity, RATE, RATIOS, speechActivity, toVideoTime, type RefWindow, type Span } from '../src/main/subtitles/align'
+import { acceptable, align, anchorFor, anchorsFor, lineActivity, RATE, RATIOS, speechActivity, toVideoTime, type RefWindow, type Span } from '../src/main/subtitles/align'
 
 let seed = 7
 const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff)
@@ -106,6 +106,49 @@ async function main() {
   const viaTrack = await align(own, subtitleFor(spoken, 1000 / 1001, 4), opts)
   if (acceptable(viaTrack) && Math.abs(viaTrack.scale - 1000 / 1001) < 1e-9 && Math.abs(viaTrack.offset - 4) < 0.1) console.log(`  ok  against the file's own track: offset ${viaTrack.offset.toFixed(2)} s, confidence ${viaTrack.confidence.toFixed(1)}`)
   else { failures++; console.log('  FAIL against the file\'s own track', viaTrack) }
+
+  // The Loki case: seven minutes heard, three of them music or quiet (nothing in them matches), four agree.
+  {
+    const starts7 = [120, 480, 860, 1250, 1580, 2000, 2300]
+    const quiet = new Set([480, 1250, 2000])
+    const seven = starts7.map(start => ({
+      start, kind: 'speech' as const,
+      values: speechActivity(quiet.has(start) ? sound(dialogue(WINDOW), 0, WINDOW) : sound(spoken, start, WINDOW), 8000)
+    }))
+    const a = await align(seven, subtitleFor(spoken, 1000 / 1001, 3), opts)
+    if (acceptable(a) && Math.abs(a.scale - 1000 / 1001) < 1e-9 && Math.abs(a.offset - 3) < 0.15) console.log(`  ok  four of seven minutes agreeing is enough (${a.agree}/${a.windowOffsets.length} agree, offset ${a.offset.toFixed(2)} s)`)
+    else { failures++; console.log('  FAIL four of seven minutes agreeing', a && { agree: a.agree, voting: a.windowOffsets.length, offset: a.offset, scale: a.scale, confidence: a.confidence }) }
+  }
+
+  // Another episode's subtitle against ten minutes heard: still not used.
+  {
+    const ten = Array.from({ length: 10 }, (_, i) => 100 + i * 255).map(start => ({ start, kind: 'speech' as const, values: speechActivity(sound(spoken, start, WINDOW), 8000) }))
+    for (let k = 0; k < 3; k++) {
+      const a = await align(ten, subtitleFor(dialogue(DURATION), 1, 0), opts)
+      if (acceptable(a)) { failures++; console.log(`  FAIL another episode's subtitle was used with ten minutes heard (${a.agree}/${a.windowOffsets.length} agree)`) }
+      else console.log(`  ok  another episode's subtitle is rejected with ten minutes heard (${a?.agree}/${a?.windowOffsets.length} agree, confidence ${a?.confidence.toFixed(1)})`)
+    }
+  }
+
+  // A different cut: the subtitle has 5 s more before a scene at 1700 s. The pair heard after a seek to 2160 s
+  // gets its own timing, and the lines on each side land right.
+  {
+    const cutAt = 1700
+    const cut: Span[] = subtitleFor(spoken, 1, 0, 0.05, 0).map(c => (c.start >= cutAt ? { start: c.start + 5, end: c.end + 5 } : c))
+    // After the seek, the pair and the next minute heard (pairs come closer together where nothing fits).
+    const heardAt = [120, 180, 810, 1485, 1545, 2160, 2220, 2280]
+    const windows = heardAt.map(start => ({ start, kind: 'speech' as const, values: speechActivity(sound(spoken, start, WINDOW), 8000) }))
+    const { anchors } = await anchorsFor(windows, cut, opts)
+    const at = (v: number) => {
+      const s = v >= cutAt ? v + 5 : v
+      return toVideoTime(anchorFor(anchors, s, WINDOW), s) - v
+    }
+    // Between the last minute heard before the cut (1545–1605 s) and the first after it (2160 s) nothing says where
+    // the cut is: the parts meet halfway (about 1880 s). Lines away from that are checked.
+    const errs = [300, 900, 1500, 1650, 2000, 2200, 2600].map(v => +at(v).toFixed(2))
+    if (anchors.length === 2 && errs.every(e => Math.abs(e) < 0.3)) console.log(`  ok  a different cut gets two timings (${anchors.map(a => a.offset.toFixed(2)).join(' s, ')} s); lines off by ${errs.join(', ')} s`)
+    else { failures++; console.log('  FAIL a different cut', anchors.map(a => ({ offset: a.offset, local: a.local, windows: a.windows })), errs) }
+  }
 
   if (failures) { console.log(`\n${failures} failed`); process.exit(1) }
   console.log('\nall passed')
