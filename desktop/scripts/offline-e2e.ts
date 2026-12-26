@@ -266,13 +266,27 @@ async function main() {
   // seg012 answers 429 the first time: everything waits 10 s, then carries on.
   let limited = 0
   const seg12: number[] = []
+  const soundHits = { it: 0, en: 0 }
   const hls = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://x')
     if (u.pathname === '/master.m3u8') {
-      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8?tok=${tok}\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720\nhigh.m3u8?tok=${tok}\n`)
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(`#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Italiano",LANGUAGE="it",DEFAULT=YES,URI="audio-it.m3u8?tok=${tok}"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",URI="audio-en.m3u8?tok=${tok}"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,AUDIO="aud"\nlow.m3u8?tok=${tok}\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,AUDIO="aud"\nhigh.m3u8?tok=${tok}\n`)
       return
     }
     if (Number(u.searchParams.get('tok')) !== tok) { refused++; res.writeHead(403).end(); return }
+    // Two languages of sound (VixSrc has Italian and English): only the one the player would pick is saved.
+    const lang = /^\/audio-(it|en)\.m3u8$/.exec(u.pathname)
+    if (lang) {
+      const text = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').replace(/^(seg\d+\.ts)$/gm, `${lang[1]}/$1?tok=${tok}`)
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(text)
+      return
+    }
+    const sound = /^\/(it|en)\/(seg\d+\.ts)$/.exec(u.pathname)
+    if (sound && existsSync(join(hlsDir, sound[2]))) {
+      soundHits[sound[1] as 'it' | 'en']++
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' }).end(readFileSync(join(hlsDir, sound[2])))
+      return
+    }
     if (u.pathname === '/high.m3u8' || u.pathname === '/low.m3u8') {
       const text = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').replace(/^(seg\d+\.ts)$/gm, `$1?tok=${tok}`)
       res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(text)
@@ -321,6 +335,7 @@ async function main() {
   const savedSeg = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'v1-s5.ts'))
   check(sha(savedSeg) === sha(readFileSync(join(hlsDir, 'seg005.ts'))), 'and comes out the same, byte for byte')
   const savedHls = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'm.m3u8'), 'utf8')
+  check(soundHits.en > 0 && soundHits.it === 0, 'only the English sound is saved, not every language', `it ${soundHits.it}, en ${soundHits.en}`)
   check(/v1\.m3u8/.test(savedHls) && !/v0\.m3u8/.test(savedHls), 'only the best variant is kept', savedHls.split('\n').filter(l => l.endsWith('.m3u8')).join(','))
   const streamPlay = await offlinePlay(st.id)
   check(streamPlay.format === 'hls' && /\/h\/movie-9003\/m\.m3u8$/.test(streamPlay.url), 'it plays from this PC as HLS', streamPlay.url.replace(/[0-9a-f]{32}/, '…'))

@@ -21,9 +21,9 @@ export function registerResumeCache() {
   // Quitting: every session keeps what it has, where the viewer last was.
   app.on('before-quit', () => { try { existingService()?.close() } catch { /* quitting */ } })
 
-  ipcMain.handle('resume:begin', (_e, key: unknown, url: unknown, headers: unknown, position: unknown) => {
+  ipcMain.handle('resume:begin', (_e, key: unknown, url: unknown, headers: unknown, position: unknown, source: unknown) => {
     const k = str(key, 200), u = str(url)
-    return k && u ? resumeService().begin(k, u, headersOf(headers), num(position)) : null
+    return k && u ? resumeService().begin(k, u, headersOf(headers), num(position), str(source, 300) ?? undefined) : null
   })
   ipcMain.handle('resume:begin-file', async (_e, key: unknown, url: unknown, headers: unknown, position: unknown, format: unknown) => {
     const k = str(key, 200), u = str(url)
@@ -47,9 +47,9 @@ export function registerResumeCache() {
     const i = str(id, 100)
     return i ? existingService()?.status(i) ?? null : null
   })
-  ipcMain.on('resume:attach', (_e, id: unknown, url: unknown, headers: unknown) => {
+  ipcMain.on('resume:attach', (_e, id: unknown, url: unknown, headers: unknown, source: unknown) => {
     const i = str(id, 100), u = str(url)
-    if (i && u) existingService()?.attach(i, u, headersOf(headers))
+    if (i && u) existingService()?.attach(i, u, headersOf(headers), false, str(source, 300) ?? undefined)
   })
   ipcMain.on('resume:note', (_e, id: unknown, position: unknown, bufferedTo: unknown) => {
     const i = str(id, 100)

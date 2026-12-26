@@ -115,6 +115,8 @@ export interface ResumeInstant extends ResumeSession {
   release: string
   /** Seconds the saved part reaches. */
   savedUntil: number
+  /** A stream's segments: which source they came from (see the player's `sourceIdentity`), when known. */
+  source?: string | null
 }
 
 /** How a saved copy is doing, for the slow-connection warning. */
@@ -126,6 +128,8 @@ export interface ResumeStatus {
   /** Seconds of video the real stream downloads per second; null until measured. */
   rate: number | null
   failed: string | null
+  /** Nothing is left to download after the saved part (it reaches the end of the video): no warning is needed. */
+  complete?: boolean
 }
 
 export interface ResolvedStream {
@@ -459,7 +463,7 @@ export interface VelaApi {
    */
   resumeCache: {
     /** Starts keeping an HLS stream as it plays. Returns the local address to play instead, or null (play it directly). */
-    begin(key: string, url: string, headers: Record<string, string>, position: number): Promise<ResumeSession | null>
+    begin(key: string, url: string, headers: Record<string, string>, position: number, source?: string): Promise<ResumeSession | null>
     /** Starts keeping a file (not HLS) from a server as it plays. Returns the local address to play instead, or null. */
     beginFile(key: string, url: string, headers: Record<string, string>, position: number, format?: string): Promise<ResumeSession | null>
     /** The saved copy of an episode (any kind), playing at once, before its stream is found. Null when nothing usable is saved. */
@@ -467,7 +471,7 @@ export interface VelaApi {
     /** For the slow-connection warning. */
     status(id: string): Promise<ResumeStatus | null>
     /** The stream's real address, for a session that started from the saved copy. */
-    attach(id: string, url: string, headers: Record<string, string>): void
+    attach(id: string, url: string, headers: Record<string, string>, source?: string): void
     /** Where the viewer is, and how far the player has the video buffered, as it plays. */
     note(id: string, position: number, bufferedTo?: number): void
     /** The viewer left (or the stream was replaced): keep what is buffered ahead. */

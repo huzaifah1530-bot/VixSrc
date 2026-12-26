@@ -268,6 +268,11 @@ final class AnimeViewModel {
         store.animeServers.indices.contains(currentServerIndex) ? store.animeServers[currentServerIndex] : nil
     }
 
+    /// Which source a stream is, the same on every resolve (not its address: tokens change). See the resume cache.
+    private func sourceID(_ source: StreamURLExtractor.ResolvedStream) -> String {
+        ["anime", currentServer?.id.uuidString ?? "", source.name, source.audio ?? "", source.quality ?? ""].joined(separator: "|")
+    }
+
     func selectEpisode(_ episode: AnimeKaiClient.EpisodeInfo) {
         guard let item = selected, let server = currentServer else { return }
         selectedEpisode = episode
@@ -299,7 +304,10 @@ final class AnimeViewModel {
                 // The show's default Sub / Dub (Anime Settings) wins over the
                 // last one picked.
                 let audio = self.titleAudioPreference ?? self.preferredAudio
-                let index = streams.firstIndex { $0.audio == audio && $0.quality == self.preferredQuality }
+                // The saved copy playing came from one of these (its Sub / Dub and quality): carry on with that one.
+                let saved = self.playerManager.waitingSourceID
+                let index = (saved.flatMap { id in streams.firstIndex { self.sourceID($0) == id } })
+                    ?? streams.firstIndex { $0.audio == audio && $0.quality == self.preferredQuality }
                     ?? streams.firstIndex { $0.audio == audio }
                     ?? 0
                 self.selectedNativeSourceIndex = index
@@ -393,7 +401,8 @@ final class AnimeViewModel {
             progressId: progressID,
             mediaTitle: selected?.title,
             subtitle: nowPlayingSubtitle,
-            artworkURL: selected?.posterURL
+            artworkURL: selected?.posterURL,
+            sourceID: sourceID(source)
         )
         // Soft subs switch on by default for the subtitled track only.
         playerManager.setExternalSubtitles(source.subtitles, autoSelect: source.audio == "Sub")

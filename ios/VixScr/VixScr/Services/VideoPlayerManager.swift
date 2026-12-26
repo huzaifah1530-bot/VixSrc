@@ -613,12 +613,15 @@ final class VideoPlayerManager {
     
     /// `timelineBase`: set for streams made on this phone (see `RemuxSession`), whose sound clock is known.
     /// `soundURL`: where the sound reader reads instead of `url` (the sound-only stream of an HEVC file made on this phone).
-    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil, soundURL: URL? = nil, useResumeCache: Bool = true) {
+    /// `sourceID`: which source this is, the same on every resolve (see `ResumeCacheManifest.source`): a saved copy of
+    /// another source isn't handed over, and isn't reused.
+    func load(url: URL, requestHeaders: [String: String] = [:], httpCookies: [HTTPCookie] = [], startPosition: Double = 0, progressId: String? = nil, mediaTitle: String? = nil, subtitle: String? = nil, artworkURL: URL? = nil, timelineBase: UInt64? = nil, soundURL: URL? = nil, useResumeCache: Bool = true, sourceID: String? = nil) {
         // The episode is already playing from its saved copy and this is its real stream turning up: hand it over
-        // without restarting the picture.
+        // without restarting the picture. (Not another source's stream: its segments would differ from the saved ones.)
         if useResumeCache, let session = cacheSession, session.isInstant, !session.hasOrigin, session.failureReason == nil,
-           progressId != nil, progressId == session.key, player != nil, error == nil, ResumeCacheService.looksLikeHLS(url) {
-            session.attachOrigin(url: url, headers: requestHeaders, cookies: httpCookies)
+           progressId != nil, progressId == session.key, player != nil, error == nil, ResumeCacheService.looksLikeHLS(url),
+           sourceID == nil || session.savedSource == nil || session.savedSource == sourceID {
+            session.attachOrigin(url: url, headers: requestHeaders, cookies: httpCookies, source: sourceID)
             directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
                                     mediaTitle: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
             return
@@ -653,7 +656,7 @@ final class VideoPlayerManager {
         var assetCookies = httpCookies
         if useResumeCache, let progressId,
            let session = ResumeCacheService.shared.begin(key: progressId, origin: url, headers: requestHeaders, cookies: httpCookies,
-                                                         position: startPosition),
+                                                         position: startPosition, source: sourceID),
            let local = session.entryURL {
             cacheSession = session
             directLoad = DirectLoad(url: url, requestHeaders: requestHeaders, httpCookies: httpCookies, progressId: progressId,
@@ -1354,8 +1357,16 @@ final class VideoPlayerManager {
         currentTime = clamped
         pendingResumePosition = 0
         segmentDetector?.noteSeek()
+        noteRemuxSeek(clamped)
         noteCaptionSeek(clamped)
         updateCaption(at: clamped)
+    }
+
+    /// A stream made on this phone: tell its converter where the viewer went, so what it keeps (and makes next) follows
+    /// the viewer at once rather than after its old place times out.
+    private func noteRemuxSeek(_ seconds: Double) {
+        guard player != nil, currentURL?.host == "127.0.0.1", streamTimelineBase != nil else { return }
+        RemuxService.shared.noteSeek(seconds)
     }
     /// The player's real position right now. `currentTime` only updates on
     /// the periodic observer, so it lags by up to its interval; syncing
@@ -1457,6 +1468,7 @@ final class VideoPlayerManager {
         currentTime = clamped
         noteCaptionSeek(clamped)
         segmentDetector?.noteSeek()
+        noteRemuxSeek(clamped)
         updateCaption(at: clamped)
         pendingResumePosition = 0
         publishNowPlayingInfo()
@@ -2071,6 +2083,12 @@ final class VideoPlayerManager {
         if let file = fileCache, file.saved, file.waiting, file.key == id, player != nil, error == nil { return true }
         guard let session = cacheSession else { return false }
         return session.isInstant && !session.hasOrigin && session.failureReason == nil && session.key == id && player != nil && error == nil
+    }
+
+    /// The source the saved stream playing now came from, while it waits for its stream: the list prefers that source.
+    var waitingSourceID: String? {
+        guard let session = cacheSession, session.isInstant, !session.hasOrigin, session.failureReason == nil else { return nil }
+        return session.savedSource
     }
 
     /// Plays `progressId` from its saved copy at once, before its stream has been found. Returns the address the

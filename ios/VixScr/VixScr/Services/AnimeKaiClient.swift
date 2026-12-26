@@ -474,11 +474,20 @@ struct AnimeKaiClient {
         ]
     }
 
+    /// The site answered 429 (too many requests). Downloads wait `seconds` and carry on; playback shows the message.
+    struct RateLimited: LocalizedError {
+        let seconds: Double
+        var errorDescription: String? { "The site is busy (too many requests). Try again in a moment." }
+    }
+
     private static func getData(_ url: URL, headers: [String: String]) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 12
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+            throw RateLimited(seconds: OfflineStore.waitFor(http))
+        }
         if let http = response as? HTTPURLResponse, !(200..<400).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }

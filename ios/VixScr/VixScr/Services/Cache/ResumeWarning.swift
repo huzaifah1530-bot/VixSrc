@@ -17,7 +17,7 @@ enum ResumeWarning {
     ///  - It downloads less than 1.1 seconds of video per second: warn (below 1 it can only fall behind).
     static func verdict(_ s: ResumeStatus, at t: Double) -> Verdict {
         let span = s.savedUntil - s.savedFrom
-        if s.failed != nil || span <= 2 { return .quiet }
+        if s.failed != nil || s.complete || span <= 2 { return .quiet }
         if t < s.savedFrom + span / 2 { return .wait }
         let late = t >= s.savedFrom + span * 0.75
         if !s.attached { return late ? .warn("Still connecting. Playback may pause when the saved part runs out.") : .wait }

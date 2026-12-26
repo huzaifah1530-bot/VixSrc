@@ -6,8 +6,13 @@ import type { CacheHandle } from '../media/fileCache'
 import { openRemux, remuxMadeUntil } from '../media/remux'
 import { ffmpegDir, type PlaybackPlan } from '../media/ffmpeg'
 import { resumeService } from './instance'
+import { ResumeCacheService } from './service'
 
-/** What a converted file needs to be converted again without reading its header and index. */
+/**
+ * What a file needs to be played again without reading its header and index: its tracks, and (converted files) the
+ * converter's cuts. Saved for files played as they are too, so their own subtitle tracks and caption sync work on a
+ * quick resume.
+ */
 interface Converted { plan: PlaybackPlan; keyframes: number[] | null }
 
 interface Playing {
@@ -16,11 +21,16 @@ interface Playing {
   release: string
   /** What the player was given: the cache's address (played as it is) or a converter's playlist. */
   url: string
+  /** The session's own address for the file itself (a converted file's `url` is its playlist). */
+  fileUrl: string
   format: string
   plan?: PlaybackPlan
   /** Started from the saved copy and still waiting for its link. */
   waiting: boolean
 }
+
+/** `fileUrl` for a reader that isn't the player (caption sync, the scanner, a subtitle track, a probe). */
+export const sideUrl = (fileUrl: string, reader: string) => ResumeCacheService.sideUrl(fileUrl, reader)
 
 const playing = new Map<string, Playing>()
 /** How far a converter has made the video, for sessions it reads through. */
@@ -34,19 +44,24 @@ export interface FileCacheHandle {
   /** The download cache that reads the file through this session: copies in what it already holds. */
   follow(cache: CacheHandle): Promise<void>
   setFormat(format: string): void
+  /** A file played as it is: its tracks, for its subtitles and caption sync next time. */
+  setPlan(plan: PlaybackPlan): void
   setConverted(playlist: string, plan: PlaybackPlan, keyframes: number[] | null): void
   discard(): void
 }
 
-/** Starts keeping a file as it is read. `url` is what the player or converter reads instead of the file. */
-export async function beginFileCache(key: string, file: string, release: string): Promise<FileCacheHandle | null> {
+/**
+ * Starts keeping a file as it is read. `url` is what the player or converter reads instead of the file. `tag`: the
+ * file is on the user's own tunnel, which is told what each request is for.
+ */
+export async function beginFileCache(key: string, file: string, release: string, tag = false): Promise<FileCacheHandle | null> {
   try {
     const service = resumeService()
     for (const [id, p] of playing) if (p.key === key) { service.finish(id, 0, 0); forget(id) }
-    const started = await service.beginFile(key, file, {}, 0, release, null)
+    const started = await service.beginFile(key, file, {}, 0, release, null, tag)
     const session = service.fileSession(started.id)
     if (!session) return null
-    const entry: Playing = { id: started.id, key, release, url: started.url, format: 'mp4', waiting: false }
+    const entry: Playing = { id: started.id, key, release, url: started.url, fileUrl: started.url, format: 'mp4', waiting: false }
     playing.set(started.id, entry)
     return {
       id: started.id,
@@ -57,6 +72,10 @@ export async function beginFileCache(key: string, file: string, release: string)
         for await (const b of cache.held()) session.seed(cache.size, b.start, b.data, b.index)
       },
       setFormat: format => { session.format = format; entry.format = format },
+      setPlan: plan => {
+        session.extra = { plan, keyframes: null } satisfies Converted
+        entry.plan = plan
+      },
       setConverted: (playlist, plan, keyframes) => {
         session.format = 'hls'
         session.extra = { plan, keyframes } satisfies Converted
@@ -76,7 +95,7 @@ export async function beginServerFile(key: string, file: string, headers: Record
     const service = resumeService()
     for (const [id, p] of playing) if (p.key === key) { service.finish(id, 0, 0); forget(id) }
     const started = await service.beginFile(key, file, headers, position, '', format)
-    playing.set(started.id, { id: started.id, key, release: '', url: started.url, format: format ?? 'mp4', waiting: false })
+    playing.set(started.id, { id: started.id, key, release: '', url: started.url, fileUrl: started.url, format: format ?? 'mp4', waiting: false })
     return started
   } catch {
     return null
@@ -106,7 +125,7 @@ export async function instantFile(key: string, position: number): Promise<{ id: 
     const playlist = url
     madeUntil.set(started.id, t => remuxMadeUntil(playlist, t))
   }
-  playing.set(started.id, { id: started.id, key, release: started.release, url, format, plan: converted?.plan, waiting: true })
+  playing.set(started.id, { id: started.id, key, release: started.release, url, fileUrl: started.url, format, plan: converted?.plan, waiting: true })
   return { id: started.id, url, format, release: started.release, savedUntil: started.savedUntil }
 }
 
@@ -114,12 +133,12 @@ export async function instantFile(key: string, position: number): Promise<{ id: 
  * The link for `key`'s file has been found. When the saved copy of this same file is playing, the link is handed to it
  * and its address is returned (the player keeps playing). Any other saved copy playing is stopped.
  */
-export function takeOverSaved(key: string, release: string, file: string): Playing | null {
+export function takeOverSaved(key: string, release: string, file: string, tag = false): Playing | null {
   const service = resumeService()
   for (const [id, p] of playing) {
     if (p.key !== key || !p.waiting) continue
     if (p.release === release && !service.failure(id)) {
-      service.attach(id, file, {})
+      service.attach(id, file, {}, tag)
       p.waiting = false
       return p
     }

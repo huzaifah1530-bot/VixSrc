@@ -178,6 +178,36 @@ export function Player() {
   }
 
   /**
+   * The captions a source starts with: the show's own default, else the remembered choice, else the subtitled
+   * track. Remembers what it picked for that load (see the takeover effect below).
+   */
+  const autoPicked = useRef<{ token: number; tracks: number; caption: Caption | null } | null>(null)
+  const pickCaptions = (src: NonNullable<typeof source>) => {
+    // Soft subs switch on automatically for the subtitled track only.
+    const english = src.subtitles.findIndex(t => /english/i.test(t.label))
+    let next: Caption | null = null
+    if (applyTitleCaption(src.subtitles.map(t => t.label))) {
+      // The show's own default captions are on: they decide.
+    } else if (captionPreference?.kind === 'external') {
+      const match = src.subtitles.findIndex(t => t.label === captionPreference?.label)
+      const index = match >= 0 ? match : captionPreference.index ?? -1
+      next = index >= 0 && index < src.subtitles.length ? { kind: 'external', index } : { kind: 'off' }
+    } else if (captionPreference?.kind === 'hls') {
+      next = { kind: 'hls', index: captionPreference.index ?? 0 }
+    } else if (captionPreference?.kind === 'generated') {
+      // Japanese is only offered for anime; anything else falls back to English.
+      const japanese = captionPreference.language === 'ja' && p.kind === 'anime'
+      next = { kind: 'generated', language: japanese ? 'ja' : 'en', translate: japanese && !!captionPreference.translate }
+    } else if (captionPreference?.kind === 'off') {
+      next = { kind: 'off' }
+    } else {
+      next = src.audio === 'Sub' && src.subtitles.length ? { kind: 'external', index: Math.max(0, english) } : { kind: 'off' }
+    }
+    if (next) setCaption(next)
+    autoPicked.current = { token: p.loadToken, tracks: src.subtitles.length, caption: next }
+  }
+
+  /**
    * The show's default captions (Show Settings), when it has them on: picks
    * the track in this episode that best fits. True when it chose captions.
    * A language not among the video's own tracks may still turn up in the
@@ -306,29 +336,7 @@ export function Player() {
       }, 2000)
     }
 
-    // Soft subs switch on automatically for the subtitled track only.
-    const english = source.subtitles.findIndex(t => /english/i.test(t.label))
-    if (applyTitleCaption(source.subtitles.map(t => t.label))) {
-      // The show's own default captions are on: they decide.
-    } else if (captionPreference?.kind === 'external') {
-      const match = source.subtitles.findIndex(t => t.label === captionPreference?.label)
-      const index = match >= 0 ? match : captionPreference.index ?? -1
-      setCaption(index >= 0 && index < source.subtitles.length ? { kind: 'external', index } : { kind: 'off' })
-    } else if (captionPreference?.kind === 'hls') {
-      setCaption({ kind: 'hls', index: captionPreference.index ?? 0 })
-    } else if (captionPreference?.kind === 'generated') {
-      // Japanese is only offered for anime; anything else falls back to English.
-      const japanese = captionPreference.language === 'ja' && p.kind === 'anime'
-      setCaption({
-        kind: 'generated',
-        language: japanese ? 'ja' : 'en',
-        translate: japanese && !!captionPreference.translate
-      })
-    } else if (captionPreference?.kind === 'off') {
-      setCaption({ kind: 'off' })
-    } else {
-      setCaption(source.audio === 'Sub' && source.subtitles.length ? { kind: 'external', index: Math.max(0, english) } : { kind: 'off' })
-    }
+    pickCaptions(source)
 
     return () => {
       window.clearInterval(audioCheck)
@@ -381,6 +389,17 @@ export function Player() {
     load()
     return () => { live = false; clearTimeout(timer) }
   }, [caption, source, subtitles])
+
+  // A quick resume starts from the saved copy with no tracks; when the stream takes over, the same playback carries on
+  // (no new loadToken), so the captions are picked again then, once, unless the viewer has chosen meanwhile.
+  useEffect(() => {
+    const picked = autoPicked.current
+    if (!source || !picked || picked.token !== p.loadToken || picked.tracks > 0 || !source.subtitles.length) return
+    const untouched = picked.caption === null ? caption.kind === 'off' : JSON.stringify(caption) === JSON.stringify(picked.caption)
+    if (untouched) pickCaptions(source)
+    else autoPicked.current = { ...picked, tracks: source.subtitles.length }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source?.subtitles])
 
   // Third-party tracks arrive after playback has started: the remembered or default captions can use them.
   useEffect(() => {

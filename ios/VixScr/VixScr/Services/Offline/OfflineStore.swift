@@ -719,7 +719,13 @@ final class OfflineStore {
             guard let pick = found.first(where: { $0.name == name }) ?? found.first else { throw UserFacingError("\(server) has no stream for this right now.") }
             return (pick.url, pick.requestHeaders)
         case .anime(let server, let base, let ids, let audio, let quality):
-            let found = try await AnimeKaiClient.streams(base: base, episodeIds: ids)
+            let found: [StreamURLExtractor.ResolvedStream]
+            do {
+                found = try await AnimeKaiClient.streams(base: base, episodeIds: ids)
+            } catch let limited as AnimeKaiClient.RateLimited {
+                // Too many requests while the episode's stream is looked up: wait and carry on, like a segment.
+                throw Limited(seconds: limited.seconds)
+            }
             let same = found.filter { audio == nil || $0.audio == audio }
             guard let pick = same.first(where: { $0.quality == quality }) ?? same.first ?? found.first else {
                 throw UserFacingError("\(server) has no stream for this episode right now.")
@@ -807,9 +813,20 @@ final class OfflineStore {
             let info = lines.indices.first { $0 > 0 && lines[$0] == best.name && lines[$0 - 1].hasPrefix("#EXT-X-STREAM-INF") }.map { lines[$0 - 1] } ?? ""
             let groups = Set([HLSPlaylist.attribute("AUDIO", in: info), HLSPlaylist.attribute("SUBTITLES", in: info)].compactMap { $0 })
             var keep: Set<String> = [best.name]
+            // Sound: only the rendition the player would pick (English, else the default, else the first). Each extra
+            // language would cost about as much again as the sound itself. Subtitles are tiny: all of them are kept.
+            var sounds: [(uri: String, line: String)] = []
             for line in lines where line.hasPrefix("#EXT-X-MEDIA:") {
-                if let uri = HLSPlaylist.attribute("URI", in: line), let group = HLSPlaylist.attribute("GROUP-ID", in: line), groups.contains(group) { keep.insert(uri) }
+                guard let uri = HLSPlaylist.attribute("URI", in: line), let group = HLSPlaylist.attribute("GROUP-ID", in: line),
+                      groups.contains(group) else { continue }
+                if HLSPlaylist.attribute("TYPE", in: line) == "AUDIO" { sounds.append((uri, line)) } else { keep.insert(uri) }
             }
+            let english: (String) -> Bool = { line in
+                let language = (HLSPlaylist.attribute("LANGUAGE", in: line) ?? "").lowercased()
+                return language == "en" || language.hasPrefix("en-") || (HLSPlaylist.attribute("NAME", in: line) ?? "").lowercased().hasPrefix("english")
+            }
+            let sound = sounds.first { english($0.line) } ?? sounds.first { HLSPlaylist.attribute("DEFAULT", in: $0.line) == "YES" } ?? sounds.first
+            if let sound { keep.insert(sound.uri) }
             media = top.refs.filter { keep.contains($0.name) }.map { ($0.name, $0.url) }
             try HLSPlaylist.master(top.text, keeping: best.name, available: { keep.contains($0) })
                 .write(to: folder.appendingPathComponent(HLSPlaylist.masterName), atomically: true, encoding: .utf8)

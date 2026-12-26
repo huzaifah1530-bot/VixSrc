@@ -9,7 +9,7 @@
 // leave of its bandwidth to downloads.
 import { app, net } from 'electron'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { open, statfs, writeFile } from 'node:fs/promises'
+import { open, readFile, statfs, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type {
@@ -22,7 +22,8 @@ import { cachedFiles, connection, infoHash, resolveLink, titlePath, type ListedF
 import { tunnelHello } from '../resolvers/tunnel'
 import { findThirdParty, thirdPartyChoices, thirdPartyTracks, type ThirdPartyCandidates, type ThirdPartyChoice } from '../subtitles/thirdParty'
 import { ffmpegDir, planPlayback, probe } from '../media/ffmpeg'
-import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux } from '../media/remux'
+import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remoteSubtitle, remuxedLines } from '../media/remux'
+import { trackSync, type SyncSource } from '../subtitles/sync'
 import { artUrl, captionUrl, startOfflineServer, streamUrl, subUrl, videoUrl } from './server'
 import { downloadStream, RateLimited, retryAfter, streamComplete, StreamError, type StreamTarget } from './hls'
 import { resolveStreams } from '../resolvers/streams'
@@ -519,6 +520,16 @@ async function checkTunnel(fatal: boolean) {
 
 /** The stream a recipe leads to now (its addresses are signed and expire). */
 async function findStream(recipe: StreamRecipe): Promise<StreamTarget> {
+  try {
+    return await findStreamOnce(recipe)
+  } catch (err) {
+    // A site that says "too many requests" while the stream is being looked up: wait and carry on, like a segment.
+    if (/HTTP 429\b/.test((err as Error)?.message ?? '')) throw new RateLimited(10_000)
+    throw err
+  }
+}
+
+async function findStreamOnce(recipe: StreamRecipe): Promise<StreamTarget> {
   if (recipe.kind === 'web') {
     const found = await resolveStreams(recipe.pageUrl)
     const pick = found.find(x => x.name === recipe.name) ?? found[0]
@@ -819,23 +830,36 @@ export async function offlinePlay(id: unknown): Promise<OfflinePlayable> {
   const file = `offline|${s.id}`
   focusFile(file)
   forgetSubtitles(file)
-  const saved: ExternalSubtitle[] = [
-    ...(s.caption?.saved ? [{ label: `${s.caption.label} · Downloaded`, url: captionUrl(s.id), referer: '', origin: 'third-party' as const }] : []),
-    ...(s.subtitles ?? []).map((label, i) => ({ label, url: subUrl(s.id, i), referer: '', origin: 'file' as const }))
-      .filter((_, i) => existsSync(join(dirOf(s.id), 'subs', `${i}.vtt`)))
+  const captionLabel = s.caption?.saved ? `${s.caption.label} · Downloaded` : null
+  const own = (s.subtitles ?? []).map((label, i) => ({ label, url: subUrl(s.id, i), referer: '', origin: 'file' as const }))
+    .filter((_, i) => existsSync(join(dirOf(s.id), 'subs', `${i}.vtt`)))
+  // Untimed: the caption saved with the download is served as it was downloaded.
+  const savedAsIs = (): ExternalSubtitle[] => [
+    ...(captionLabel ? [{ label: captionLabel, url: captionUrl(s.id), referer: '', origin: 'third-party' as const }] : []),
+    ...own
   ]
-  const online = async (): Promise<ExternalSubtitle[]> => {
+  const online = async (sync?: SyncSource): Promise<ExternalSubtitle[]> => {
     if (!net.isOnline() || !s.title.imdbId) return []
     const q = s.episode ? { imdbId: s.title.imdbId, season: s.episode.season, episode: s.episode.episode } : { imdbId: s.title.imdbId }
     const found = await Promise.race([findThirdParty(q), new Promise<null>(r => setTimeout(() => r(null), 6000))]).catch(() => null)
-    return found ? thirdPartyTracks(found, s.source.release, file).catch(() => []) : []
+    return found ? thirdPartyTracks(found, s.source.release, file, sync).catch(() => []) : []
   }
   // A saved stream plays as HLS from its folder; its own subtitle renditions come with it.
-  if (s.stream) return { url: streamUrl(s.id), format: 'hls', subtitles: [...saved, ...await online()] }
+  if (s.stream) return { url: streamUrl(s.id), format: 'hls', subtitles: [...savedAsIs(), ...await online()] }
   const format = FORMATS[s.ext] ?? 'mkv'
-  if (!ffmpegDir()) return { url, format, subtitles: [...saved, ...await online()] }
+  if (!ffmpegDir()) return { url, format, subtitles: [...savedAsIs(), ...await online()] }
   const plan = planPlayback(await probe(url))
-  const [embedded, extra] = await Promise.all([embeddedSubtitles(file, url, plan).catch(() => []), online()])
+  // Third-party captions are lined up with the file when turned on. It's on this computer, so every minute of its sound
+  // can be heard at once, with no connection.
+  const sync: SyncSource = { file, url, plan, local: true, ...(plan.direct ? {} : { ownLines: (n: number) => remuxedLines(file, n) }) }
+  const caption = s.caption?.saved ? fileFor(s.id, 'caption') : null
+  const saved: ExternalSubtitle[] = [
+    ...(captionLabel && caption
+      ? [{ label: captionLabel, url: await remoteSubtitle(file, () => readFile(caption, 'utf8'), trackSync(sync, captionLabel)), referer: '', origin: 'third-party' as const }]
+      : []),
+    ...own
+  ]
+  const [embedded, extra] = await Promise.all([embeddedSubtitles(file, url, plan).catch(() => []), online(sync)])
   const subtitles = [...saved, ...embedded, ...extra]
   if (plan.direct) return { url, format: /webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4', subtitles }
   return { url: await openRemux(file, url, plan), format: 'hls', subtitles }
