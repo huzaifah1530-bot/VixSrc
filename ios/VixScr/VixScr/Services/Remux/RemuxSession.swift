@@ -160,6 +160,14 @@ final class RemuxSession: @unchecked Sendable {
     static let timelineBase = UInt64((timestampShift * 90_000).rounded())
     private static let byteBudget = 110 * 1024 * 1024
     private static let segmentTimeout: TimeInterval = 90
+    /// A reader (the player, the sound reader) that hasn't asked for anything this long is no longer counted.
+    private static let readerTimeout: TimeInterval = 30
+    /// A request this close to where a reader last asked is that reader moving on.
+    private static let readerStep = 4
+    /// A request this far (seconds) from every reader is a seek: the readers start again from it.
+    private static let readerSeekSeconds = 120.0
+    /// Most readers kept track of (the player and the sound reader, plus room for a short overlap after a seek).
+    private static let maxReaders = 4
 
     // Guarded by `cond`.
     private let cond = NSCondition()
@@ -171,6 +179,12 @@ final class RemuxSession: @unchecked Sendable {
     /// Segments asked for in the last minute and a half. Anything from the oldest of these on is kept: the
     /// player and the sound reader are at different places.
     private var recentRequests: [(index: Int, at: Date)] = []
+    /// Where each reader of this session last asked. Segments from the one furthest behind to the lookahead past the
+    /// one furthest ahead are still to be read, so space is never made by dropping them (see `trimLocked`).
+    private var readers: [(index: Int, at: Date)] = []
+    /// For the Player log: segments made again (already made), and segments dropped before a reader got to them.
+    private var remadeSegments = 0
+    private var droppedUnread = 0
     /// HEVC: the sound-only copy of each segment made (small: about 100–200 KB each), dropped with it.
     private var soundReady: [Int: Data] = [:]
     /// HEVC: the part every segment shares, taken from the first one made.
@@ -222,6 +236,8 @@ final class RemuxSession: @unchecked Sendable {
         return ConnectionMonitor.shared.kind == .wifi ? Self.lookahead : Self.cellularLookahead
     }
     private var budgetBytes: Int { scanOnly ? 40 * 1024 * 1024 : Self.byteBudget }
+    /// Segments still to be read are kept past the budget, up to this.
+    private var hardLimitBytes: Int { budgetBytes + budgetBytes / 2 }
 
     private init(url: URL, preferredLanguages: [String]) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -620,6 +636,7 @@ final class RemuxSession: @unchecked Sendable {
         let now = Date()
         recentRequests.append((n, now))
         recentRequests.removeAll { now.timeIntervalSince($0.at) > 90 }
+        noteReaderLocked(n, at: now)
         if let data = ready[n] {
             trimLocked()
             cond.broadcast()
@@ -744,8 +761,51 @@ final class RemuxSession: @unchecked Sendable {
             if position < 0 || w < position || w > position + Self.reseekDistance { return w }
             return position
         }
-        if position >= 0, position < count, position <= latest + lookaheadSegments, readyBytes < budgetBytes { return position }
+        // Only what is still to be read counts against the budget: watched segments make way for new ones (see
+        // `trimLocked`). Counting everything made the worker run ahead into a full budget, and each segment it
+        // made pushed out the one before it, downloaded again once the player got there.
+        if position >= 0, position < count, position <= latest + lookaheadSegments, unreadBytesLocked() < budgetBytes { return position }
         return nil
+    }
+
+    // MARK: Readers
+
+    /// Moves the reader that asked for `n` (the one just behind it), or adds one. Readers only move forward here, so
+    /// the sound reader running ahead never carries the player's place with it. Called with `cond` locked.
+    private func noteReaderLocked(_ n: Int, at now: Date) {
+        readers.removeAll { now.timeIntervalSince($0.at) > Self.readerTimeout }
+        let near = readers.indices.filter { n >= readers[$0].index && n - readers[$0].index <= Self.readerStep }
+        if let i = near.max(by: { readers[$0].index < readers[$1].index }) {
+            readers[i] = (n, now)
+        } else {
+            let segments = plan.segments
+            let at = segments.indices.contains(n) ? segments[n].start : 0
+            // Far from every reader: a seek, and the readers will follow it.
+            if readers.allSatisfy({ segments.indices.contains($0.index) && abs(segments[$0.index].start - at) > Self.readerSeekSeconds }) {
+                readers.removeAll()
+            }
+            readers.append((n, now))
+            if readers.count > Self.maxReaders {
+                if let stale = readers.indices.min(by: { readers[$0].at < readers[$1].at }) { readers.remove(at: stale) }
+            }
+        }
+        var seen = Set<Int>()
+        readers = readers.filter { seen.insert($0.index).inserted }
+    }
+
+    /// The segments still to be read: from the reader furthest behind to the lookahead past the one furthest ahead.
+    /// Called with `cond` locked.
+    private func unreadRangeLocked() -> ClosedRange<Int> {
+        let indexes = readers.map { $0.index }
+        let low = indexes.min() ?? latest
+        let high = (indexes.max() ?? latest) + lookaheadSegments
+        return low...max(low, high)
+    }
+
+    /// Bytes held of segments still to be read. Called with `cond` locked.
+    private func unreadBytesLocked() -> Int {
+        let range = unreadRangeLocked()
+        return ready.reduce(0) { range.contains($1.key) ? $0 + $1.value.count : $0 }
     }
 
     private func serve() {
@@ -1223,6 +1283,8 @@ final class RemuxSession: @unchecked Sendable {
             ready[k] = data
             readyBytes += data.count
             if let sound { soundReady[k] = sound }
+        } else if !closed {
+            remadeSegments += 1
         }
         let pending = waiters.removeValue(forKey: k) ?? []
         if wanted == k { wanted = nil }
@@ -1257,23 +1319,53 @@ final class RemuxSession: @unchecked Sendable {
         for waiter in pending { waiter.fire(nil) }
     }
 
-    /// Drops segments the player is well past, then the farthest ones if over budget. Called with `cond` locked.
+    /// Drops segments the player is well past, then, over budget, the ones no reader still has to read: behind every
+    /// reader first (furthest back first), then any far ahead. Segments still to be read are only dropped past
+    /// `hardLimitBytes`, which the readers alone can force (the sound reader running far ahead of a big file).
+    /// Called with `cond` locked.
     private func trimLocked() {
         let oldest = recentRequests.map { $0.index }.min() ?? latest
         for key in ready.keys where key < oldest - 3 {
-            if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
-            soundReady[key] = nil
+            drop(key)
         }
-        while readyBytes > budgetBytes, let victim = ready.keys.max(by: { abs($0 - latest) < abs($1 - latest) }) {
-            if let data = ready.removeValue(forKey: victim) { readyBytes -= data.count }
-            soundReady[victim] = nil
+        guard readyBytes > budgetBytes else { return }
+        let unread = unreadRangeLocked()
+        // Behind every reader counts as further away than ahead of them, so watched segments go first.
+        func distance(_ key: Int) -> Int { key < unread.lowerBound ? Int.max / 2 + (unread.lowerBound - key) : key - unread.upperBound }
+        let spare = ready.keys.filter { !unread.contains($0) }.sorted { distance($0) > distance($1) }
+        for key in spare {
+            guard readyBytes > budgetBytes else { break }
+            drop(key)
         }
+        // Last resort: keep memory bounded, dropping from the far end of what is still to be read.
+        while readyBytes > hardLimitBytes, let victim = ready.keys.max() {
+            drop(victim)
+            droppedUnread += 1
+        }
+    }
+
+    /// Removes a made segment. Called with `cond` locked.
+    private func drop(_ key: Int) {
+        if let data = ready.removeValue(forKey: key) { readyBytes -= data.count }
+        soundReady[key] = nil
     }
 
     private func logStats() {
         var megabytes = 0.0
         if let input, let pb = input.pointee.pb { megabytes = Double(pb.pointee.bytes_read) / 1_048_576 }
+        cond.lock()
+        let remade = remadeSegments
+        let unread = droppedUnread
+        let held = readyBytes
+        cond.unlock()
+        var network = ""
+        readerLock.lock()
+        if let reader { network = ", reader: \(reader.summary)" }
+        readerLock.unlock()
+        // "MB downloaded" is what libav read (block cache hits included); the reader's own count is what came over the network.
         RemuxLog.shared.add(String(format: "%d segments made, %.0f MB downloaded", madeSegments, megabytes)
+            + String(format: " (%d made again, %d dropped before they were read, %.0f MB held", remade, unread,
+                     Double(held) / 1_048_576) + network + ")"
             + (plan.soundOnly ? "" : ", \(soundBeforeStart) sound packets dropped for being before their segment, \(closingGaveUp) segments closed without the sound that follows"))
     }
     /// Counters for the Player log: a segment's sound that turned up too late to be kept (should stay near the
