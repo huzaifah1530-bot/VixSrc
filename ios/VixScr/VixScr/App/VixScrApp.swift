@@ -163,6 +163,8 @@ struct RootView: View {
                         Tab("Downloads", systemImage: "arrow.down.circle.fill", value: AppTab.downloads) {
                             DownloadsTabView()
                         }
+                        // How many are on their way (a tab bar only takes a symbol, so a badge stands in for a ring).
+                        .badge(OfflineStore.shared.items.filter(\.isActive).count)
                     }
                     Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
                         SettingsView()
@@ -185,6 +187,7 @@ struct RootView: View {
                     if !OfflineStore.shared.items.isEmpty {
                         DownloadsTabView()
                             .tabItem { Label("Downloads", systemImage: "arrow.down.circle.fill") }
+                            .badge(OfflineStore.shared.items.filter(\.isActive).count)
                             .tag(AppTab.downloads)
                     }
                     SettingsView()
@@ -226,6 +229,8 @@ struct RootView: View {
                     CloudAccount.shared.startPolling()
                     Task { await CloudAccount.shared.refreshSession() }
                 case .background:
+                    // Downloads carry on with the app away: iOS is handed a big batch of each.
+                    OfflineStore.shared.appEnteredBackground()
                     DeviceLink.shared.appEnteredBackground()
                     CloudAccount.shared.stopPolling()
                 default: break

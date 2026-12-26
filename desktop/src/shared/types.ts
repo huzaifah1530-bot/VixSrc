@@ -276,6 +276,23 @@ export interface OfflineStartRequest {
   mbps?: number
 }
 
+/** A server that only streams: how its stream for the movie or episode is found again (its addresses expire). */
+export type OfflineStreamRecipe =
+  | { kind: 'web'; server: string; pageUrl: string; name: string }
+  | { kind: 'anime'; server: string; base: string; episodeIds: string; audio?: 'Sub' | 'Dub'; quality?: string }
+
+export interface OfflineStreamRequest {
+  title: OfflineTitle
+  episode?: OfflineEpisode
+  recipe: OfflineStreamRecipe
+  /** The stream's name on its server ("1080p", "1080p · Sub"). */
+  name: string
+  /** A caption track to save with it. */
+  caption?: { label: string; url: string } | null
+  /** The stream's own subtitle tracks (anime soft subs): all saved. */
+  subtitles?: { label: string; url: string }[]
+}
+
 /** What the player gets for a download. */
 export interface OfflinePlayable {
   url: string
@@ -413,6 +430,8 @@ export interface VelaApi {
     /** The caption tracks that can be saved with one of the setup's files, best match first. */
     captions(setup: string, sourceId: string): Promise<OfflineCaptionChoice[]>
     start(req: OfflineStartRequest): Promise<OfflineDownload>
+    /** Saves the stream of a server that only streams (VixSrc, an anime site), segment by segment. */
+    startStream(req: OfflineStreamRequest): Promise<OfflineDownload>
     /** Downloads more episodes of a show, each with the file closest to `baseId`'s. */
     more(baseId: string, episodes: OfflineEpisode[]): Promise<{ started: number; missing: string[] }>
     /** Stops a download if it is running and deletes it. Returns what is left. */

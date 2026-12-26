@@ -37,6 +37,24 @@ struct OfflineArt: View {
     }
 }
 
+/// The main action of a download sheet: white text on a solid blue capsule, the same shape as the glass buttons.
+struct ProminentCapsuleButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(Capsule().fill(Color.blue.opacity(isEnabled ? 1 : 0.4)))
+            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
 /// A thin bar, filled to how much is downloaded.
 struct OfflineProgressBar: View {
     let fraction: Double
@@ -178,9 +196,8 @@ struct DownloadSetupSheet: View {
             } label: {
                 Label(starting ? "Starting…" : "Download", systemImage: "arrow.down.circle.fill")
             }
-            .buttonStyle(CapsuleGlassButtonStyle(isActive: true, fidelity: fidelity))
+            .buttonStyle(ProminentCapsuleButtonStyle())
             .disabled(source == nil || starting || tooBig)
-            .opacity(source == nil || tooBig ? 0.5 : 1)
         }
         .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
         .background(.ultraThinMaterial)
@@ -333,7 +350,7 @@ struct DownloadDetailSheet: View {
                     case .done: EmptyView()
                     case .paused, .failed:
                         Button { store.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
-                            .buttonStyle(CapsuleGlassButtonStyle(isActive: true, fidelity: fidelity))
+                            .buttonStyle(ProminentCapsuleButtonStyle())
                     default:
                         Button { store.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
                             .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
@@ -658,6 +675,22 @@ struct OfflineEpisodeSection: View {
                         if d.state == .done { viewModel.playOffline(d) } else { detail = d.id }
                     } label: { row(d, playing: d.id == current.id) }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if d.state == .done {
+                            Button { viewModel.playOffline(d) } label: { Label("Play", systemImage: "play.fill") }
+                        } else {
+                            Button { detail = d.id } label: { Label("Details", systemImage: "info.circle") }
+                            if d.state == .paused || d.state == .failed {
+                                Button { store.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
+                            } else {
+                                Button { store.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) { store.remove(d.id) } label: {
+                            Label(d.state == .done ? "Delete episode" : "Cancel download", systemImage: "trash")
+                        }
+                    }
                 }
             }
             .sheet(item: Binding(get: { detail.map { DetailID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
@@ -697,6 +730,9 @@ struct DownloadsTabView: View {
     @Environment(AppStore.self) private var store
     @State private var viewModel: CatalogViewModel?
     @State private var detail: String?
+    @State private var managing: String?
+    /// Downloads waiting for the viewer to confirm they go.
+    @State private var deleting: [OfflineDownload] = []
     private var offline: OfflineStore { OfflineStore.shared }
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 14)] }
 
@@ -709,8 +745,10 @@ struct DownloadsTabView: View {
                 } else {
                     ScrollView {
                         summary.padding(.horizontal, 20).padding(.top, 4)
+                        downloadingList.padding(.horizontal, 20).padding(.top, 14)
                         LazyVGrid(columns: columns, spacing: 18) {
-                            ForEach(offline.titles) { entry in
+                            // The library: titles with something to watch (the rest are in Downloading above).
+                            ForEach(offline.titles.filter { $0.items.contains { $0.state == .done } }) { entry in
                                 card(entry.title, entry.items)
                             }
                         }
@@ -727,6 +765,110 @@ struct DownloadsTabView: View {
             if let viewModel { PlayerSheet(viewModel: viewModel) }
         }
         .sheet(item: Binding(get: { detail.map { DetailID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
+        .sheet(item: Binding(get: { managing.map { DetailID(id: $0) } }, set: { managing = $0?.id })) { ManageDownloadSheet(titleKey: $0.id, credential: store.credential) }
+        .confirmationDialog(deleting.count > 1 ? "Delete all \(deleting.count) downloads?" : deleting.first?.state == .done ? "Delete this download?" : "Cancel this download?",
+                            isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
+            Button(deleting.count > 1 ? "Delete all" : deleting.first?.state == .done ? "Delete" : "Cancel download", role: .destructive) {
+                for d in deleting { offline.remove(d.id) }
+                deleting = []
+            }
+        } message: {
+            Text("It’s removed from this phone. You can download it again later.")
+        }
+    }
+
+    /// Press and hold on a download on its way: details, pause or carry on, manage, cancel.
+    @ViewBuilder private func rowMenu(_ d: OfflineDownload) -> some View {
+        Button { detail = d.id } label: { Label("Details", systemImage: "info.circle") }
+        if d.state == .paused || d.state == .failed {
+            Button { offline.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
+        } else {
+            Button { offline.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
+        }
+        Button { managing = d.titleKey } label: { Label("Manage download", systemImage: "slider.horizontal.3") }
+        Divider()
+        Button(role: .destructive) { deleting = [d] } label: { Label("Cancel download", systemImage: "xmark.circle") }
+    }
+
+    /// Press and hold on a poster: play, manage, favourite, delete.
+    @ViewBuilder private func titleMenu(_ title: OfflineTitle, _ items: [OfflineDownload]) -> some View {
+        if let pick = items.first(where: { $0.state == .done }) {
+            Button { play(pick) } label: { Label("Play", systemImage: "play.fill") }
+        }
+        Button { managing = items.first?.titleKey } label: { Label("Manage download", systemImage: "slider.horizontal.3") }
+        let favorite = store.isFavorite(title.mediaItem)
+        Button { store.toggleFavorite(title.mediaItem) } label: {
+            Label(favorite ? "Remove from Favourites" : "Add to Favourites", systemImage: favorite ? "heart.slash" : "heart")
+        }
+        Divider()
+        Button(role: .destructive) { deleting = items } label: {
+            Label(items.count > 1 ? "Delete all \(items.count)" : "Delete download", systemImage: "trash")
+        }
+    }
+
+    private func play(_ d: OfflineDownload) {
+        Task {
+            if viewModel == nil { viewModel = CatalogViewModel(store: store) }
+            await viewModel?.openOffline(d)
+        }
+    }
+
+    /// Every download on its way, one row each (a show with several episodes going shows them all).
+    @ViewBuilder private var downloadingList: some View {
+        let going = offline.items.filter { $0.state != .done }.sorted { $0.createdAt < $1.createdAt }
+        if !going.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Downloading").font(.title3.weight(.bold))
+                    Text("\(going.count)").font(.subheadline.weight(.bold)).foregroundStyle(.secondary).monospacedDigit()
+                }
+                ForEach(going) { d in
+                    Button { detail = d.id } label: { downloadingRow(d) }
+                        .buttonStyle(.plain)
+                        .contextMenu { rowMenu(d) }
+                }
+            }
+        }
+    }
+
+    private func downloadingRow(_ d: OfflineDownload) -> some View {
+        let fraction = offline.shownFraction(d)
+        return HStack(spacing: 12) {
+            OfflineArt(file: d.episode != nil ? offline.stillURL(d) : offline.posterURL(d.title),
+                       remote: TMDBImage.url(path: d.episode?.stillPath ?? d.title.posterPath, size: .w500))
+                .frame(width: 88, height: 50)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(d.title.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if let e = d.episode {
+                        Text("S\(e.season) · E\(e.episode)\(e.name.isEmpty ? "" : " · \(e.name)")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                OfflineProgressBar(fraction: fraction, state: d.state)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(d.state == .downloading ? (d.total > 0 ? "\(OfflineStore.format(offline.shownBytes(d))) of \(OfflineStore.format(d.total))" : "Starting…") : offline.stateLine(d))
+                        .foregroundStyle(d.state == .failed ? .red : d.state == .waiting ? .orange : .secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(figures(d, fraction)).fontWeight(.bold).monospacedDigit()
+                        .foregroundStyle(d.state == .failed ? .red : d.state == .downloading ? .white : .secondary)
+                        .lineLimit(1).layoutPriority(1)
+                }
+                .font(.caption2)
+            }
+        }
+        .padding(10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    /// Percent, then speed and time left while it runs.
+    private func figures(_ d: OfflineDownload, _ fraction: Double) -> String {
+        var parts = ["\(Int((fraction * 100).rounded()))%"]
+        if d.state == .downloading, let speed = offline.speed[d.id], speed > 0 { parts.append("\(OfflineStore.format(Int64(speed)))/s") }
+        if d.state == .downloading, let left = OfflineStore.roughTime(offline.eta[d.id]) { parts.append("\(left.replacingOccurrences(of: "About ", with: "")) left") }
+        return parts.joined(separator: " · ")
     }
 
     private var summary: some View {
@@ -800,6 +942,7 @@ struct DownloadsTabView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu { titleMenu(title, items) }
         .accessibilityLabel("\(title.title), \(meta)")
     }
 }

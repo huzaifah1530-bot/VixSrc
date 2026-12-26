@@ -6,7 +6,7 @@ import { configureDefaultSession, configureEmbedSession, lockDownContents, setPl
 import { resolveStreams } from './resolvers/streams'
 import { clearDebridToken, debridStatus, setDebridToken, setTunnelConnection, torrentioRelease, torrentioResolve, torrentioStreams } from './resolvers/torrentio'
 import {
-  offlineCandidates, offlineCaptions, offlineList, offlineMore, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, startDownloads, stopDownloads
+  offlineCandidates, offlineCaptions, offlineList, offlineStartStream, offlineMore, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, startDownloads, stopDownloads
 } from './offline/downloads'
 import { stopOfflineServer } from './offline/server'
 import * as anime from './resolvers/animekai'
@@ -197,6 +197,7 @@ function registerIpc() {
   ipcMain.handle('offline:candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => offlineCandidates(imdbId, season, episode))
   ipcMain.handle('offline:captions', (_e, setup: unknown, sourceId: unknown) => offlineCaptions(setup, sourceId))
   ipcMain.handle('offline:start', (_e, req: unknown) => offlineStart(req))
+  ipcMain.handle('offline:start-stream', (_e, req: unknown) => offlineStartStream(req))
   ipcMain.handle('offline:more', (_e, baseId: unknown, episodes: unknown) => offlineMore(baseId, episodes))
   ipcMain.handle('offline:remove', (_e, id: unknown) => offlineRemove(id))
   ipcMain.on('offline:pause', (_e, id: unknown) => offlinePause(id))

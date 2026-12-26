@@ -16,7 +16,8 @@ import { guardPartyLeave } from '../party/ConfirmDialog'
 import { PlayerSlot, revealPlayer } from '../details/PlayerSlot'
 import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDialog'
 import { ProgressBar, StateText, posterOf } from './common'
-import { openDownloadDetails, openManage } from './DownloadDialogs'
+import { deleteDownload, openDownloadDetails, openManage } from './DownloadDialogs'
+import { showContextMenu } from '@/components/Media'
 
 export function OfflineDetailsPage({ keyName }: { keyName: string }) {
   const items = useTitleDownloads(keyName)
@@ -109,7 +110,17 @@ function Page({ items }: { items: OfflineDownload[] }) {
                 const ready = d.state === 'done'
                 const current = recent?.resumeSeason === ep.season && recent?.resumeEpisode === ep.episode
                 return (
-                  <button key={d.id} className={cx('episode', current && 'is-current', !ready && 'is-pending')} onClick={() => (ready ? play(d) : openDownloadDetails(d.id))}>
+                  <button key={d.id} className={cx('episode', current && 'is-current', !ready && 'is-pending')} onClick={() => (ready ? play(d) : openDownloadDetails(d.id))}
+                    onContextMenu={e => showContextMenu(e, [
+                      ...(ready ? [{ label: 'Play', onSelect: () => play(d) }] : [
+                        { label: 'Details', onSelect: () => openDownloadDetails(d.id) },
+                        d.state === 'paused' || d.state === 'failed'
+                          ? { label: d.state === 'failed' ? 'Try again' : 'Resume', onSelect: () => window.vela.offline.resume(d.id) }
+                          : { label: 'Pause', onSelect: () => window.vela.offline.pause(d.id) }
+                      ]),
+                      { label: 'Manage download…', onSelect: () => openManage(`${title.type}:${title.tmdbId}`) },
+                      { label: ready ? 'Delete episode' : 'Cancel download', danger: true, separator: true, onSelect: () => void deleteDownload(d) }
+                    ])}>
                     <div className="episode-still">
                       {d.art.still ? <img src={d.art.still} alt="" loading="lazy" /> : null}
                       <span className="episode-play">{ready ? <Icon name="play" size={14} fill /> : <Icon name="download" size={14} stroke={2.2} />}</span>

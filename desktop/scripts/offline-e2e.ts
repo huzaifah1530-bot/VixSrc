@@ -16,7 +16,7 @@ import { ffmpegBin, ffmpegDir } from '../src/main/media/ffmpeg'
 import { stopRemux } from '../src/main/media/remux'
 import { setTunnelConnection, torrentioRelease } from '../src/main/resolvers/torrentio'
 import { tunnelHello } from '../src/main/resolvers/tunnel'
-import { offlineCandidates, offlineCaptions, offlineList, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, startDownloads, stopDownloads } from '../src/main/offline/downloads'
+import { offlineCandidates, offlineCaptions, offlineList, offlinePause, offlinePlay, offlineRemove, offlineResume, offlineStart, offlineStartStream, startDownloads, stopDownloads } from '../src/main/offline/downloads'
 import { stopOfflineServer } from '../src/main/offline/server'
 
 const desktop = resolve(__dirname, '..')
@@ -68,6 +68,8 @@ const fake = {
   gone: false,
   /** Cuts the download being sent now. */
   cutNow: false,
+  /** Answers the next download request with the whole file, ignoring its range. */
+  ignoreRange: false,
   resolves: 0,
   downloadLinks: 0,
   ranges: [] as string[],
@@ -108,7 +110,9 @@ function startTunnel(): Promise<void> {
     const download = media[1] === 'dl'
     if (download) { fake.ranges.push(range); fake.purposes.push(String(req.headers['x-vela-purpose'] ?? '')) }
     if (download && fake.gone) { fake.gone = false; res.writeHead(410, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'link_expired', message: 'expired' } })); return }
-    const m = /^bytes=(\d+)-(\d*)$/.exec(range)
+    const ignored = download && fake.ignoreRange && !!range
+    if (ignored) fake.ignoreRange = false
+    const m = ignored ? null : /^bytes=(\d+)-(\d*)$/.exec(range)
     const start = m ? +m[1] : 0, end = m && m[2] ? Math.min(+m[2], data.length - 1) : data.length - 1
     res.writeHead(m ? 206 : 200, { 'Content-Type': 'video/x-matroska', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', ...(m ? { 'Content-Range': `bytes ${start}-${end}/${data.length}` } : {}) })
     let at = start
@@ -208,6 +212,13 @@ async function main() {
   await until('the drop', () => fake.ranges.length >= 3, 30_000)
   const dropRange = /^bytes=(\d+)-$/.exec(fake.ranges[2])
   check(!!dropRange && Number(dropRange[1]) > pausedAt, 'after a dropped connection it carries on from what it has', fake.ranges[2])
+  // A server that ignores the range once: what is on disk stays, and the next request carries on from it.
+  const ranged = fake.ranges.length
+  fake.ignoreRange = true
+  fake.cutNow = true
+  await until('the range to be ignored and asked again', () => fake.ranges.length >= ranged + 2, 30_000)
+  const kept = /^bytes=(\d+)-$/.exec(fake.ranges[ranged + 1] ?? '')
+  check(!!kept && Number(kept[1]) > pausedAt, 'a server ignoring the range doesn’t make it start again', `${fake.ranges[ranged]} then ${fake.ranges[ranged + 1]}`)
   const linksBefore = fake.downloadLinks
   fake.gone = true
   fake.cutNow = true
@@ -239,6 +250,83 @@ async function main() {
   check(epPlay.format === 'hls', 'AC-3 sound is converted while it plays, as for a stream', epPlay.format)
   check((await play(epPlay.url, true)) > 0, 'and it plays')
   torrentioRelease()
+
+  // ── A server that only streams: its HLS stream is saved, segment by segment ──
+  const hlsDir = join(work, 'hls')
+  if (!existsSync(join(hlsDir, 'index.m3u8'))) {
+    mkdirSync(hlsDir, { recursive: true })
+    execFileSync(ffmpegBin(ffmpegDir()!, 'ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-y', '-i', movie, '-map', '0:v', '-map', '0:a', '-c', 'copy',
+      '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_segment_filename', join(hlsDir, 'seg%03d.ts'), join(hlsDir, 'index.m3u8')])
+  }
+  // Signed addresses: `tok` changes after 10 segments, and old ones are refused (403), as hosts do when they expire.
+  let tok = 1, served = 0, refused = 0
+  // One segment is cut halfway once: it must carry on from what it got (a Range), not start again.
+  let cutOnce = true
+  const segmentRanges: string[] = []
+  // seg012 answers 429 the first time: everything waits 10 s, then carries on.
+  let limited = 0
+  const seg12: number[] = []
+  const hls = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x')
+    if (u.pathname === '/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8?tok=${tok}\n#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720\nhigh.m3u8?tok=${tok}\n`)
+      return
+    }
+    if (Number(u.searchParams.get('tok')) !== tok) { refused++; res.writeHead(403).end(); return }
+    if (u.pathname === '/high.m3u8' || u.pathname === '/low.m3u8') {
+      const text = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').replace(/^(seg\d+\.ts)$/gm, `$1?tok=${tok}`)
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }).end(text)
+      return
+    }
+    const seg = /^\/(seg\d+\.ts)$/.exec(u.pathname)
+    if (seg && existsSync(join(hlsDir, seg[1]))) {
+      const body = readFileSync(join(hlsDir, seg[1]))
+      if (seg[1] === 'seg012.ts') {
+        seg12.push(Date.now())
+        if (limited++ === 0) { res.writeHead(429, { 'Retry-After': '1' }).end(); return }
+      }
+      const r = /^bytes=(\d+)-$/.exec(String(req.headers.range ?? ''))
+      if (seg[1] === 'seg005.ts') segmentRanges.push(String(req.headers.range ?? ''))
+      if (seg[1] === 'seg005.ts' && cutOnce && !r) {
+        cutOnce = false
+        res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': body.length })
+        res.write(body.subarray(0, Math.floor(body.length / 2)))
+        setTimeout(() => res.destroy(), 100)
+        return
+      }
+      if (++served === 10) tok++
+      if (r) {
+        const from = Number(r[1])
+        res.writeHead(206, { 'Content-Type': 'video/mp2t', 'Content-Range': `bytes ${from}-${body.length - 1}/${body.length}`, 'Content-Length': body.length - from }).end(body.subarray(from))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': body.length }).end(body)
+      return
+    }
+    res.writeHead(404).end()
+  })
+  await new Promise<void>(r => hls.listen(0, '127.0.0.1', () => r()))
+  const hlsOrigin = `http://127.0.0.1:${(hls.address() as AddressInfo).port}`
+  const segments = readFileSync(join(hlsDir, 'index.m3u8'), 'utf8').split('\n').filter(l => /^seg\d+\.ts$/.test(l)).length
+  const st = await offlineStartStream({
+    title: title('movie', '9003', 'tt0000003'), name: 'Direct stream',
+    recipe: { kind: 'web', server: 'TestSrc', pageUrl: `${hlsOrigin}/master.m3u8`, name: 'Direct stream' }
+  })
+  await until('stream done', () => find(st.id)?.state === 'done' || find(st.id)?.state === 'failed', 120_000)
+  const streamDone = find(st.id)!
+  check(streamDone.state === 'done', 'a stream-only server’s stream is saved', streamDone.error ?? `${segments} segments`)
+  check(refused > 0 && served >= segments, 'when its addresses expire halfway it finds the stream again and carries on', `${refused} refused, ${served} segments served`)
+  check(seg12.length >= 2 && seg12[1] - seg12[0] >= 9_500, 'a 429 waits 10 seconds, then carries on by itself', seg12.length >= 2 ? `asked again after ${((seg12[1] - seg12[0]) / 1000).toFixed(1)} s` : `${seg12.length} request(s)`)
+  check(segmentRanges.length >= 2 && /^bytes=\d+-$/.test(segmentRanges[1]), 'a segment cut halfway carries on from what it got', segmentRanges.join(' then '))
+  const savedSeg = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'v1-s5.ts'))
+  check(sha(savedSeg) === sha(readFileSync(join(hlsDir, 'seg005.ts'))), 'and comes out the same, byte for byte')
+  const savedHls = readFileSync(join(work, 'user', 'Downloads', st.id, 'hls', 'm.m3u8'), 'utf8')
+  check(/v1\.m3u8/.test(savedHls) && !/v0\.m3u8/.test(savedHls), 'only the best variant is kept', savedHls.split('\n').filter(l => l.endsWith('.m3u8')).join(','))
+  const streamPlay = await offlinePlay(st.id)
+  check(streamPlay.format === 'hls' && /\/h\/movie-9003\/m\.m3u8$/.test(streamPlay.url), 'it plays from this PC as HLS', streamPlay.url.replace(/[0-9a-f]{32}/, '…'))
+  hls.close()
+  check((await play(streamPlay.url, true)) > 0, 'and it plays with nothing but the saved files')
+  await offlineRemove(st.id)
 
   // ── Deleting ──
   const left = await offlineRemove(id)

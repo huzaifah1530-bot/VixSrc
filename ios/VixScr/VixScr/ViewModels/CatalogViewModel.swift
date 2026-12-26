@@ -159,11 +159,16 @@ final class CatalogViewModel {
         if let caption = download.caption, caption.saved {
             saved = [ExternalSubtitle(label: "\(caption.label) · Downloaded", url: OfflineStore.shared.captionURL(download), referer: "")]
         }
+        // The subtitle tracks that came with a saved stream (anime soft subs).
+        for (n, label) in (download.subtitles ?? []).enumerated() {
+            let file = OfflineStore.shared.subtitleURL(download, n)
+            if FileManager.default.fileExists(atPath: file.path) { saved.append(ExternalSubtitle(label: label, url: file, referer: "")) }
+        }
         stream.subtitles = saved
         nativeSources = [stream]
         selectedNativeSourceIndex = 0
         loadNativeSource(at: 0)
-        guard ConnectionMonitor.shared.isOnline else { return }
+        guard ConnectionMonitor.shared.isOnline, !download.title.imdbId.isEmpty else { return }
         let imdb = download.title.imdbId, season = download.episode?.season, number = download.episode?.episode
         let release = download.source.release, id = download.id
         Task { @MainActor [weak self] in

@@ -25,6 +25,7 @@ const api: VelaApi & { account: AccountApi } = {
     candidates: (imdbId, season, episode) => ipcRenderer.invoke('offline:candidates', imdbId, season, episode),
     captions: (setup, sourceId) => ipcRenderer.invoke('offline:captions', setup, sourceId),
     start: req => ipcRenderer.invoke('offline:start', req),
+    startStream: req => ipcRenderer.invoke('offline:start-stream', req),
     more: (baseId, episodes) => ipcRenderer.invoke('offline:more', baseId, episodes),
     remove: id => ipcRenderer.invoke('offline:remove', id),
     pause: id => ipcRenderer.send('offline:pause', id),

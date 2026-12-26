@@ -17,7 +17,6 @@ import { openTitleSettings, titleKind } from '../titlesettings/TitleSettingsDial
 import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
 import { openDownloadSetup } from '../offline/SetupDialog'
 import { openDownloadDetails } from '../offline/DownloadDialogs'
-import { useCanDownload } from '../offline/common'
 import { confirmAction } from '../party/ConfirmDialog'
 import { finishedDownload, fractionOf, titleKeyOf, useOffline } from '@/stores/offline'
 import { useNav } from '@/stores/ui'
@@ -38,7 +37,6 @@ export function DetailsPage({ item }: { item: MediaItem }) {
   const startTmdb = usePlayer(s => s.playTmdb)
   const playTmdb: typeof startTmdb = (...args) => guardPartyLeave(`Playing ${item.title}`, () => { startTmdb(...args); revealPlayer() })
   const customised = useTitleSettings(s => isCustomised(s.byTitle[showKey(item)] ? titleSettingsOf(item) : null))
-  const canDownload = useCanDownload()
   const downloads = useOffline(s => s.list)
   const movieDownload = item.type === 'movie' ? downloads.find(d => titleKeyOf(d.title) === titleKeyOf(item)) : undefined
   const hasDownloads = downloads.some(d => titleKeyOf(d.title) === titleKeyOf(item))
@@ -130,15 +128,14 @@ export function DetailsPage({ item }: { item: MediaItem }) {
                 <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons.map(s => s.seasonNumber))}>
                   <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie' : 'Show'} Settings
                 </button>
-                {(canDownload || movieDownload) && (
-                  <button className={cx('btn', movieDownload?.state === 'done' && 'is-active')} onClick={download}
+                {/* Every server can download: Torrentio saves the file, the others save their stream. */}
+                <button className={cx('btn', movieDownload?.state === 'done' && 'is-active')} onClick={download}
                     title={movieDownload?.state === 'done' ? 'Downloaded on this PC' : item.type === 'tv' ? 'Download episodes to watch without a connection' : 'Download to watch without a connection'}>
                     <Icon name={movieDownload?.state === 'done' ? 'check' : 'download'} size={14} stroke={movieDownload?.state === 'done' ? 2.6 : undefined} />
                     {movieDownload?.state === 'done' ? 'Downloaded'
                       : movieDownload && movieDownload.state !== 'failed' ? `Downloading ${Math.round(fractionOf(movieDownload) * 100)}%`
                         : 'Download'}
                   </button>
-                )}
                 {item.type === 'tv' && hasDownloads && (
                   <button className="btn" title="The episodes downloaded on this PC" onClick={() => useNav.getState().push({ name: 'offline-details', key: titleKeyOf(item), title: item.title })}>
                     <Icon name="check" size={14} stroke={2.6} />Downloaded episodes

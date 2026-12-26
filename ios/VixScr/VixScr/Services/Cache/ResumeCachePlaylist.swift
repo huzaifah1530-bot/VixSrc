@@ -235,7 +235,7 @@ enum HLSPlaylist {
         return nil
     }
 
-    private static func attribute(_ key: String, in line: String) -> String? {
+    static func attribute(_ key: String, in line: String) -> String? {
         locate(key, in: line).map { String(line[$0.value]) }
     }
 

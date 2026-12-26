@@ -6,7 +6,7 @@ import { animeSlug } from '@/lib/tmdb'
 import { progressFraction, useIsFavorite, useLibrary } from '@/stores/library'
 import { usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
-import { toast } from '@/stores/ui'
+import { toast, useNav } from '@/stores/ui'
 import { cx } from '@/lib/format'
 import { showKey } from '@shared/introSkip'
 import { guardPartyLeave } from '../party/ConfirmDialog'
@@ -14,6 +14,8 @@ import { PlayerSlot, revealPlayer } from '../details/PlayerSlot'
 import { openTitleSettings } from '../titlesettings/TitleSettingsDialog'
 import { isCustomised, titleSettingsOf, useTitleSettings } from '@/stores/titleSettings'
 
+import { openAnimeDownload } from '../offline/AnimeSetupDialog'
+import { titleKeyOf, useOffline } from '@/stores/offline'
 export function AnimeDetailsPage({ item }: { item: MediaItem }) {
   const [details, setDetails] = useState<AnimeDetails | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -26,7 +28,7 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
   const toggle = useLibrary(s => s.toggleFavorite)
   const playAnime = usePlayer(s => s.playAnime)
   const playing = usePlayer(s => (s.item?.tmdbId === item.tmdbId ? s.anime?.episode.number : null))
-
+  const hasDownloads = useOffline(s => s.list.some(d => titleKeyOf(d.title) === titleKeyOf(item)))
   const load = () => {
     const slug = animeSlug(item)
     if (!slug || !server) { setError('No anime server configured.'); return }
@@ -85,6 +87,15 @@ export function AnimeDetailsPage({ item }: { item: MediaItem }) {
                 <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(full)}>
                   <Icon name="gear" size={14} />Anime Settings
                 </button>
+                <button className="btn" disabled={!details || !server || !resumeEp} title="Download episodes to watch without a connection"
+                  onClick={() => details && server && resumeEp && openAnimeDownload(full, details, server, resumeEp)}>
+                  <Icon name="download" size={14} />Download
+                </button>
+                {hasDownloads && (
+                  <button className="btn" title="The episodes downloaded on this PC" onClick={() => useNav.getState().push({ name: 'offline-details', key: titleKeyOf(item), title: item.title })}>
+                    <Icon name="check" size={14} stroke={2.6} />Downloaded episodes
+                  </button>
+                )}
               </div>
             </div>
           </div>
