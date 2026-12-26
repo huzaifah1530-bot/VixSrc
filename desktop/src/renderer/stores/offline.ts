@@ -1,8 +1,9 @@
-// Downloads on this PC, as main reports them (main/offline/downloads.ts). The list is fetched once and again
+// Downloads on this computer, as main reports them (main/offline/downloads.ts). The list is fetched once and again
 // whenever main says something changed, so every page shows the same progress.
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import type { MediaItem, MediaType, OfflineDownload, OfflineTitle } from '@shared/types'
+import { minutesText } from '@/lib/format'
 
 interface OfflineStore {
   list: OfflineDownload[]
@@ -76,39 +77,74 @@ export function finishedDownload(list: OfflineDownload[], item: { type: MediaTyp
 export const isActive = (d: OfflineDownload) => d.state === 'downloading' || d.state === 'queued' || d.state === 'waiting'
 export const fractionOf = (d: OfflineDownload) => (d.state === 'done' ? 1 : d.total > 0 ? Math.min(1, d.bytes / d.total) : 0)
 
+/** Sizes as Windows shows them (1 GB = 1024³ bytes), one decimal at most: "4.2 GB", "12 GB", "850 MB". */
 export function formatBytes(bytes: number): string {
   if (!(bytes > 0)) return '0 MB'
   const gb = bytes / 1024 ** 3
-  if (gb >= 1) return `${gb < 10 ? gb.toFixed(2) : gb.toFixed(1)} GB`
+  if (gb >= 1) return `${gb < 10 ? gb.toFixed(1).replace(/\.0$/, '') : Math.round(gb)} GB`
   const mb = bytes / 1024 ** 2
-  return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`
+  return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, '') : Math.round(mb)} MB`
 }
 
-/** "24.6 MB/s" or "6.1 Mbps"-style speed in bytes. */
+/** "24.6 MB/s". */
 export const formatSpeed = (bytesPerSec: number) => `${formatBytes(bytesPerSec)}/s`
 
-/** A rough time left: "About 12 min", "About 1 h 20 min", "Less than a minute". */
-export function formatEta(seconds: number | null, rough = true): string | null {
+/** Time left, as the rest of the app writes it: "1h 20m", "12m", "Under a minute" (null when unknown). */
+export function formatEta(seconds: number | null): string | null {
   if (seconds === null || !Number.isFinite(seconds)) return null
-  if (seconds < 60) return rough ? 'Less than a minute' : `${Math.max(1, Math.round(seconds))} s`
-  const min = Math.round(seconds / 60)
-  const text = min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`
-  return rough ? `About ${text}` : text
+  if (seconds < 60) return 'Under a minute'
+  return minutesText(seconds / 60)
 }
 
-/** One line for a download that isn't finished: where it's at. */
-export function stateLine(d: OfflineDownload): string {
+/** The state's name (DESIGN.md, terminology): Waiting, Downloading, Paused, Downloaded, Couldn’t download. */
+export function stateName(d: OfflineDownload): string {
   switch (d.state) {
-    case 'queued': return d.bytes > 0 ? `Queued · ${Math.round(fractionOf(d) * 100)}%` : 'Queued'
-    case 'paused': return `Paused · ${Math.round(fractionOf(d) * 100)}%`
-    case 'waiting': return d.error ?? 'Waiting…'
-    case 'failed': return d.error ?? 'Stopped'
+    case 'queued': case 'waiting': return 'Waiting'
+    case 'paused': return 'Paused'
+    case 'failed': return 'Couldn’t download'
+    case 'done': return 'Downloaded'
+    case 'downloading': return 'Downloading'
+  }
+}
+
+/** One short line for a download that isn't finished: where it's at. */
+export function stateLine(d: OfflineDownload): string {
+  const pct = `${Math.round(fractionOf(d) * 100)}%`
+  switch (d.state) {
+    case 'queued': return d.bytes > 0 ? `Waiting · ${pct}` : 'Waiting'
+    case 'paused': return `Paused · ${pct}`
+    case 'waiting': return downloadProblem(d).title
+    case 'failed': return downloadProblem(d).title
     case 'done': return 'Downloaded'
     case 'downloading': {
       const eta = formatEta(d.eta)
-      return d.total > 0 ? `${eta ? `${eta} left` : 'Starting…'}` : 'Starting…'
+      return d.total > 0 && eta ? (eta === 'Under a minute' ? 'Under a minute left' : `${eta} left`) : 'Starting…'
     }
   }
+}
+
+/**
+ * What went wrong with a download, in the viewer's words: a title, one sentence of what to do, and the raw text for
+ * the error report. The download keeps the message it stopped with; the services involved are named only where the
+ * viewer has to deal with them (connecting Real-Debrid or Vela Tunnel).
+ */
+export function downloadProblem(d: Pick<OfflineDownload, 'state' | 'error'>): { title: string; message: string; details: string } {
+  const raw = d.error ?? ''
+  const is = (re: RegExp) => re.test(raw)
+  const pick = (title: string, message: string) => ({ title, message, details: raw || (d.state === 'failed' ? 'No details' : '') })
+  if (d.state === 'waiting' || is(/waiting for a connection/i)) return pick('Waiting for a connection', 'It carries on by itself when you’re back online.')
+  if (is(/missing/i)) return pick('The downloaded file is missing', 'Delete it, then download it again.')
+  if (is(/disk is full|ENOSPC/i)) return pick('Not enough space', 'Free some space on this computer, then try again.')
+  if (is(/connect real-debrid|in settings › servers/i)) return pick('Downloads need Real-Debrid or Vela Tunnel', 'Connect one in Settings › Servers, then try again.')
+  if (is(/tunnel needs an update|needs an update/i)) return pick('Vela Tunnel needs an update', 'Install the latest Vela Tunnel on the computer it runs on, then try again.')
+  if (is(/password can.t download/i)) return pick('This Vela Tunnel password can’t download', 'Ask the tunnel’s owner to allow downloads for it.')
+  if (is(/no longer has this file|expired/i)) return pick('This file isn’t available any more', 'Delete it, then download another source.')
+  if (is(/imdb/i)) return pick('This title can’t be downloaded', 'There’s no file for it on this server.')
+  if (is(/live stream|nothing to download|can.t be downloaded/i)) return pick('This stream can’t be downloaded', 'Try another server.')
+  if (is(/slow down|keeps refusing|refused/i)) return pick('The server isn’t sending this file', 'Try again later.')
+  if (is(/right size|wrong part|from the start|carry on|starts again/i)) return pick('The download didn’t finish properly', 'Try again. If it happens again, delete it and download it again.')
+  if (is(/connection dropped|stopped sending|sent nothing/i)) return pick('The connection dropped', 'Try again.')
+  return pick('Couldn’t download', 'Try again, or download another source.')
 }
 
 /** Whether there is a connection, following the system's online and offline events. */

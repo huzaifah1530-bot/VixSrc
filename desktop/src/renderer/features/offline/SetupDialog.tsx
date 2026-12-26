@@ -1,5 +1,5 @@
-// Download setup: choose the file (the same Real-Debrid files the player lists) and, if you like, one caption track
-// to save with it, for a movie or one episode. The tracks inside the file are always kept, since the whole file is saved.
+// Download setup: choose the source (the same Real-Debrid files the player lists) and, if you like, one caption
+// track to save with it, for a movie or one episode. The tracks inside the file are always kept, since the whole file is saved.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
@@ -8,16 +8,19 @@ import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridL
 import { closestSource } from '@shared/sourceMatch'
 import { serverKey } from '@shared/sync'
 import { Icon } from '@/components/Icon'
-import { cx } from '@/lib/format'
+import { cx, sourceName } from '@/lib/format'
 import { imageUrl, tmdb, type TvDetails, type TvEpisode } from '@/lib/tmdb'
 import { airedEpisodesBy } from '@shared/released'
 import { tvSchedule } from '@/lib/schedule'
 import { TORRENTIO_BASE, isTorrentio, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/ui'
-import { formatBytes, titleKeyOf, useOffline } from '@/stores/offline'
+import { downloadProblem, formatBytes, titleKeyOf, useOffline } from '@/stores/offline'
 import { seasonsOf } from '../details/actions'
 import { SourceRow } from '../player/sourceMenu'
-import { Group, Sheet, ipcMessage } from './common'
+import { Group, Sheet } from './common'
+import { Segmented } from '@/components/Chrome'
+import { CopyDetailsButton } from '@/components/Media'
+import { errorText, itemLine } from '@/lib/errorReport'
 
 interface SetupState {
   item: MediaItem | null
@@ -40,6 +43,16 @@ export function DownloadSetupHost() {
 
 const mbpsOf = (bytes: number | undefined, minutes: number | null | undefined) => (bytes && minutes ? (bytes * 8) / (minutes * 60) / 1e6 : undefined)
 
+/** What stopped the setup, in the viewer's words, with the raw text for the report. */
+interface Problem { title: string; message: string; details?: string }
+class Shown extends Error { constructor(readonly problem: Problem) { super(problem.details ?? problem.title) } }
+const asProblem = (err: unknown): Problem => {
+  if (err instanceof Shown) return err.problem
+  const raw = errorText(err)
+  const p = downloadProblem({ state: 'failed', error: raw })
+  return { title: p.title === 'Couldn’t download' ? 'Couldn’t get this ready to download' : p.title, message: p.message, details: raw || 'No details' }
+}
+
 function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { season: number; episode: number } | null; onClose: () => void }) {
   const isTV = item.type === 'tv'
   const downloads = useOffline(s => s.list)
@@ -51,7 +64,7 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
   const [source, setSource] = useState<string | null>(null)
   const [captions, setCaptions] = useState<OfflineCaptionChoice[] | null>(null)
   const [caption, setCaption] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Problem | null>(null)
   const [starting, setStarting] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const gen = useRef(0)
@@ -77,7 +90,7 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
     ;(async () => {
       try {
         const ids = await tmdb<{ imdb_id?: string | null }>(`/${item.type}/${item.tmdbId}/external_ids`)
-        if (!ids?.imdb_id) throw new Error('TMDB has no IMDb id for this title, which Torrentio needs.')
+        if (!ids?.imdb_id) throw new Shown({ title: 'This title can’t be downloaded', message: 'There’s no file for it on this server yet.', details: 'TMDB has no IMDb id for this title' })
         if (item.type === 'movie') {
           const movie = await tmdb<{ runtime?: number | null; genres?: { name: string }[] }>(`/movie/${item.tmdbId}`)
           if (live) setDetails({ imdbId: ids.imdb_id, genres: (movie.genres ?? []).slice(0, 3).map(g => g.name).join(', '), seasons: [], runtime: movie.runtime || null })
@@ -86,10 +99,10 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
         const [tv, schedule] = await Promise.all([tmdb<TvDetails>(`/tv/${item.tmdbId}`), tvSchedule(item.tmdbId, ids.imdb_id)])
         const seasons = seasonsOf(tv, schedule).map(s => s.seasonNumber).filter(n => n > 0)
         if (!live) return
-        if (!seasons.length) throw new Error('This show has no episodes to download yet.')
+        if (!seasons.length) throw new Shown({ title: 'Nothing to download yet', message: 'This show has no episodes out yet.', details: 'No aired seasons' })
         setDetails({ imdbId: ids.imdb_id, genres: (tv.genres ?? []).slice(0, 3).map(g => g.name).join(', '), seasons, runtime: null })
         setSeason(s => (s !== null && seasons.includes(s) ? s : seasons[0]))
-      } catch (err) { if (live) setError(ipcMessage(err)) }
+      } catch (err) { if (live) setError(asProblem(err)) }
     })()
     return () => { live = false }
   }, [item.tmdbId, item.type, attempt])
@@ -105,10 +118,10 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
         const list = airedEpisodesBy((await tmdb<{ episodes?: TvEpisode[] }>(`/tv/${item.tmdbId}/season/${season}`)).episodes ?? [], schedule)
           .sort((a, b) => a.episode_number - b.episode_number)
         if (!live) return
-        if (!list.length) throw new Error(`TMDB lists no episodes for season ${season}.`)
+        if (!list.length) throw new Shown({ title: `No episodes of season ${season} are out yet`, message: 'Choose another season.', details: `No aired episodes in season ${season}` })
         setEpisodes(list)
         setEpisode(e => (e !== null && list.some(x => x.episode_number === e) ? e : (list.find(x => !have(season, x.episode_number)) ?? list[0]).episode_number))
-      } catch (err) { if (live) setError(ipcMessage(err)) }
+      } catch (err) { if (live) setError(asProblem(err)) }
     })()
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -121,9 +134,9 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
     setStreams(null); setPick(0); setTracks(null); setTrack(null); setError(null)
     window.vela.resolveStreams(pageUrl).then(found => {
       if (!live) return
-      if (!found.length) { setError(`${server.name} only plays this in its own web player, which can’t be downloaded. Try another server.`); return }
+      if (!found.length) { setError({ title: `${server.name} can’t download this`, message: 'It only plays it in its own player. Try another server.', details: `No downloadable streams at ${server.name}` }); return }
       setStreams(found)
-    }).catch(err => { if (live) setError(ipcMessage(err)) })
+    }).catch(err => { if (live) setError(asProblem(err)) })
     window.vela.subtitles.thirdParty(isTV ? { imdbId: details.imdbId, season: season!, episode: episode! } : { imdbId: details.imdbId })
       .then(t => { if (live) setTracks(t) }).catch(() => { if (live) setTracks([]) })
     return () => { live = false }
@@ -137,13 +150,13 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
     const req = isTV ? window.vela.offline.candidates(details.imdbId, season!, episode!) : window.vela.offline.candidates(details.imdbId)
     req.then(found => {
       if (g !== gen.current) return
-      if (!found.sources.length) { setError(`Real-Debrid has no file for this ${isTV ? 'episode' : 'movie'} yet. Try another${isTV ? ' episode' : ''}, or later.`); return }
+      if (!found.sources.length) { setError({ title: `No file for this ${isTV ? 'episode' : 'movie'} yet`, message: isTV ? 'Try another episode, or try again later.' : 'Try again later, or choose another server.', details: 'No Real-Debrid files' }); return }
       setSetup(found)
       // First pick: the file closest to the one last watched for this title, else the best-ranked one.
       const pref = useSettings.getState().sourcePrefs?.[`${item.type}:${item.tmdbId}`]
       const near = pref && pref.server === serverKey(TORRENTIO_BASE) ? closestSource(found.sources, pref) : -1
       setSource(found.sources[Math.max(0, near)].id)
-    }).catch(err => { if (g === gen.current) setError(ipcMessage(err)) })
+    }).catch(err => { if (g === gen.current) setError(asProblem(err)) })
   }, [torrentio, details, season, episode, isTV, item.type, item.tmdbId])
 
   // The caption tracks for the chosen file (their order depends on how well they match it).
@@ -182,9 +195,9 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
           ...(t ? { caption: { label: t.label, url: t.url } } : {}),
           subtitles: s.subtitles.map(x => ({ label: x.label, url: x.url }))
         })
-        toast(`Downloading ${item.title}${episodeInfo ? ` · S${episodeInfo.season} E${episodeInfo.episode}` : ''}`)
+        toast(`Downloading ${item.title}${episodeInfo ? ` · S${episodeInfo.season} · E${episodeInfo.episode}` : ''}`)
         onClose()
-      } catch (err) { setError(ipcMessage(err)); setStarting(false) }
+      } catch (err) { setError(asProblem(err)); setStarting(false) }
       return
     }
     if (!setup || !chosen) return
@@ -194,10 +207,10 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
       const prefs = { ...useSettings.getState().sourcePrefs }
       prefs[`${item.type}:${item.tmdbId}`] = { server: serverKey(TORRENTIO_BASE), name: chosen.name, release: chosen.release.slice(0, 1000) }
       useSettings.getState().set({ sourcePrefs: prefs })
-      toast(`Downloading ${item.title}${episodeInfo ? ` · S${episodeInfo.season} E${episodeInfo.episode}` : ''}`)
+      toast(`Downloading ${item.title}${episodeInfo ? ` · S${episodeInfo.season} · E${episodeInfo.episode}` : ''}`)
       onClose()
     } catch (err) {
-      setError(ipcMessage(err))
+      setError(asProblem(err))
       setStarting(false)
     }
   }
@@ -210,23 +223,20 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
       footer={<>
         <span className="grow dl-space">
           {chosen?.sizeBytes ? <><Icon name="download" size={12} />{formatBytes(chosen.sizeBytes)}</> : null}
-          {setup?.freeBytes != null ? <span className={cx(tooBig && 'dl-bad')}>{formatBytes(setup.freeBytes)} free on this PC</span> : null}
+          {setup?.freeBytes != null ? <span className={cx(tooBig && 'dl-bad')}>{tooBig ? `Only ${formatBytes(setup.freeBytes)} free on this computer` : `${formatBytes(setup.freeBytes)} free`}</span> : null}
         </span>
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={(torrentio ? !chosen || tooBig : !streams?.[pick]) || starting || already} onClick={begin}>
           <Icon name="download" size={14} stroke={2.2} />{starting ? 'Starting…' : already ? 'Already downloaded' : 'Download'}
         </button>
       </>}>
-      <p className="dl-intro">Saved on this PC, so it plays with no connection. It shows up under Downloads in the sidebar.</p>
+      <p className="dl-intro">Saved on this computer to watch without a connection. Find it in Downloads.</p>
 
       {choices.length > 1 && (
-        <Group title="Server" footer={torrentio ? 'Torrentio saves the file itself from Real-Debrid.' : `${server ? serverLabel(server, via) : 'This server'} only streams, so its stream is saved in the background, much faster than it plays.`}>
-          <div className="dl-servers" role="radiogroup" aria-label="Server">
-            {choices.map(i => (
-              <button key={servers[i].id} role="radio" aria-checked={i === serverIndex} className={cx('dl-server', i === serverIndex && 'is-selected')} onClick={() => { setError(null); setServerIndex(i) }}>
-                {serverLabel(servers[i], via)}
-              </button>
-            ))}
+        <Group title="Server" footer={torrentio ? 'Saves the whole file.' : 'Saves the stream, faster than it plays.'}>
+          <div className="dl-servers">
+            <Segmented label="Server" value={String(serverIndex)} onChange={v => { setError(null); setServerIndex(Number(v)) }}
+              options={choices.map(i => ({ value: String(i), label: serverLabel(servers[i], via) }))} />
           </div>
         </Group>
       )}
@@ -253,22 +263,29 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
 
       {error ? (
         <Group>
-          <div className="form-row"><div className="dl-error">{error}</div><div className="form-control"><button className="btn small" onClick={() => { setError(null); setAttempt(a => a + 1) }}>Try again</button></div></div>
+          <div className="form-row is-stacked">
+            <div className="form-error">{error.title}</div>
+            <div className="form-hint">{error.message}</div>
+            <div className="form-control">
+              <button className="btn small" onClick={() => { setError(null); setAttempt(a => a + 1) }}>Try again</button>
+              <CopyDetailsButton className="small quiet" report={{ title: error.title, where: 'Download', doing: 'Getting a download ready', item: itemLine(item, isTV ? season : null, isTV ? episode : null), server: server ? serverLabel(server, via) : undefined, details: error.details }} />
+            </div>
+          </div>
         </Group>
       ) : loading ? (
-        <Group><div className="form-row dl-wait"><div className="spinner small" />{torrentio ? 'Finding files on Real-Debrid…' : `Finding the stream on ${server?.name ?? 'the server'}…`}</div></Group>
+        <Group><div className="form-row dl-wait"><div className="spinner small" />{torrentio ? 'Finding files…' : 'Finding the stream…'}</div></Group>
       ) : !torrentio ? (
         <>
-          <Group title="Stream" footer="The best quality the stream has is saved. Subtitles that come with the stream are saved too.">
+          <Group title="Stream" footer="Saved in the best quality it has, with the captions that come with it.">
             <div className="dl-files" role="radiogroup" aria-label="Stream">
               {(streams ?? []).map((s, i) => (
                 <button key={s.id} role="radio" aria-checked={i === pick} className={cx('choice-row dl-file is-compact', i === pick && 'is-selected')} onClick={() => setPick(i)}>
-                  <span className="dl-radio" aria-hidden="true" /><span className="dl-caption-name">{s.name}</span>
+                  <span className="dl-radio" aria-hidden="true" /><span className="dl-caption-name">{sourceName(s.name)}</span>
                 </button>
               ))}
             </div>
           </Group>
-          <Group title="Captions" footer="With a connection, every other track can still be chosen while it plays.">
+          <Group title="Captions" footer="With a connection, you can still choose other tracks while it plays.">
             <div className="dl-files" role="radiogroup" aria-label="Caption track">
               <button role="radio" aria-checked={track === null} className={cx('choice-row dl-file is-compact', track === null && 'is-selected')} onClick={() => setTrack(null)}>
                 <span className="dl-radio" aria-hidden="true" /><span className="dl-caption-name">None</span>
@@ -284,8 +301,8 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
         </>
       ) : (
         <>
-          <Group title="File" footer="The same files the player lists. Bigger files look better and take longer to download.">
-            <div className="dl-files" role="radiogroup" aria-label="File">
+          <Group title="Source" footer="Bigger files look better and take longer to download.">
+            <div className="dl-files" role="radiogroup" aria-label="Source">
               {rows.map(s => (
                 <button key={s.id} role="radio" aria-checked={s.id === source} className={cx('choice-row dl-file', s.id === source && 'is-selected')} onClick={() => setSource(s.id)}>
                   <span className="dl-radio" aria-hidden="true" />
@@ -294,7 +311,7 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
               ))}
             </div>
           </Group>
-          <Group title="Captions" footer="Subtitles inside the file are always kept. With a connection, every other track can still be chosen while it plays.">
+          <Group title="Captions" footer="Captions inside the file are always kept.">
             <div className="dl-files" role="radiogroup" aria-label="Caption track">
               <button role="radio" aria-checked={caption === null} className={cx('choice-row dl-file is-compact', caption === null && 'is-selected')} onClick={() => setCaption(null)}>
                 <span className="dl-radio" aria-hidden="true" /><span className="dl-caption-name">None</span>
@@ -302,7 +319,7 @@ function SetupDialog({ item, start, onClose }: { item: MediaItem; start: { seaso
               {captions === null ? (
                 <div className="form-row dl-wait"><div className="spinner small" />Finding caption tracks…</div>
               ) : captions.length === 0 ? (
-                <div className="form-row muted small">No other caption tracks were found for this file.</div>
+                <div className="form-row quiet">No other caption tracks were found for this file.</div>
               ) : captions.map(c => (
                 <button key={c.id} role="radio" aria-checked={caption === c.id} className={cx('choice-row dl-file is-compact', caption === c.id && 'is-selected')} onClick={() => setCaption(c.id)}>
                   <span className="dl-radio" aria-hidden="true" /><span className="dl-caption-name">{c.label}</span>

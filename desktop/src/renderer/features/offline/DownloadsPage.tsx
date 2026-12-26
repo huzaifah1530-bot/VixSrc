@@ -1,15 +1,15 @@
-// Downloads: what is on its way, one row each, then the library of what is saved on this PC, one poster per title.
+// Downloads: what is on its way, one row each, then the library of what is saved on this computer, one poster per title.
 // A row opens the download in detail; a poster opens the title's page (a show's lists every episode, downloaded or
 // on its way).
 import type { OfflineDownload } from '@shared/types'
 import { Icon } from '@/components/Icon'
-import { showContextMenu, type MenuAction } from '@/components/Media'
+import { EmptyState, PosterFallback, showContextMenu, type MenuAction } from '@/components/Media'
 import { cx } from '@/lib/format'
 import { toast, useNav } from '@/stores/ui'
 import { useLibrary } from '@/stores/library'
 import { usePlayer } from '@/stores/player'
 import { mediaItemOf, titleKeyOf } from '@/stores/offline'
-import { formatBytes, formatEta, formatSpeed, fractionOf, stateLine, titlesOf, useOffline, useOnline } from '@/stores/offline'
+import { downloadProblem, formatBytes, formatEta, formatSpeed, fractionOf, stateLine, titlesOf, useOffline, useOnline } from '@/stores/offline'
 import { ProgressBar, episodeLine, posterOf } from './common'
 import { deleteDownload, deleteTitleDownloads, openDownloadDetails, openManage } from './DownloadDialogs'
 
@@ -50,7 +50,7 @@ function titleActions(items: OfflineDownload[]): MenuAction[] {
     { label: 'Play', onSelect: () => playTitle(items) },
     { label: 'Open', onSelect: () => useNav.getState().push({ name: 'offline-details', key, title: first.title.title }) },
     { label: 'Manage download…', onSelect: () => openManage(key) },
-    { label: favorite ? 'Remove from Favourites' : 'Add to Favourites', separator: true, onSelect: () => toast(useLibrary.getState().toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites') },
+    { label: favorite ? 'Remove from favourites' : 'Add to favourites', separator: true, onSelect: () => toast(useLibrary.getState().toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites') },
     { label: items.length > 1 ? `Delete all ${items.length} downloads` : 'Delete download', danger: true, separator: true, onSelect: () => void deleteTitleDownloads(items) }
   ]
 }
@@ -59,13 +59,14 @@ function titleActions(items: OfflineDownload[]): MenuAction[] {
 function figures(d: OfflineDownload): string {
   const parts = [`${Math.round(fractionOf(d) * 100)}%`]
   if (d.state === 'downloading' && d.speed > 0) parts.push(formatSpeed(d.speed))
-  if (d.state === 'downloading') { const eta = formatEta(d.eta); if (eta) parts.push(`${eta} left`) }
+  if (d.state === 'downloading') { const eta = formatEta(d.eta); if (eta) parts.push(eta === 'Under a minute' ? 'under a minute left' : `${eta} left`) }
   return parts.join(' · ')
 }
 
 /** The left-hand side: what it's doing, unless it's simply downloading (the figures say that). */
 function status(d: OfflineDownload): string {
   if (d.state === 'downloading') return d.total > 0 ? `${formatBytes(d.bytes)} of ${formatBytes(d.total)}` : 'Starting…'
+  if (d.state === 'failed') return `${downloadProblem(d).title}. ${downloadProblem(d).message}`
   return stateLine(d)
 }
 
@@ -105,25 +106,19 @@ export function DownloadsPage() {
   return (
     <div className="page dl-page">
       <header className="page-head dl-page-head">
-        <div>
-          <span className="eyebrow">{online ? 'On this PC' : 'Offline · on this PC'}</span>
-          <h1 className="page-title">Downloads</h1>
-        </div>
+        <h2 className="page-title">Downloads</h2>
         {list.length > 0 && (
-          <div className="dl-summary">
-            <span><b>{library.length}</b> {library.length === 1 ? 'title' : 'titles'}</span>
-            <span className="dl-summary-sep" />
-            <span><b>{formatBytes(used)}</b> used</span>
+          <div className="dl-summary tabular">
+            {library.length} {library.length === 1 ? 'title' : 'titles'} · {formatBytes(used)} on this computer
           </div>
         )}
       </header>
+      {!online && list.length > 0 && (
+        <p className="dl-offline-banner"><Icon name="offline" size={14} />You’re offline. Everything downloaded still plays.</p>
+      )}
 
       {loaded && list.length === 0 && (
-        <div className="dl-empty-page">
-          <div className="dl-empty-icon"><Icon name="download" size={28} stroke={1.8} /></div>
-          <h2>Nothing downloaded yet</h2>
-          <p className="muted">Open a movie or show and choose Download. It’s saved on this PC, so it plays without a connection.</p>
-        </div>
+        <EmptyState icon="download" title="Nothing downloaded yet" message="Open a movie or show and choose Download to watch it without a connection." />
       )}
 
       {unfinished.length > 0 && (
@@ -151,10 +146,8 @@ export function DownloadsPage() {
                 <button key={key} className="poster dl-card" onClick={() => push({ name: 'offline-details', key, title: title.title })}
                   onContextMenu={e => showContextMenu(e, titleActions(items))} aria-label={`${title.title}, ${meta}`}>
                   <div className="poster-art dl-card-art">
-                    {art ? <img src={art} alt="" className="is-loaded" draggable={false} /> : <div className="poster-fallback">{title.title}</div>}
-                    <span className={cx('dl-card-check', going > 0 && 'is-going')} title={going ? `${going} still downloading` : 'Downloaded'}>
-                      {going ? <span className="dl-dot is-downloading" /> : <Icon name="check" size={11} stroke={3} />}
-                    </span>
+                    {art ? <img src={art} alt="" className="is-loaded" draggable={false} /> : <PosterFallback title={title.title} type={title.type} />}
+                    {going > 0 && <span className="poster-badge dl-card-going" title={`${going} still downloading`}><span className="dl-dot is-downloading" /></span>}
                   </div>
                   <div className="poster-title clamp-1">{title.title}</div>
                   <div className="poster-meta clamp-1">{meta}</div>

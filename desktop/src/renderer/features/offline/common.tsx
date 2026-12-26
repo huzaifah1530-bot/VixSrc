@@ -1,12 +1,14 @@
-// Pieces the Downloads screens share: whether this PC can download, the poster and progress of a download, and the
-// dialogs' frame.
+// Pieces the Downloads screens share: whether this computer can download, the poster and progress of a download,
+// what went wrong with one, and the dialogs' frame.
 import { useEffect, useState, type ReactNode } from 'react'
 import type { OfflineDownload, OfflineTitle } from '@shared/types'
 import { Icon } from '@/components/Icon'
 import { cx } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
 import { isTorrentio, useSettings } from '@/stores/settings'
-import { fractionOf, isActive, stateLine } from '@/stores/offline'
+import { downloadProblem, fractionOf, isActive, stateLine } from '@/stores/offline'
+import { CopyDetailsButton } from '@/components/Media'
+import { itemLine, type ErrorReport } from '@/lib/errorReport'
 
 let debridCheck: { at: number; allowed: Promise<boolean> } | null = null
 
@@ -35,7 +37,32 @@ export function posterOf(title: OfflineTitle, d?: OfflineDownload): string | nul
   return d?.art.poster ?? (title.posterPath ? imageUrl(title.posterPath, 'w342') : null)
 }
 
-/** A thin bar, filled to how much is downloaded; it shimmers while bytes come in. */
+/** The error report for a download that stopped or is waiting. */
+export function downloadReport(d: OfflineDownload, where = 'Downloads'): ErrorReport {
+  const p = downloadProblem(d)
+  return {
+    title: p.title, message: p.message, where, doing: d.state === 'waiting' ? 'Waiting to carry on downloading' : 'Downloading',
+    item: itemLine(d.title, d.episode?.season, d.episode?.episode), server: d.source.hash ? 'Real-Debrid' : undefined,
+    details: [p.details, `State: ${d.state}`, `Progress: ${d.bytes} of ${d.total || '?'} bytes`, `File: ${d.source.release || d.source.name}`]
+  }
+}
+
+/** What went wrong with a download, what to do, and Copy details. */
+export function DownloadProblem({ d, where }: { d: OfflineDownload; where?: string }) {
+  const p = downloadProblem(d)
+  return (
+    <div className={cx('dl-problem', d.state === 'waiting' && 'is-waiting')} role={d.state === 'failed' ? 'alert' : 'status'}>
+      <Icon name={d.state === 'waiting' ? 'offline' : 'alert'} size={16} className="dl-problem-icon" />
+      <div className="dl-problem-text">
+        <div className="dl-problem-title">{p.title}</div>
+        <div className="dl-problem-message">{p.message}</div>
+      </div>
+      {d.state === 'failed' && <CopyDetailsButton report={downloadReport(d, where)} className="small quiet" />}
+    </div>
+  )
+}
+
+/** A thin bar, filled to how much is downloaded; a sheen moves along it while bytes come in. */
 export function ProgressBar({ d, className }: { d: OfflineDownload; className?: string }) {
   const f = fractionOf(d)
   return (
@@ -46,7 +73,7 @@ export function ProgressBar({ d, className }: { d: OfflineDownload; className?: 
   )
 }
 
-/** Where a download is at, for the poster: time left, paused, queued, stopped. */
+/** Where a download is at: time left, paused, waiting, couldn't download. */
 export function StateText({ d }: { d: OfflineDownload }) {
   return <span className={cx('dl-state-text', d.state === 'failed' && 'is-bad', d.state === 'waiting' && 'is-warn')}>{stateLine(d)}</span>
 }

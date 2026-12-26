@@ -1,12 +1,12 @@
 // A downloaded title's page, built only from what was saved with it, so it works with no connection. Like the details
-// page, without servers, sources or cast: the picture (the player docks there), the description, Play, Favourite,
-// Movie / Show Settings and Manage download. A show lists only the seasons and episodes that are downloaded.
+// page, without servers, sources or cast: the picture (the player docks there) with Play, the description,
+// Favourites, Movie or Show settings and Manage download. A show lists only the seasons and episodes that are downloaded.
 import { useEffect, useMemo, useState } from 'react'
 import type { OfflineDownload } from '@shared/types'
 import { showKey } from '@shared/introSkip'
 import { Icon } from '@/components/Icon'
 import { MenuButton, MenuItem } from '@/components/Media'
-import { cx } from '@/lib/format'
+import { cx, episodeText, minutesText } from '@/lib/format'
 import { progressFraction, useIsFavorite, useLibrary } from '@/stores/library'
 import { usePlayer } from '@/stores/player'
 import { toast, useNav } from '@/stores/ui'
@@ -56,49 +56,44 @@ function Page({ items }: { items: OfflineDownload[] }) {
 
   return (
     <div className={cx('page details offline-details', tv && 'has-inspector')}>
-      <PlayerSlot item={item} image={backdrop ?? poster} label={label}
-        detail={resume?.episode ? `S${resume.episode.season} · E${resume.episode.episode}${resume.episode.name ? ` · ${resume.episode.name}` : ''}` : [tv ? 'Series' : 'Movie', title.year, 'Downloaded'].filter(Boolean).join(' · ')}
-        progress={started ? resumeProgress : undefined} disabled={!resume} onPlay={() => resume && play(resume)} />
       <div className="details-layout">
+      <PlayerSlot item={item} image={backdrop ?? poster} label={label}
+        meta={<>
+          <span>{tv ? 'TV' : 'Movie'}</span>
+          {title.year && <span>{title.year}</span>}
+          {title.genres && <span>{title.genres}</span>}
+        </>}
+        detail={resume?.episode ? episodeText(resume.episode.season, resume.episode.episode, resume.episode.name) : undefined}
+        progress={started ? resumeProgress : undefined} disabled={!resume} onPlay={() => resume && play(resume)} />
         <div className="details-main">
-          <section className="details-hero is-compact">
-            {backdrop && <img className="details-backdrop" src={backdrop} alt="" />}
-            <div className="hero-scrim" />
-            <div className="details-hero-body">
-              {poster && <img className="details-poster" src={poster} alt="" />}
-              <div>
-                <span className="eyebrow">{[tv ? 'Series' : 'Movie', title.year, title.genres].filter(Boolean).join(' · ')}</span>
-                <h2 className="details-title">{title.title}</h2>
-                <div className="offline-badge"><Icon name="download" size={11} stroke={2.4} />Downloaded · {formatBytes(bytes)}{tv ? ` · ${done.length} episode${done.length === 1 ? '' : 's'}` : ''}</div>
-                <p className="details-desc">{title.description}</p>
-                <div className="hero-actions">
-                  <button className="btn btn-primary" disabled={!resume} onClick={() => resume && play(resume)}><Icon name="play" size={14} fill />{resume?.episode && started ? `Resume S${resume.episode.season} · E${resume.episode.episode}` : label}</button>
-                  <button className="btn" onClick={() => toast(toggle(item) ? 'Added to favourites' : 'Removed from favourites')}>
-                    <Icon name="heart" size={14} fill={favorite} />{favorite ? 'In Favourites' : 'Favourite'}
-                  </button>
-                  <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons)}>
-                    <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie' : 'Show'} Settings
-                  </button>
-                  <button className="btn" onClick={() => openManage(`${title.type}:${title.tmdbId}`)}>
-                    <Icon name="download" size={14} />Manage download
-                  </button>
-                </div>
-                {!tv && items[0].state !== 'done' && (
-                  <button className="offline-movie-progress" onClick={() => openDownloadDetails(items[0].id)}>
-                    <StateText d={items[0]} /><ProgressBar d={items[0]} />
-                  </button>
-                )}
-              </div>
+          <section className="details-info" aria-label="About">
+            <p className="offline-line"><Icon name="check" size={13} />Downloaded · {formatBytes(bytes)}{tv ? ` · ${done.length} episode${done.length === 1 ? '' : 's'}` : ''}</p>
+            {title.description && <p className="details-desc">{title.description}</p>}
+            <div className="details-actions">
+              <button className={cx('btn', favorite && 'is-active')} aria-pressed={favorite} onClick={() => toast(toggle(item) ? 'Added to favourites' : 'Removed from favourites')}>
+                <Icon name="heart" size={14} fill={favorite} />{favorite ? 'In favourites' : 'Add to favourites'}
+              </button>
+              <button className={cx('btn', customised && 'is-active')} onClick={() => openTitleSettings(item, seasons)}>
+                <Icon name="gear" size={14} />{titleKind(item) === 'movie' ? 'Movie settings' : 'Show settings'}
+              </button>
+              <button className="btn" onClick={() => openManage(`${title.type}:${title.tmdbId}`)}>
+                <Icon name="download" size={14} />Manage download
+              </button>
             </div>
+            {!tv && items[0].state !== 'done' && (
+              <button className="offline-movie-progress surface" onClick={() => openDownloadDetails(items[0].id)}>
+                <StateText d={items[0]} /><ProgressBar d={items[0]} />
+              </button>
+            )}
           </section>
         </div>
         {tv && (
-          <aside className="inspector glass" aria-label="Episodes">
+          <aside className="inspector surface" aria-label="Episodes">
             <div className="inspector-head">
               <MenuButton label={`Season ${season}`} align="left">
                 {close => seasons.map(n => (
                   <MenuItem key={n} selected={n === season} onSelect={() => { setSeason(n); close() }}>
-                    Season {n} <span className="muted">· {items.filter(d => d.episode?.season === n).length}</span>
+                    Season {n}<span className="quiet">{items.filter(d => d.episode?.season === n).length} downloaded</span>
                   </MenuItem>
                 ))}
               </MenuButton>
@@ -123,12 +118,12 @@ function Page({ items }: { items: OfflineDownload[] }) {
                     ])}>
                     <div className="episode-still">
                       {d.art.still ? <img src={d.art.still} alt="" loading="lazy" /> : null}
-                      <span className="episode-play">{ready ? <Icon name="play" size={14} fill /> : <Icon name="download" size={14} stroke={2.2} />}</span>
+                      <span className="episode-play">{ready ? <Icon name="play" size={14} fill stroke={0} /> : <Icon name="download" size={14} />}</span>
                       {ready && p > 0 && <div className="progress"><div style={{ width: `${p * 100}%` }} /></div>}
                       {!ready && <ProgressBar d={d} className="dl-still-bar" />}
                     </div>
                     <div className="episode-text">
-                      <div className="episode-num">Episode {ep.episode}{ep.runtime ? ` · ${ep.runtime}m` : ''}{ready ? ` · ${formatBytes(d.total)}` : ''}</div>
+                      <div className="episode-num">Episode {ep.episode}{ep.runtime ? ` · ${minutesText(ep.runtime)}` : ''}{ready ? ` · ${formatBytes(d.total)}` : ''}</div>
                       <div className="episode-name clamp-1">{ep.name || `Episode ${ep.episode}`}</div>
                       {ready ? <div className="episode-desc clamp-2">{ep.overview}</div> : <StateText d={d} />}
                     </div>
