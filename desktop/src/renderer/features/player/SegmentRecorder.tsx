@@ -1,12 +1,14 @@
 // Records a segment from the episode that's playing: mark where the part
 // starts and ends, name it, and Vela fingerprints its picture and sound so it
-// can be found in the show's other episodes (Show Settings → My Segments).
+// can be found in the show's other episodes (Show settings › My segments).
 // Desktop counterpart of iOS's SegmentRecorderView; the episode already
 // playing is used, so there's no second player to open.
 import { useEffect, useRef, useState } from 'react'
 import { printHasAudio, printHasVisual, type DetectionMethod } from '@shared/segments'
 import { Icon } from '@/components/Icon'
-import { formatTime } from '@/lib/format'
+import { formatTime, signedSeconds } from '@/lib/format'
+import { errorText } from '@/lib/errorReport'
+import { CopyDetailsButton } from '@/components/Media'
 import { SegmentLibrary } from '@/lib/segmentLibrary'
 import { usePlayer } from '@/stores/player'
 import {
@@ -39,7 +41,7 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
   const [replacing, setReplacing] = useState('')
   const [now, setNow] = useState(0)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ text: string; details?: string } | null>(null)
   const readId = useRef('')
   const previewEnd = useRef<number | null>(null)
 
@@ -55,7 +57,8 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
   }, [video])
   useEffect(() => () => { if (readId.current) window.vela.segments.cancel(readId.current) }, [])
 
-  const label = (subtitle ?? '').split(' — ')[0] || 'This episode'
+  // The episode code from the subtitle ("S1 · E1", "E5" or "Episode 5"), without the episode's name.
+  const label = /^(S\d+ · E\d+|E\d+|Episode \d+)/.exec(subtitle ?? '')?.[1] ?? 'This episode'
   const length = start !== null && end !== null ? end - start : null
   const problem = start === null ? 'Set where the part starts.'
     : end === null ? 'Set where the part ends.'
@@ -98,7 +101,7 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
       if (answer.type === 'error') throw new Error(answer.message)
       if (answer.type !== 'print') throw new Error('Nothing was captured.')
       const hasVisual = printHasVisual(answer.print), hasAudio = printHasAudio(answer.print)
-      if (!hasVisual && !hasAudio) throw new Error('This part is too plain, and too quiet, to recognise. Try a longer or busier stretch.')
+      if (!hasVisual && !hasAudio) { setError({ text: 'This part is too plain and too quiet to recognise. Try a longer or busier stretch.' }); return }
       // Keep the chosen way of finding it when it's possible, else what is.
       const detection: DetectionMethod = method === 'both' ? (hasVisual && hasAudio ? 'both' : hasVisual ? 'visual' : 'audio')
         : method === 'visual' ? (hasVisual ? 'visual' : 'audio') : (hasAudio ? 'audio' : 'visual')
@@ -129,7 +132,7 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
       toast(`${buttonTitle(seg)} saved. Vela will look for it in other episodes.`, 3500)
       onClose()
     } catch (err) {
-      setError((err as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+      setError({ text: 'Couldn’t read this part of the video. Try again.', details: errorText(err) })
     } finally {
       setBusy(false)
       readId.current = ''
@@ -158,8 +161,8 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
             <span className="recorder-time">{value === null ? '—' : clock(value)}</span>
             <span className="recorder-nudge">
               {[-1, -0.1, 0.1, 1].map(by => (
-                <button key={by} className="btn small" disabled={value === null || busy} aria-label={`${which} ${by < 0 ? 'earlier' : 'later'} by ${Math.abs(by)} seconds`}
-                  onClick={() => nudge(which, by)}>{by > 0 ? '+' : '−'}{Math.abs(by)}</button>
+                <button key={by} className="btn small" disabled={value === null || busy} aria-label={`${which === 'start' ? 'Start' : 'End'} ${by < 0 ? 'earlier' : 'later'} by ${Math.abs(by)} second${Math.abs(by) === 1 ? '' : 's'}`}
+                  onClick={() => nudge(which, by)}>{signedSeconds(by)}</button>
               ))}
             </span>
           </div>
@@ -168,7 +171,7 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
 
       <div className="recorder-row">
         <button className="btn small" disabled={!!problem || busy} onClick={preview}><Icon name="play" size={11} fill />Preview</button>
-        <span className={problem ? 'form-hint' : 'recorder-length'}>{problem ?? `${Math.round(length!)} seconds`}</span>
+        <span className={problem ? 'form-hint' : 'recorder-length'}>{problem ?? `${Math.round(length!)}s long`}</span>
       </div>
 
       <label className="recorder-field">
@@ -197,11 +200,16 @@ export function SegmentRecorder({ video, seekTo, onClose }: {
         </label>
       )}
 
-      {error && <p className="recorder-error" role="alert">{error}</p>}
+      {error && (
+        <div className="recorder-error" role="alert">
+          <span>{error.text}</span>
+          {error.details && <CopyDetailsButton className="small quiet" report={{ title: 'Couldn’t record the segment', where: 'Player › Record a segment', doing: 'Reading the marked part of the video', item: `${item.title} (${item.type} ${item.tmdbId})${subtitle ? ` · ${subtitle}` : ''}`, details: error.details }} />}
+        </div>
+      )}
       <div className="recorder-actions">
         <button className="btn" disabled={busy} onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" disabled={!!problem || busy} onClick={save}>
-          {busy ? <><span className="spinner small" />Reading the stream…</> : 'Save segment'}
+          {busy ? <><span className="spinner small" />Reading the video…</> : 'Save segment'}
         </button>
       </div>
     </aside>

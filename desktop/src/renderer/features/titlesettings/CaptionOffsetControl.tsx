@@ -2,6 +2,7 @@
 // (negative = earlier, positive = later), or nudge in tenths and seconds.
 import { useEffect, useState } from 'react'
 import { clampTiming, describeTiming, TIMING_LIMIT } from '@/stores/titleSettings'
+import { signedSeconds } from '@/lib/format'
 
 /** "2.5", "-3", "+0,4", "1.5s" → seconds, or null. */
 export function parseSeconds(text: string): number | null {
@@ -35,7 +36,7 @@ export function CaptionOffsetControl({ offset, onChange }: { offset: number; onC
       <div className="offset-steps">
         {[-1, -0.1, 0.1, 1].map(by => (
           <button key={by} className="btn small" aria-label={`${by < 0 ? 'Earlier' : 'Later'} by ${Math.abs(by)} second${Math.abs(by) === 1 ? '' : 's'}`} onClick={() => step(by)}>
-            {by > 0 ? '+' : '−'}{Math.abs(by)}
+            {signedSeconds(by)}
           </button>
         ))}
       </div>

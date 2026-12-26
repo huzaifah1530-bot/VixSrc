@@ -10,7 +10,7 @@ import { toast } from './ui'
 import { animeSlug, imageUrl, runtimeMinutes, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
 import { recommendedIndex } from '@/lib/recommend'
-import { capMessage, exceedsCap } from '@shared/tunnel'
+import { capDetail, capMessage, exceedsCap } from '@shared/tunnel'
 import { MAX_SOURCE_PREFS, serverKey } from '@shared/sync'
 import { titleSettingsOf } from './titleSettings'
 import { showKey } from '@shared/introSkip'
@@ -292,7 +292,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const prepareDebrid = async (index: number, id: string) => {
     const gen = generation
     const still = () => gen === generation && get().sourceIndex === index && get().sources[index]?.id === id
-    set({ resolving: true, status: 'Getting the file from Real-Debrid…' })
+    set({ resolving: true, status: 'Getting the video ready…' })
     try {
       const { url, format, subtitles, resumeId } = await window.vela.torrentio.resolve(id, resumeOn() && !cacheBypassed.has(id) ? get().progressId : undefined)
       if (!still()) return
@@ -314,7 +314,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   const resolveTorrentio = async (gen: number, item: MediaItem, tv: TvContext | null, name: string) => {
-    set({ resolving: true, status: 'Finding cached files on Real-Debrid…', embedUrl: null, sources: [] })
+    set({ resolving: true, status: 'Finding sources…', embedUrl: null, sources: [] })
     try {
       if (item.type === 'tv' && !tv) throw new Error('Choose an episode first.')
       const ids = await tmdb<{ imdb_id?: string | null }>(`/${item.type}/${item.tmdbId}/external_ids`)
@@ -337,7 +337,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       })
       if (!sources.length) throw new Error(NOT_CACHED)
       set({ capMbps: cap })
-      if (cap !== null && sources.every(s => s.capped)) throw new Error(` Every file for this title is above that, so none can play.`)
+      if (cap !== null && sources.every(s => s.capped)) throw new Error(`${capDetail(cap)}. Every file for this title is above that, so none can play.`)
       set({ resolving: false, status: null, sources })
       // Saved segments are playing: carry on with the file they came from, if it is still listed.
       const saved = get().instant
@@ -416,7 +416,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     playTmdb: (item, tv = null, serverIndex) => {
       const progressId = item.type === 'movie' || !tv ? `movie:${item.tmdbId}` : `tv:${item.tmdbId}:${tv.season}:${tv.episode}`
-      const subtitle = tv ? `S${tv.season} · E${tv.episode}${tv.episodeTitle ? ' — ' + tv.episodeTitle : ''}` : item.year || null
+      const subtitle = tv ? `S${tv.season} · E${tv.episode}${tv.episodeTitle ? ' · ' + tv.episodeTitle : ''}` : item.year || null
       useLibrary.getState().addRecent(item, tv?.season, tv?.episode, tv?.episodeTitle)
       // Another episode of the same show keeps its server; a new title starts
       // on the first server in Settings (the user's order).
@@ -448,7 +448,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         .map(d => d.id) : []
       set({
         docked: dockFor(item), ...resetPlayback(again), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null,
-        subtitle: ep ? `S${ep.season} · E${ep.episode}${ep.name ? ' — ' + ep.name : ''}` : item.year || null,
+        subtitle: ep ? `S${ep.season} · E${ep.episode}${ep.name ? ' · ' + ep.name : ''}` : item.year || null,
         progressId, resumeAt: resumeFor(progressId), offline: { id: download.id, queue }, capMbps: null,
         resolving: true, status: 'Opening the download…'
       })
@@ -473,7 +473,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'anime', item, tv: null,
         anime: { details, episode, serverIndex, slugs: slugs ?? { [serverIndex]: animeSlug(item) ?? details.show.slug } },
         serverIndex,
-        subtitle: generic ? `Episode ${episode.number}` : `E${episode.number} — ${episode.title}`,
+        subtitle: generic ? `Episode ${episode.number}` : `E${episode.number} · ${episode.title}`,
         progressId, resumeAt: resumeFor(progressId), offline: null
       })
       window.vela.resumeCache.describe(progressId, item.title, imageUrl(item.posterPath, 'w185'))
@@ -490,7 +490,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!server) return
       toast(`Switched to ${server.name}`)
       const gen = ++generation
-      set({ ...resetPlayback(), serverIndex: index, resolving: true, status: `Finding on ${server.name}…` })
+      set({ ...resetPlayback(), serverIndex: index, resolving: true, status: `Finding it on ${server.name}…` })
       try {
         const slug = anime.slugs[index] ?? (await window.vela.anime.findSlug(server.base, item.title))
         if (gen !== generation) return

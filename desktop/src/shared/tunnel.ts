@@ -11,9 +11,11 @@ const mbpsText = (mbps: number) => (Number.isInteger(mbps) ? String(mbps) : mbps
 export const exceedsCap = (mbps: number | undefined, cap: number | null | undefined): boolean =>
   typeof cap === 'number' && cap > 0 && typeof mbps === 'number' && mbps > cap
 
-/** What the viewer is told about a capped password. */
-export const capMessage = (cap: number): string =>
-  `This password can play files up to ${mbpsText(cap)} Mbps. Files above that are unavailable.`
+/** What the viewer is told about a capped password (the number itself stays out of sight: it means nothing to most people). */
+export const capMessage = (_cap: number): string =>
+  'This tunnel password can’t play the highest-quality files.'
+/** The cap in figures, for a copied error report. */
+export const capDetail = (cap: number): string => `Password limit: ${mbpsText(cap)} Mbps`
 
 /** A bare IP address or home-network name: there's no certificate to check for those, so they stay on plain http. */
 const isHomeHost = (host: string) =>

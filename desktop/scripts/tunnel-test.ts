@@ -1,6 +1,6 @@
 // npm run test:tunnel - the Vela Tunnel address and cap rules (src/shared/tunnel.ts). The iOS app has the same rules.
 import assert from 'node:assert/strict'
-import { capMessage, exceedsCap, tunnelOrigin } from '../src/shared/tunnel'
+import { capDetail, capMessage, exceedsCap, tunnelOrigin } from '../src/shared/tunnel'
 
 let passed = 0
 const test = (name: string, fn: () => void) => {
@@ -54,8 +54,8 @@ test('no cap, or a file of unknown bitrate, is always available', () => {
   assert.equal(exceedsCap(50, 0), false)
 })
 test('the message names the cap', () => {
-  assert.equal(capMessage(10), 'This password can play files up to 10 Mbps. Files above that are unavailable.')
-  assert.match(capMessage(2.5), /files up to 2\.5 Mbps/)
+  assert.equal(capMessage(10), 'This tunnel password can’t play the highest-quality files.')
+  assert.match(capDetail(2.5), /2\.5 Mbps/)
 })
 
 console.log(`\n${passed} passed`)

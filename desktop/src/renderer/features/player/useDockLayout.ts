@@ -4,7 +4,8 @@
 // element, so playback is never interrupted by the move.
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 
-const RADIUS = 20
+/** The slot's corner radius (--r-lg). */
+const RADIUS = 12
 
 export function useDockLayout(root: RefObject<HTMLElement | null>, slot: HTMLElement | null, active: boolean, onVisible: (ratio: number) => void) {
   const report = useRef(onVisible)
@@ -14,6 +15,8 @@ export function useDockLayout(root: RefObject<HTMLElement | null>, slot: HTMLEle
     const el = root.current
     if (!active || !el || !slot) return
     const area = slot.closest<HTMLElement>('.content')
+    // The toolbar covers the top of the page area by the page's scroll padding.
+    const inset = area ? parseFloat(getComputedStyle(area).scrollPaddingTop) || 0 : 0
     let frame = 0
     const apply = () => {
       frame = 0
@@ -27,7 +30,7 @@ export function useDockLayout(root: RefObject<HTMLElement | null>, slot: HTMLEle
       let visible = 1
       let clip = 'none'
       if (c && r.height > 0) {
-        const top = Math.max(0, c.top - r.top), bottom = Math.max(0, r.bottom - c.bottom)
+        const top = Math.max(0, c.top + inset - r.top), bottom = Math.max(0, r.bottom - c.bottom)
         const left = Math.max(0, c.left - r.left), right = Math.max(0, r.right - c.right)
         visible = Math.max(0, r.height - top - bottom) / r.height
         if (top || bottom || left || right) clip = `inset(${top}px ${right}px ${bottom}px ${left}px round ${RADIUS}px)`

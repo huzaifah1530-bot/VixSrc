@@ -1,12 +1,12 @@
 // Show / Movie / Anime Settings: defaults for one title (the desktop version
 // of iOS's TitleSettingsView). Every option has its own switch; while it's
 // off, the app's normal behaviour applies.
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import type { MediaItem } from '@shared/types'
 import { Icon } from '@/components/Icon'
-import { cx, formatTime } from '@/lib/format'
+import { cx, formatTime, minutesText } from '@/lib/format'
 import { CAPTION_LANGUAGES } from '@/lib/captionLanguage'
 import { SegmentLibrary } from '@/lib/segmentLibrary'
 import { imageUrl } from '@/lib/tmdb'
@@ -65,7 +65,12 @@ const captionFromValue = (v: string, previous: TitleCaptionChoice): TitleCaption
   return previous.kind === 'language' && previous.language === language ? previous : { kind: 'language', language }
 }
 
-const durationText = (s: number) => (s >= 60 ? `${Math.floor(s / 60)} min${s % 60 ? ` ${Math.round(s % 60)} s` : ''}` : `${Math.round(s)} s`)
+/** "45s", "1m 30s", "5m" (DESIGN.md formats). */
+const durationText = (s: number) => {
+  const r = Math.round(s)
+  if (r < 60) return `${r}s`
+  return r % 60 ? `${minutesText(Math.floor(r / 60))} ${r % 60}s` : minutesText(r / 60)
+}
 
 export function TitleSettingsHost() {
   const { item, seasons, close } = useTitleSettingsDialog()
@@ -84,6 +89,14 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
   const [confirmReset, setConfirmReset] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const live = status.key === key ? status : null
+  const dialog = useRef<HTMLDivElement>(null)
+  // Escape closes it wherever focus is; focus starts in the dialog so the keyboard can reach it.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); onClose() } }
+    window.addEventListener('keydown', k)
+    dialog.current?.focus()
+    return () => window.removeEventListener('keydown', k)
+  }, [onClose])
 
   const reset = () => {
     const removed = useTitleSettings.getState().reset(item)
@@ -111,12 +124,12 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
   const triggerValue = trigger.kind === 'segment' ? `segment:${trigger.name}` : trigger.kind
 
   return (
-    <div className="sheet-backdrop" onMouseDown={onClose} onKeyDown={e => { if (e.key === 'Escape') onClose() }}>
-      <div className="sheet sheet-wide glass-strong" role="dialog" aria-modal="true" aria-label={`${NOUN[kind]} settings`} onMouseDown={e => e.stopPropagation()}>
+    <div className="sheet-backdrop" onMouseDown={onClose}>
+      <div ref={dialog} tabIndex={-1} className="sheet sheet-wide glass-strong" role="dialog" aria-modal="true" aria-label={`${NOUN[kind]} settings`} onMouseDown={e => e.stopPropagation()}>
         <header className="ts-head">
           {item.posterPath ? <img className="ts-poster" src={imageUrl(item.posterPath, 'w185')} alt="" /> : <div className="ts-poster" />}
           <div className="grow">
-            <h2 className="sheet-title ts-title">{NOUN[kind]} Settings</h2>
+            <h2 className="sheet-title ts-title">{NOUN[kind]} settings</h2>
             <div className="ts-subtitle clamp-1">{item.title}</div>
             <p className="form-hint">Applies to {SCOPE[kind]}. Options that are off use your app-wide settings.</p>
           </div>
@@ -140,20 +153,20 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
                       <input type="range" min={0.1} max={0.95} step={0.05} value={caption.minimumConfidence} aria-label="Caption match strictness"
                         onChange={e => update(x => ({ ...x, caption: { ...x.caption, minimumConfidence: Number(e.target.value) } }))} />
                     </Row>
-                    {playingThis && <Row label="This episode"><span className="muted">{live?.captionMatch ? `${live.captionMatch.label} · ${Math.round(live.captionMatch.confidence * 100)}% match` : 'No track matched'}</span></Row>}
+                    {playingThis && <Row label="This episode"><span className="muted">{live?.captionMatch ? `${live.captionMatch.label}${live.captionMatch.confidence >= 0.9 ? '' : ' (close match)'}` : 'No track matched'}</span></Row>}
                   </>
                 )}
               </>
             )}
           </Group>
 
-          <Group title="Caption timing" footer={s.captionTiming.enabled ? 'Shows captions earlier or later than the video says. Changes apply to the playing video straight away.' : 'For captions that run ahead of or behind the dialogue.'}>
+          <Group title="Caption timing" footer={s.captionTiming.enabled ? 'Changes apply to the playing video straight away.' : 'For captions that run ahead of or behind the dialogue.'}>
             <Row label="Adjust caption timing"><Switch label="Adjust caption timing" on={s.captionTiming.enabled} onChange={on => update(x => ({ ...x, captionTiming: { ...x.captionTiming, enabled: on } }))} /></Row>
             {s.captionTiming.enabled && <div className="form-row is-stacked"><CaptionOffsetControl offset={s.captionTiming.offset} onChange={offset => update(x => ({ ...x, captionTiming: { ...x.captionTiming, offset } }))} /></div>}
           </Group>
 
           {kind === 'anime' && (
-            <Group title="Sub & Dub" footer="Picks the subtitled or dubbed version whenever an episode has it.">
+            <Group title="Sub or Dub" footer="Picks the subtitled or dubbed version whenever an episode has it.">
               <Row label="Default Sub or Dub"><Switch label="Default Sub or Dub" on={s.audio.enabled} onChange={on => update(x => ({ ...x, audio: { ...x.audio, enabled: on } }))} /></Row>
               {s.audio.enabled && (
                 <Row label="Version">
@@ -168,13 +181,13 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
             </Group>
           )}
 
-          <Group title="Skipping" footer={!s.skipping.enabled ? 'Off: Skip buttons use timestamps found online, like every other title.' : undefined}>
+          <Group title="Skipping" footer={!s.skipping.enabled ? 'Off: Skip buttons use the skips found online.' : undefined}>
             <Row label="Custom skipping"><Switch label="Custom skipping" on={s.skipping.enabled} onChange={on => update(x => ({ ...x, skipping: { ...x.skipping, enabled: on } }))} /></Row>
             {s.skipping.enabled && (['online', 'recorded'] as const).map(src => (
               <button key={src} className="form-row choice-row" role="radio" aria-checked={s.skipping.source === src} onClick={() => update(x => ({ ...x, skipping: { ...x.skipping, source: src } }))}>
                 <div>
                   <div>{src === 'online' ? 'Found online' : 'My segments'}</div>
-                  <div className="form-hint">{src === 'online' ? 'Timestamps from SkipDB, TheIntroDB and AniSkip.' : 'Mark a part once; Vela finds it in every episode by picture or sound.'}</div>
+                  <div className="form-hint">{src === 'online' ? 'Intros, recaps and credits other viewers have marked.' : 'Mark a part once; Vela finds it in every episode by picture or sound.'}</div>
                 </div>
                 {s.skipping.source === src && <Icon name="check" size={14} stroke={2.4} />}
               </button>
@@ -189,7 +202,7 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
           {s.skipping.enabled && s.skipping.source === 'recorded' && (
             <>
               <Group footer={s.skipping.segmentsAsFallback
-                ? 'Online skips come first. Your segments are used where online has nothing for that stretch, or where a segment is set to override.'
+                ? 'Online skips come first. Your segments fill the gaps, and replace them where you’ve set them to.'
                 : `Your segments replace online skips for this ${NOUN[kind].toLowerCase()}.`}>
                 <Row label="Use my segments as a fallback"><Switch label="Use my segments as a fallback" on={s.skipping.segmentsAsFallback} onChange={on => update(x => ({ ...x, skipping: { ...x.skipping, segmentsAsFallback: on } }))} /></Row>
                 {kind === 'show' && (
@@ -206,7 +219,7 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
 
               {groups.map(group => (
                 <Group key={group.title ?? 'all'} title={group.title ?? 'My segments'}
-                  footer={group.title === null ? (kind === 'movie' ? 'Mark where the part starts and ends, and name it. It gets its own Skip button.' : 'Play an episode, mark where the part starts and ends, and name it. Each segment gets its own Skip button.') : undefined}>
+                  footer={group.title === null ? 'Each segment gets its own Skip button.' : undefined}>
                   {group.list.length === 0 && <div className="form-row"><span className="muted">{group.title ? 'Nothing recorded for this season yet.' : 'No segments yet.'}</span></div>}
                   {group.list.map(seg => (
                     <SegmentRow key={seg.id} seg={seg} open={editing === seg.id} onToggle={() => setEditing(editing === seg.id ? null : seg.id)}
@@ -240,12 +253,12 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
           )}
 
           {kind !== 'movie' && (
-            <Group title="Next episode" footer={!s.nextEpisode.enabled ? 'Off: the Next Episode button appears five minutes before the end.' : undefined}>
+            <Group title="Next episode" footer={!s.nextEpisode.enabled ? 'Off: Next episode appears five minutes before the end.' : undefined}>
               <Row label="Custom next episode"><Switch label="Custom next episode" on={s.nextEpisode.enabled} onChange={on => update(x => ({ ...x, nextEpisode: { ...x.nextEpisode, enabled: on } }))} /></Row>
               {s.nextEpisode.enabled && (
                 <>
                   <Row label="Show button" hint={trigger.kind === 'beforeEnd' ? 'Appears this long before the end.' : trigger.kind === 'onlineCredits' ? 'Uses the credits found online. Episodes without them use the time below.' : `Appears when Vela finds your “${trigger.name || 'Skip'}” segment. Episodes where it isn’t found use the time below.`}>
-                    <select className="text-input" aria-label="Show Next Episode button" value={triggerValue}
+                    <select className="text-input" aria-label="When to show Next episode" value={triggerValue}
                       onChange={e => update(x => ({ ...x, nextEpisode: { ...x.nextEpisode, trigger: e.target.value.startsWith('segment:') ? { kind: 'segment', name: e.target.value.slice(8) } : { kind: e.target.value as 'beforeEnd' | 'onlineCredits' } } }))}>
                       <option value="beforeEnd">Before the end</option>
                       <option value="onlineCredits">When credits start</option>
@@ -261,7 +274,7 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
                   </Row>
                   {s.nextEpisode.autoPlay && (
                     <Row label="Countdown">
-                      <Stepper value={s.nextEpisode.countdown} min={3} max={15} step={1} format={v => `${v} s`} onChange={v => update(x => ({ ...x, nextEpisode: { ...x.nextEpisode, countdown: v } }))} label="Countdown seconds" />
+                      <Stepper value={s.nextEpisode.countdown} min={3} max={15} step={1} format={v => `${v}s`} onChange={v => update(x => ({ ...x, nextEpisode: { ...x.nextEpisode, countdown: v } }))} label="Countdown seconds" />
                     </Row>
                   )}
                 </>
@@ -274,10 +287,10 @@ function TitleSettingsDialog({ item, seasons, onClose }: { item: MediaItem; seas
               {confirmReset ? (
                 <>
                   <span className="muted">Turns every option off and deletes this title’s recorded segments.</span>
-                  <span className="form-control"><button className="btn small" onClick={() => setConfirmReset(false)}>Cancel</button><button className="btn small danger" onClick={reset}>Reset</button></span>
+                  <span className="form-control"><button className="btn small" autoFocus onClick={() => setConfirmReset(false)}>Cancel</button><button className="btn small danger-fill" onClick={reset}>Reset settings</button></span>
                 </>
               ) : (
-                <button className="btn small danger" disabled={!saved} onClick={() => setConfirmReset(true)}>Reset {NOUN[kind]} Settings</button>
+                <button className="btn small danger" disabled={!saved} onClick={() => setConfirmReset(true)}>Reset {NOUN[kind].toLowerCase()} settings</button>
               )}
             </div>
           </Group>
@@ -318,7 +331,7 @@ function SegmentRow({ seg, open, onToggle, status, fallback, change, remove }: {
     <div className={cx('segment-row', open && 'is-open')}>
       <button className="segment-summary" aria-expanded={open} onClick={onToggle}>
         <div className="grow">
-          <div className="segment-name">{buttonTitle(seg)}{seg.autoSkip && <span className="tag" title="Skips automatically">AUTO</span>}</div>
+          <div className="segment-name">{buttonTitle(seg)}{seg.autoSkip && <span className="tag">Skips automatically</span>}</div>
           <div className="form-hint">{durationText(seg.duration)} · from {seg.sourceLabel || 'an episode'} · {seg.detection === 'both' ? 'Picture and sound' : seg.detection === 'visual' ? 'Picture' : 'Sound'}</div>
           {note && <div className={cx('segment-note', note.tone)}>{note.text}</div>}
         </div>
@@ -333,34 +346,34 @@ function SegmentRow({ seg, open, onToggle, status, fallback, change, remove }: {
                 onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} /></span>
           </Row>
           <Row label="Enabled"><Switch label="Enabled" on={seg.isEnabled} onChange={v => change(x => ({ ...x, isEnabled: v }))} /></Row>
-          <Row label="Skip automatically" hint="Jumps past this part once per episode, the first time it plays. In a watch party only the host skips.">
+          <Row label="Skip automatically" hint="The first time it plays in each episode. In a watch party, only the host skips.">
             <Switch label="Skip automatically" on={seg.autoSkip} disabled={!seg.isEnabled} onChange={v => change(x => ({ ...x, autoSkip: v }))} />
           </Row>
           <Row label="Override online skips" hint={fallback ? 'Used even where an online skip covers the same part.' : 'Works when “Use my segments as a fallback” is on.'}>
             <Switch label="Override online skips" on={seg.overridesOnline} disabled={!seg.isEnabled || !fallback} onChange={v => change(x => ({ ...x, overridesOnline: v }))} />
           </Row>
-          <Row label="Match confidence" hint={seg.matchConfidence < 0.25 ? 'Loose: finds re-cut versions, may skip something that only looks alike.' : seg.matchConfidence < 0.6 ? 'Balanced (the tested default).' : 'Strict: only near-identical footage or sound.'}>
+          <Row label="Match confidence" hint={seg.matchConfidence < 0.25 ? 'Loose: finds re-cut versions, may skip something that only looks alike.' : seg.matchConfidence < 0.6 ? 'Balanced.' : 'Strict: only near-identical footage or sound.'}>
             <input type="range" min={0} max={1} step={0.05} value={seg.matchConfidence} disabled={!seg.isEnabled} aria-label="Match confidence"
               onChange={e => change(x => ({ ...x, matchConfidence: Number(e.target.value) }))} />
           </Row>
           <Row label="Find it by">
             <div className="segmented small" role="radiogroup" aria-label="Find it by">
-              {([['both', 'Both'], ['visual', 'Picture'], ['audio', 'Sound']] as const).map(([m, text]) => {
+              {([['both', 'Picture and sound'], ['visual', 'Picture'], ['audio', 'Sound']] as const).map(([m, text]) => {
                 const ok = (m === 'both' ? seg.hasVisual && seg.hasAudio : m === 'visual' ? seg.hasVisual : seg.hasAudio)
                 return <button key={m} role="radio" aria-checked={seg.detection === m} disabled={!ok} title={ok ? undefined : m === 'audio' ? 'No sound was recorded.' : 'The picture was too plain to recognise.'}
                   className={cx('seg', seg.detection === m && 'is-active')} onClick={() => change(x => ({ ...x, detection: m }))}>{text}</button>
               })}
             </div>
           </Row>
-          <Row label="Found in" hint="Vela remembers where it found this part in each episode, so later visits know straight away.">
+          <Row label="Found in">
             <span className="muted">{matches === 1 ? '1 episode' : `${matches} episodes`}</span>
-            {matches > 0 && <button className="btn small" onClick={() => change(x => ({ ...x, matches: {} }))}>Forget</button>}
+            {matches > 0 && <button className="btn small" title="Look for it again in every episode" onClick={() => change(x => ({ ...x, matches: {} }))}>Look again</button>}
           </Row>
           <div className="form-row">
             {confirm ? (
               <>
-                <span className="muted">Delete {buttonTitle(seg)}? Its recording is removed from this PC.</span>
-                <span className="form-control"><button className="btn small" onClick={() => setConfirm(false)}>Cancel</button><button className="btn small danger" onClick={remove}>Delete</button></span>
+                <span className="muted">Delete “{buttonTitle(seg)}”? Its recording is deleted from this computer.</span>
+                <span className="form-control"><button className="btn small" autoFocus onClick={() => setConfirm(false)}>Cancel</button><button className="btn small danger-fill" onClick={remove}>Delete segment</button></span>
               </>
             ) : <button className="btn small danger" onClick={() => setConfirm(true)}>Delete segment</button>}
           </div>

@@ -10,7 +10,7 @@ import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/p
 import { useSettings } from '@/stores/settings'
 import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { captionAt, parseVtt, syncState, type Cue, type SubtitleSync } from '@/lib/vtt'
-import { cx, formatTime } from '@/lib/format'
+import { cx, formatTime, sourceName } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
 import { registerPlayer } from '@/lib/remote'
 import { party, partyActive, useParty } from '@/lib/party'
@@ -35,6 +35,8 @@ import { SourceDetails, torrentioSections } from './sourceMenu'
 import { currentConnection } from '@/lib/recommend'
 import { serverKey } from '@shared/sync'
 import { slowWarning } from '@shared/resumeWarning'
+import { CopyDetailsButton } from '@/components/Media'
+import { itemLine } from '@/lib/errorReport'
 
 type Caption =
   | { kind: 'off' }
@@ -84,13 +86,33 @@ function sourceIsHls(source: { format?: string; url: string }): boolean {
 
 /** What Vela did to a third-party track's timing, for the Caption timing panel. */
 function autoSyncNote(s: SubtitleSync | 'pending' | 'unsure'): string {
-  if (s === 'pending') return 'Vela is lining these captions up with the dialogue. Changes here are added on top.'
-  if (s === 'unsure') return 'Vela couldn’t line these captions up with the dialogue here, so they play as downloaded. It tries again as you watch; another track may fit better.'
-  const parts = [Math.abs(s.shift) >= 0.05 ? `moved ${describeTiming(s.shift)}` : '', s.speed ? `sped up or slowed down (${s.speed})` : ''].filter(Boolean)
-  const what = parts.length ? `: ${parts.join(', ')}` : ', and they were already in time'
-  const cut = s.parts > 1 ? ' They seem to be made for a different cut, so parts of the episode are timed separately.' : ''
-  return `Vela lined these captions up with ${s.via === 'subtitles' ? 'the video’s own subtitles' : 'the dialogue'}${what}.${cut} Changes here are added on top.`
+  if (s === 'pending') return 'Lining these captions up with the dialogue…'
+  if (s === 'unsure') return 'Couldn’t line these captions up, so they play as downloaded. Another track may fit better.'
+  const parts = [Math.abs(s.shift) >= 0.05 ? `moved ${describeTiming(s.shift)}` : '', s.speed ? 'speed adjusted' : ''].filter(Boolean)
+  const what = parts.length ? ` (${parts.join(', ')})` : ''
+  const cut = s.parts > 1 ? ' They’re timed in parts, for a different cut of the video.' : ''
+  return parts.length ? `Lined up with ${s.via === 'subtitles' ? 'the video’s own captions' : 'the dialogue'}${what}.${cut}` : `Already in time with the dialogue.${cut}`
 }
+
+/** A playback error in the viewer's words; the raw text goes in the report. */
+function playerProblem(raw: string, anime: boolean, offline: boolean): { title: string; message: string } {
+  const is = (re: RegExp) => re.test(raw)
+  if (is(/no (anime )?servers configured/i)) return { title: 'No servers to play from', message: anime ? 'Add one in Settings › Anime.' : 'Add one in Settings › Servers.' }
+  if (raw.endsWith(NOT_CACHED) || is(/doesn.t have this yet/i)) return { title: 'This isn’t ready to stream yet', message: 'Try another server, or try again later.' }
+  if (is(/above that, so none can play/i)) return { title: 'Your Vela Tunnel password can’t play this', message: 'Every source is above its streaming limit. Try another server.' }
+  if (offline || is(/^Downloads:|download wouldn.t play/i)) return { title: 'This download won’t play', message: 'Delete it, then download another source.' }
+  if (is(/none of the .*would play/i)) return { title: 'None of the sources would play', message: 'Try another server.' }
+  if (is(/couldn.t find this title on/i)) return { title: 'This anime isn’t on this server', message: 'Try another anime server.' }
+  if (is(/episode isn.t available/i)) return { title: 'This episode isn’t on this server', message: 'Try another server.' }
+  if (is(/choose an episode/i)) return { title: 'Choose an episode first', message: '' }
+  if (is(/imdb/i)) return { title: 'This title can’t play on this server', message: 'Try another server.' }
+  if (is(/audio format/i)) return { title: 'This source’s sound can’t play', message: 'Choose another source.' }
+  if (is(/ERR_(NAME_NOT_RESOLVED|CONNECTION_\w+|ADDRESS_UNREACHABLE|TIMED_OUT|INTERNET_DISCONNECTED|NETWORK_CHANGED)/)) return { title: 'Couldn’t reach this server', message: 'Check your connection, or try another server.' }
+  return { title: 'Couldn’t play this', message: 'Try again, or try another server.' }
+}
+
+/** The skip button's words: what it skips (a recorded segment keeps its own name). */
+const SKIP_WORDS: Record<string, string> = { intro: 'Skip intro', recap: 'Skip recap', outro: 'Skip credits', credits: 'Skip credits', preview: 'Skip preview' }
 
 export function Player() {
   const p = usePlayer()
@@ -106,6 +128,18 @@ export function Player() {
   const partyLocked = useParty(s => s.active && !s.canControl)
 
   const root = useRef<HTMLDivElement>(null)
+  // The server's own page, when no stream could be found. If the page itself won't load, say so instead of
+  // leaving a black box.
+  const embedRef = useCallback((el: HTMLElement | null) => {
+    if (!el) return
+    const url = el.getAttribute('src')
+    el.addEventListener('did-fail-load', (e: Event) => {
+      const f = e as Event & { errorCode: number; errorDescription: string; validatedURL: string; isMainFrame: boolean }
+      if (!f.isMainFrame || f.errorCode === -3) return // -3: aborted by a redirect or a new load
+      if (usePlayer.getState().embedUrl !== url) return
+      usePlayer.setState({ embedUrl: null, resolving: false, status: null, error: `Server page: ${f.errorDescription || 'error ' + f.errorCode} (${f.validatedURL})` })
+    })
+  }, [])
   const video = useRef<HTMLVideoElement>(null)
   const hls = useRef<Hls | null>(null)
   const started = useRef(false)
@@ -808,7 +842,7 @@ export function Player() {
     return pref && pref.server === serverKey(server.base) ? pref : null
   }, [p.item, p.kind, p.serverIndex, servers, sourcePrefs])
 
-  const qualityLabel = source ? (source.quality ? `${source.quality}${source.audio ? ' · ' + source.audio : ''}` : source.name) : 'Quality'
+  const qualityLabel = source ? (source.quality ? `${source.quality}${source.audio ? ' · ' + source.audio : ''}` : sourceName(source.name)) : 'Quality'
   const captionSizeLabel = CAPTION_SIZES.find(c => c.v === captionScale)?.label ?? 'Medium'
 
   const indexed = subtitles.map((t, i) => ({ t, i }))
@@ -832,15 +866,15 @@ export function Player() {
     },
     // Tracks that come with the video (its own, the stream's) and ones from subtitle sites (SubDL, OpenSubtitles).
     ...(fileTracks.length || hlsTracks.length ? [{
-      title: 'In file',
+      title: 'In the video',
       choices: [
         ...fileTracks.map(({ t, i }) => captionChoice(t, i)),
         ...hlsTracks.map((t, i) => ({ key: 'h' + i, label: t, selected: caption.kind === 'hls' && caption.index === i, onSelect: () => chooseCaption({ kind: 'hls', index: i }) }))
       ]
     }] : []),
     ...(siteTracks.length ? [{
-      title: 'Third-party',
-      note: 'From subtitle sites. Timing can be off for this release: use Caption timing to adjust.',
+      title: 'From the web',
+      note: 'Their timing may be off. Adjust it in Caption timing.',
       choices: siteTracks.map(({ t, i }) => captionChoice(t, i))
     }] : [])
   ] : []
@@ -855,10 +889,10 @@ export function Player() {
         })
         : (['sub', 'dub', 'other'] as const).filter(g => grouped[g].length > 0).map(g => ({
           title: g === 'other' ? undefined : g === 'sub' ? 'Subtitled' : 'Dubbed',
-          choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? s.name, selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
+          choices: grouped[g].map(({ s, i }) => ({ key: s.id, label: s.quality ?? sourceName(s.name), selected: i === p.sourceIndex, disabled: p.rejected.includes(s.url), onSelect: () => { save(); p.selectSource(i) } }))
         }))
     }] : []),
-    // A download plays from this PC: there's no server to choose.
+    // A download plays from this computer: there's no server to choose.
     ...(p.offline ? [] : [{
       id: 'server', icon: 'server' as const, label: 'Server', value: p.kind === 'anime' ? servers[p.serverIndex]?.name : serverLabel(servers[p.serverIndex], debridVia),
       sections: [{ title: p.kind === 'anime' ? 'Anime servers' : 'Servers', choices: (p.kind === 'anime' ? servers.map((_, i) => i) : shownServerIndices(servers, debridVia)).map(i => ({ key: servers[i].id, label: p.kind === 'anime' ? servers[i].name : serverLabel(servers[i], debridVia), selected: i === p.serverIndex, onSelect: () => { save(); p.selectServer(i) } })) }]
@@ -869,13 +903,13 @@ export function Player() {
         id: 'caption-size', icon: 'textSize' as const, label: 'Caption size', value: captionSizeLabel,
         sections: [{ note: 'Colour, font and background follow Windows caption style.', choices: CAPTION_SIZES.map(c => ({ key: String(c.v), label: c.label, selected: captionScale === c.v, onSelect: () => setSettings({ captionScale: c.v }) })) }]
       },
-      ...(window.vela.platform === 'win32' ? [{ id: 'caption-style', icon: 'external' as const, label: 'Caption style', value: 'Windows Settings', onSelect: () => window.vela.captions.openSettings() }] : []),
+      ...(window.vela.platform === 'win32' ? [{ id: 'caption-style', icon: 'captions' as const, label: 'Caption style', external: true, onSelect: () => window.vela.captions.openSettings() }] : []),
       { id: 'fill', icon: 'fill' as const, label: 'Zoom to fill', value: zoom.filled ? 'On' : 'Off', toggle: true, onSelect: zoom.toggleFill },
       {
-        id: 'rotate-direction', icon: (rotateClockwise ? 'rotate' : 'rotateLeft') as 'rotate' | 'rotateLeft', label: 'Rotate direction', value: rotateClockwise ? 'Clockwise' : 'Counterclockwise',
+        id: 'rotate-direction', icon: (rotateClockwise ? 'rotate' : 'rotateLeft') as 'rotate' | 'rotateLeft', label: 'Rotate direction', value: rotateClockwise ? 'Clockwise' : 'Anticlockwise',
         sections: [{ choices: [
           { key: 'cw', label: 'Clockwise', selected: rotateClockwise, onSelect: () => setSettings({ rotateClockwise: true }) },
-          { key: 'ccw', label: 'Counterclockwise', selected: !rotateClockwise, onSelect: () => setSettings({ rotateClockwise: false }) }
+          { key: 'ccw', label: 'Anticlockwise', selected: !rotateClockwise, onSelect: () => setSettings({ rotateClockwise: false }) }
         ] }]
       }
     ] : []),
@@ -910,7 +944,7 @@ export function Player() {
         }}><Icon name="pip" size={18} /></button>
       )}
       {native && (
-        <button className="ctl" aria-label={`Rotate ${rotateClockwise ? 'clockwise' : 'counterclockwise'}`} title="Rotate (R)" onClick={rotate}>
+        <button className="ctl" aria-label={`Rotate ${rotateClockwise ? 'clockwise' : 'anticlockwise'}`} title="Rotate (R)" onClick={rotate}>
           <Icon name={rotateClockwise ? 'rotate' : 'rotateLeft'} size={18} />
         </button>
       )}
@@ -980,7 +1014,7 @@ export function Player() {
           }}
         />
       ) : p.embedUrl ? (
-        <webview key={p.embedUrl} className="player-embed" src={p.embedUrl} partition="persist:embed" webpreferences="contextIsolation=yes,sandbox=yes" />
+        <webview key={p.embedUrl} ref={embedRef} className="player-embed" src={p.embedUrl} partition="persist:embed" webpreferences="contextIsolation=yes,sandbox=yes" />
       ) : <div className="player-video" />}
 
       {native && <div className="player-surface" onMouseDown={onDown} onMouseUp={onUp} onMouseLeave={onUp} onClick={onClick}
@@ -1004,15 +1038,24 @@ export function Player() {
       {((p.resolving && !p.instant) || (native && waiting && !p.error)) && (
         <div className="player-center-status"><div className="spinner" />{p.status && <span>{p.status}</span>}</div>
       )}
-      {p.error && (
-        <div className="player-error glass-strong" role="alert">
-          <strong>{p.error.endsWith(NOT_CACHED) ? 'Not on Real-Debrid yet' : 'Can’t play this'}</strong>
-          <p>{p.error}</p>
-          <div className="hero-actions">
-            <button className="btn btn-primary" onClick={p.reload}>Try again</button>
+      {p.error && (() => {
+        const problem = playerProblem(p.error, p.kind === 'anime', !!p.offline)
+        const server = p.offline ? undefined : p.kind === 'anime' ? servers[p.serverIndex]?.name : servers[p.serverIndex] ? serverLabel(servers[p.serverIndex], debridVia) : undefined
+        return (
+          <div className="player-error glass-strong" role="alert">
+            <strong>{problem.title}</strong>
+            {problem.message && <p>{problem.message}</p>}
+            <div className="hero-actions">
+              <button className="btn btn-primary" onClick={p.reload}>Try again</button>
+              <CopyDetailsButton className="quiet" report={{
+                title: problem.title, where: p.offline ? 'Player › Download' : 'Player', doing: 'Starting playback',
+                item: itemLine(p.item, p.tv?.season, p.tv?.episode ?? (p.anime ? Number(p.anime.episode.number) : null)), server,
+                details: [p.error, source ? `Source: ${source.name}` : '', p.rejected.length ? `Sources that failed: ${p.rejected.length}` : '']
+              }} />
+            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
       {detailsIndex !== null && !minimized && p.sources[detailsIndex] && (
         <SourceDetails stream={p.sources[detailsIndex]} connection={currentConnection()} onClose={() => setDetailsIndex(null)}
           onPlay={() => { const i = detailsIndex; setDetailsIndex(null); save(); p.selectSource(i, false) }} />
@@ -1025,7 +1068,7 @@ export function Player() {
         </div>
       )}
       {partyWaiting.length > 0 && <div className="party-banner glass-strong" role="status">Waiting for {partyWaiting.slice(0, 3).join(', ')}{partyWaiting.length > 3 ? ` +${partyWaiting.length - 3}` : ''}…</div>}
-      {partyStatus === 'reconnecting' && <div className="party-banner glass-strong" role="status">Reconnecting to the party…</div>}
+      {partyStatus === 'reconnecting' && <div className="party-banner glass-strong" role="status">Reconnecting to the watch party…</div>}
       {captionStatus && <div className="caption-status glass-strong" role="status">{captionStatus}</div>}
       {fastBadge && <div className="fast-badge glass-strong">2× <Icon name="next" size={12} fill /></div>}
       {slow && <div className={cx('resume-warning glass-strong', fastBadge && 'is-lower', slow.leaving && 'is-leaving')} role="status"><Icon name="info" size={14} />{slow.text}</div>}
@@ -1038,7 +1081,7 @@ export function Player() {
       {/* Top bar: just where you are. Everything you press lives in the bottom bar. */}
       <div className="player-top">
         {!compact && (
-          <button className="ctl" aria-label="Back" title="Back (Esc) · keeps playing in the corner" onClick={minimize}><Icon name="chevronLeft" size={20} stroke={2} /></button>
+          <button className="ctl" aria-label="Back" title="Back (Esc)" onClick={minimize}><Icon name="chevronLeft" size={20} stroke={2} /></button>
         )}
         <div className="player-titles">
           <div className="player-title clamp-1">{p.item?.title}</div>
@@ -1050,7 +1093,7 @@ export function Player() {
 
       {introSkip.segment && !partyLocked && !p.error && (
         <button className={cx('btn btn-primary skip-intro', (introSkip.segment.kind === 'outro' || introSkip.segment.kind === 'preview') && 'is-secondary')} onClick={() => { introSkip.skip(); poke() }}>
-          <span key={introSkip.segment.label ?? introSkip.segment.kind} className="skip-action-label"><Icon name="next" size={13} fill />{introSkip.segment.label ?? `Skip ${introSkip.segment.kind[0].toUpperCase() + introSkip.segment.kind.slice(1)}`}</span>
+          <span key={introSkip.segment.label ?? introSkip.segment.kind} className="skip-action-label"><Icon name="next" size={13} fill />{introSkip.segment.label ?? SKIP_WORDS[introSkip.segment.kind] ?? `Skip ${introSkip.segment.kind}`}</span>
         </button>
       )}
 
@@ -1060,7 +1103,7 @@ export function Player() {
             <div className="next-ep">
               {autoNext !== null && <button className="btn" onClick={() => { autoNextCancelled.current = p.progressId; setAutoNext(null) }}>Cancel</button>}
               <button className="btn btn-primary" onClick={playNext}>
-                <Icon name="next" size={13} fill />{autoNext !== null ? `Next Episode in ${autoNext}` : 'Next Episode'}
+                <Icon name="next" size={13} fill />{autoNext !== null ? `Next episode in ${autoNext}` : 'Next episode'}
               </button>
             </div>
           )}
