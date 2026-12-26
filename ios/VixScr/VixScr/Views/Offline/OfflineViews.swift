@@ -675,6 +675,22 @@ struct OfflineEpisodeSection: View {
                         if d.state == .done { viewModel.playOffline(d) } else { detail = d.id }
                     } label: { row(d, playing: d.id == current.id) }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if d.state == .done {
+                            Button { viewModel.playOffline(d) } label: { Label("Play", systemImage: "play.fill") }
+                        } else {
+                            Button { detail = d.id } label: { Label("Details", systemImage: "info.circle") }
+                            if d.state == .paused || d.state == .failed {
+                                Button { store.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
+                            } else {
+                                Button { store.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) { store.remove(d.id) } label: {
+                            Label(d.state == .done ? "Delete episode" : "Cancel download", systemImage: "trash")
+                        }
+                    }
                 }
             }
             .sheet(item: Binding(get: { detail.map { DetailID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
@@ -714,6 +730,9 @@ struct DownloadsTabView: View {
     @Environment(AppStore.self) private var store
     @State private var viewModel: CatalogViewModel?
     @State private var detail: String?
+    @State private var managing: String?
+    /// Downloads waiting for the viewer to confirm they go.
+    @State private var deleting: [OfflineDownload] = []
     private var offline: OfflineStore { OfflineStore.shared }
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 14)] }
 
@@ -746,6 +765,52 @@ struct DownloadsTabView: View {
             if let viewModel { PlayerSheet(viewModel: viewModel) }
         }
         .sheet(item: Binding(get: { detail.map { DetailID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
+        .sheet(item: Binding(get: { managing.map { DetailID(id: $0) } }, set: { managing = $0?.id })) { ManageDownloadSheet(titleKey: $0.id, credential: store.credential) }
+        .confirmationDialog(deleting.count > 1 ? "Delete all \(deleting.count) downloads?" : deleting.first?.state == .done ? "Delete this download?" : "Cancel this download?",
+                            isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
+            Button(deleting.count > 1 ? "Delete all" : deleting.first?.state == .done ? "Delete" : "Cancel download", role: .destructive) {
+                for d in deleting { offline.remove(d.id) }
+                deleting = []
+            }
+        } message: {
+            Text("It’s removed from this phone. You can download it again later.")
+        }
+    }
+
+    /// Press and hold on a download on its way: details, pause or carry on, manage, cancel.
+    @ViewBuilder private func rowMenu(_ d: OfflineDownload) -> some View {
+        Button { detail = d.id } label: { Label("Details", systemImage: "info.circle") }
+        if d.state == .paused || d.state == .failed {
+            Button { offline.resume(d.id) } label: { Label(d.state == .failed ? "Try again" : "Resume", systemImage: "play.fill") }
+        } else {
+            Button { offline.pause(d.id) } label: { Label("Pause", systemImage: "pause.fill") }
+        }
+        Button { managing = d.titleKey } label: { Label("Manage download", systemImage: "slider.horizontal.3") }
+        Divider()
+        Button(role: .destructive) { deleting = [d] } label: { Label("Cancel download", systemImage: "xmark.circle") }
+    }
+
+    /// Press and hold on a poster: play, manage, favourite, delete.
+    @ViewBuilder private func titleMenu(_ title: OfflineTitle, _ items: [OfflineDownload]) -> some View {
+        if let pick = items.first(where: { $0.state == .done }) {
+            Button { play(pick) } label: { Label("Play", systemImage: "play.fill") }
+        }
+        Button { managing = items.first?.titleKey } label: { Label("Manage download", systemImage: "slider.horizontal.3") }
+        let favorite = store.isFavorite(title.mediaItem)
+        Button { store.toggleFavorite(title.mediaItem) } label: {
+            Label(favorite ? "Remove from Favourites" : "Add to Favourites", systemImage: favorite ? "heart.slash" : "heart")
+        }
+        Divider()
+        Button(role: .destructive) { deleting = items } label: {
+            Label(items.count > 1 ? "Delete all \(items.count)" : "Delete download", systemImage: "trash")
+        }
+    }
+
+    private func play(_ d: OfflineDownload) {
+        Task {
+            if viewModel == nil { viewModel = CatalogViewModel(store: store) }
+            await viewModel?.openOffline(d)
+        }
     }
 
     /// Every download on its way, one row each (a show with several episodes going shows them all).
@@ -760,6 +825,7 @@ struct DownloadsTabView: View {
                 ForEach(going) { d in
                     Button { detail = d.id } label: { downloadingRow(d) }
                         .buttonStyle(.plain)
+                        .contextMenu { rowMenu(d) }
                 }
             }
         }
@@ -876,6 +942,7 @@ struct DownloadsTabView: View {
             }
         }
         .buttonStyle(.plain)
+        .contextMenu { titleMenu(title, items) }
         .accessibilityLabel("\(title.title), \(meta)")
     }
 }

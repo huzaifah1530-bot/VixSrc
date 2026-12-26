@@ -3,11 +3,57 @@
 // on its way).
 import type { OfflineDownload } from '@shared/types'
 import { Icon } from '@/components/Icon'
+import { showContextMenu, type MenuAction } from '@/components/Media'
 import { cx } from '@/lib/format'
-import { useNav } from '@/stores/ui'
+import { toast, useNav } from '@/stores/ui'
+import { useLibrary } from '@/stores/library'
+import { usePlayer } from '@/stores/player'
+import { mediaItemOf, titleKeyOf } from '@/stores/offline'
 import { formatBytes, formatEta, formatSpeed, fractionOf, stateLine, titlesOf, useOffline, useOnline } from '@/stores/offline'
 import { ProgressBar, episodeLine, posterOf } from './common'
-import { openDownloadDetails } from './DownloadDialogs'
+import { deleteDownload, deleteTitleDownloads, openDownloadDetails, openManage } from './DownloadDialogs'
+
+/** Right-click on a download on its way: details, pause or carry on, its title, cancel. */
+function rowActions(d: OfflineDownload): MenuAction[] {
+  const key = titleKeyOf(d.title)
+  return [
+    { label: 'Details', onSelect: () => openDownloadDetails(d.id) },
+    d.state === 'paused' ? { label: 'Resume', onSelect: () => window.vela.offline.resume(d.id) }
+      : d.state === 'failed' ? { label: 'Try again', onSelect: () => window.vela.offline.resume(d.id) }
+        : { label: 'Pause', onSelect: () => window.vela.offline.pause(d.id) },
+    ...(d.title.type === 'tv' ? [{ label: 'Open show', onSelect: () => useNav.getState().push({ name: 'offline-details', key, title: d.title.title }) }] : []),
+    { label: 'Manage download…', onSelect: () => openManage(key) },
+    { label: 'Cancel download', danger: true, separator: true, onSelect: () => void deleteDownload(d) }
+  ]
+}
+
+/** Plays a title's download from its page: the episode you were on, else the first one saved. */
+function playTitle(items: OfflineDownload[]) {
+  const first = items[0]
+  if (!first) return
+  const recent = useLibrary.getState().recents.find(r => r.tmdbId === first.title.tmdbId && r.type === first.title.type)
+  const done = items.filter(d => d.state === 'done')
+  const pick = done.find(d => d.episode?.season === recent?.resumeSeason && d.episode?.episode === recent?.resumeEpisode) ?? done[0]
+  if (!pick) return
+  useNav.getState().push({ name: 'offline-details', key: titleKeyOf(first.title), title: first.title.title })
+  // Once the page is there, so the player docks in it.
+  setTimeout(() => usePlayer.getState().playOffline(pick), 60)
+}
+
+/** Right-click on a poster: play, open, manage, favourite, delete. */
+function titleActions(items: OfflineDownload[]): MenuAction[] {
+  const first = items[0]
+  const key = titleKeyOf(first.title)
+  const item = mediaItemOf(first.title)
+  const favorite = useLibrary.getState().favorites.some(f => f.tmdbId === item.tmdbId && f.type === item.type)
+  return [
+    { label: 'Play', onSelect: () => playTitle(items) },
+    { label: 'Open', onSelect: () => useNav.getState().push({ name: 'offline-details', key, title: first.title.title }) },
+    { label: 'Manage download…', onSelect: () => openManage(key) },
+    { label: favorite ? 'Remove from Favourites' : 'Add to Favourites', separator: true, onSelect: () => toast(useLibrary.getState().toggleFavorite(item) ? 'Added to favourites' : 'Removed from favourites') },
+    { label: items.length > 1 ? `Delete all ${items.length} downloads` : 'Delete download', danger: true, separator: true, onSelect: () => void deleteTitleDownloads(items) }
+  ]
+}
 
 /** The right-hand side of a row's last line: percent, then speed and time left while it runs. */
 function figures(d: OfflineDownload): string {
@@ -26,7 +72,7 @@ function status(d: OfflineDownload): string {
 function DownloadingRow({ d }: { d: OfflineDownload }) {
   const art = d.art.still ?? posterOf(d.title, d)
   return (
-    <button className={cx('dl-row', `is-${d.state}`)} onClick={() => openDownloadDetails(d.id)} aria-label={`${d.title.title}, ${figures(d)}`}>
+    <button className={cx('dl-row', `is-${d.state}`)} onClick={() => openDownloadDetails(d.id)} onContextMenu={e => showContextMenu(e, rowActions(d))} aria-label={`${d.title.title}, ${figures(d)}`}>
       <div className={cx('dl-row-art', !d.art.still && 'is-poster')}>
         {art ? <img src={art} alt="" draggable={false} /> : null}
       </div>
@@ -102,7 +148,8 @@ export function DownloadsPage() {
                 : [`${done.length} episode${done.length === 1 ? '' : 's'}`, formatBytes(bytes), going ? `${going} downloading` : ''].filter(Boolean).join(' · ')
               const art = posterOf(title, items[0])
               return (
-                <button key={key} className="poster dl-card" onClick={() => push({ name: 'offline-details', key, title: title.title })} aria-label={`${title.title}, ${meta}`}>
+                <button key={key} className="poster dl-card" onClick={() => push({ name: 'offline-details', key, title: title.title })}
+                  onContextMenu={e => showContextMenu(e, titleActions(items))} aria-label={`${title.title}, ${meta}`}>
                   <div className="poster-art dl-card-art">
                     {art ? <img src={art} alt="" className="is-loaded" draggable={false} /> : <div className="poster-fallback">{title.title}</div>}
                     <span className={cx('dl-card-check', going > 0 && 'is-going')} title={going ? `${going} still downloading` : 'Downloaded'}>

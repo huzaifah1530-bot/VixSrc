@@ -42,6 +42,18 @@ export async function deleteDownload(d: OfflineDownload): Promise<boolean> {
   return true
 }
 
+/** Asks first, then deletes every download of a title (stopping the ones running). */
+export async function deleteTitleDownloads(items: OfflineDownload[]): Promise<boolean> {
+  const first = items[0]
+  if (!first) return false
+  if (items.length === 1) return deleteDownload(first)
+  const ok = await confirmAction('Delete all downloads?', `Every downloaded episode of ${first.title.title} will be removed from this PC, and the ones on their way stop.`, 'Delete all')
+  if (!ok) return false
+  if (items.some(d => usePlayer.getState().offline?.id === d.id)) usePlayer.getState().close()
+  for (const d of items) await window.vela.offline.remove(d.id).catch(() => {})
+  return true
+}
+
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="dl-stat">
