@@ -351,7 +351,7 @@ class Transfer {
         changed()
       }, ms => {
         // A 429: the segments wait (10 s at least) and carry on by themselves, with one fewer fetching at once.
-        this.set('waiting', `${recipe.server} busy · resuming in ${Math.round(ms / 1000)} s`)
+        this.set('waiting', `${recipe.server} is busy. Trying again in ${Math.round(ms / 1000)}s`)
         setTimeout(() => { if (s.state === 'waiting' && !this.stop.signal.aborted) this.set('downloading') }, ms)
       })
       if (this.stop.signal.aborted) return false

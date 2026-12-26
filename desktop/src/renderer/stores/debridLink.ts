@@ -1,7 +1,7 @@
 // Whether Real-Debrid is linked on this PC, and how: with an API token, or through a Vela Tunnel. Only the screens
 // use this. The Torrentio server stays in the settings as it is (its address, its stored name, its place in the
-// list); until something is linked it simply isn't shown, and once it is, it's shown as "Real Debrid" or
-// "Vela Server". The Settings window says when the link changes, so every window updates at once.
+// list); until something is linked it simply isn't shown, and once it is, it's shown as "Real-Debrid" or
+// "Vela Tunnel". The Settings window says when the link changes, so every window updates at once.
 import { create } from 'zustand'
 import type { StreamServer } from '@shared/types'
 import { isTorrentio } from './settings'
@@ -40,11 +40,11 @@ if (typeof window !== 'undefined' && window.vela) {
   window.addEventListener('focus', () => { void useDebridLink.getState().refresh() })
 }
 
-/** The name a server is shown under: the Torrentio server is "Real Debrid", or "Vela Server" through a tunnel. */
+/** The name a server is shown under: the Torrentio server is "Real-Debrid", or "Vela Tunnel" through a tunnel. */
 export function serverLabel(server: StreamServer | undefined | null, via: DebridVia): string {
   if (!server) return ''
   if (!isTorrentio(server)) return server.name
-  return via === 'tunnel' ? 'Vela Server' : 'Real Debrid'
+  return via === 'tunnel' ? 'Vela Tunnel' : 'Real-Debrid'
 }
 
 /** The address a server is shown with: the Torrentio server shows the tunnel's address, or Real-Debrid's. */

@@ -34,6 +34,8 @@ export function redact(text: string): string {
   return text
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer [hidden]')
     .replace(/\beyJ[A-Za-z0-9._-]{20,}/g, '[hidden token]')
+    // Torrentio keeps the Real-Debrid token in the path: …%7Crealdebrid=TOKEN/… and /resolve/realdebrid/TOKEN/….
+    .replace(/(realdebrid(?:=|%3D|\/))[A-Za-z0-9]+/gi, '$1[hidden]')
     .replace(SECRET_PARAM, '$1[hidden]')
     .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/g, '$1[hidden]@')
     .replace(/(https?:\/\/[^\s?#"']+)\?[^\s#"']*/g, '$1?…')
