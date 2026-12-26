@@ -48,6 +48,14 @@ function download(url: string, dest: string, onProgress?: (f: number) => void, h
   })
 }
 
+/** Release notes, without the comments GitHub keeps in them, up to about 6000 characters ending at a line break. */
+function notesOf(body: string): string {
+  const clean = body.replace(/<!--[\s\S]*?-->/g, '').trim()
+  if (clean.length <= 6000) return clean
+  const cut = clean.lastIndexOf('\n', 6000)
+  return clean.slice(0, cut > 0 ? cut : 6000).trim()
+}
+
 export async function checkForUpdate(): Promise<UpdateCheckResult> {
   const res = await fetch(LATEST_URL, { headers: UA, signal: AbortSignal.timeout(15_000) })
   if (!res.ok) throw new Error('Update check failed: HTTP ' + res.status)
@@ -65,7 +73,8 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
     latestVersion: latest,
     downloadUrl: setup?.browser_download_url,
     releaseUrl: release.html_url || RELEASES_PAGE,
-    notes: (release.body || '').trim().slice(0, 400)
+    // The whole notes (the dialog scrolls); a cut is made at a line break, never mid-word.
+    notes: notesOf(release.body || '')
   }
 }
 

@@ -1,52 +1,29 @@
 /* Motion and rendering performance. Loaded last so it can refine the
-   component styles. Content arrives with a short fade and a small rise;
-   presses are quick and shallow; nothing bounces. Everything animates only
-   transform / opacity so it stays on the compositor on low-end GPUs. */
+   component styles. Motion only shows a change of place or state (a page
+   changing, a dialog opening, a slide changing); nothing moves on its own and
+   nothing bounces. Everything animates only transform / opacity so it stays
+   on the compositor on low-end GPUs. */
 
 /* ── Page transitions ───────────────────────────────────────────────
    .content is re-keyed on every navigation, so this plays per page. */
-.content > * { animation: page-in .65s var(--ease) backwards; }
-@keyframes page-in { from { opacity: 0; transform: translateY(14px) scale(.995); } }
+.content > * { animation: page-in var(--t-slow) var(--ease) backwards; }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
 
-/* Rows rise in one after another, like the iOS home feed. */
-.row { animation: row-in .8s var(--ease) backwards; }
-.row:nth-of-type(2) { animation-delay: .07s; }
-.row:nth-of-type(3) { animation-delay: .14s; }
-.row:nth-of-type(4) { animation-delay: .21s; }
-.row:nth-of-type(n+5) { animation-delay: .28s; }
-@keyframes row-in { from { opacity: 0; transform: translateY(22px); } }
-
-/* Hero text re-enters with each slide. */
-.hero-content { animation: hero-in .9s var(--ease) backwards; }
-@keyframes hero-in { from { opacity: 0; transform: translateY(18px); } }
-
-/* ── Poster cards ───────────────────────────────────────────────────
-   The hover shadow lives on a pseudo-element and only its opacity animates;
-   animating box-shadow repaints the card every frame. A card lifts a couple
-   of pixels and brightens its edge: no glow, no sheen, no bounce. */
-.poster-art { transition: transform .6s var(--spring-soft), border-color .3s; contain: layout paint; }
-.poster:hover .poster-art, .poster:focus-visible .poster-art { transform: translateY(-3px); border-color: rgba(255,255,255,.3); box-shadow: none; }
-.poster-art::after { display: none; }
-.poster { position: relative; }
-.poster::before {
-  content: ''; position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 2/3; border-radius: var(--r-md);
-  box-shadow: 0 16px 30px -8px rgba(0,0,0,.7);
-  opacity: 0; transform: translateY(-3px); transition: opacity .4s var(--ease-in-out); pointer-events: none;
-}
-.poster:hover::before, .poster:focus-visible::before { opacity: 1; }
-.poster:active .poster-art { transform: translateY(-1px) scale(.975); transition-duration: .18s; transition-timing-function: var(--ease); }
-.poster-art img { transform: scale(1.05); transition: opacity .6s var(--ease-in-out), transform 1s var(--ease); }
-.poster-art img.is-loaded { transform: none; }
-.poster-title, .poster-meta { transition: color .2s; }
-
-/* Small badges sit on every card; a blur behind each is expensive while
-   scrolling, and at this size a solid tint looks the same. */
-.poster-badge, .poster-rating { backdrop-filter: none; background: rgba(0,0,0,.62); }
+/* Each slide's text comes in a line at a time: what it is, its name, what it's about, what you can do. */
+.hero-content > * { animation: rise-in var(--t-slow) var(--ease) backwards; }
+.hero-content > :nth-child(2) { animation-delay: 50ms; }
+.hero-content > :nth-child(3) { animation-delay: 100ms; }
+.hero-content > :nth-child(4) { animation-delay: 150ms; }
+.slot-info > * { animation: rise-in var(--t-slow) var(--ease) backwards; }
+.slot-info > :nth-child(2) { animation-delay: 50ms; }
+.slot-info > :nth-child(3) { animation-delay: 100ms; }
+.slot-info > :nth-child(4) { animation-delay: 150ms; }
+@keyframes rise-in { from { opacity: 0; transform: translateY(10px); } }
 
 /* ── Scrolling ───────────────────────────────────────────────────────
    Off-screen rows and grid cards skip layout and paint entirely. */
 .row { content-visibility: auto; contain-intrinsic-size: auto 320px; }
-.grid > .poster { content-visibility: auto; contain-intrinsic-size: auto 280px; }
+
 /* Only the horizontal axis on rows: containing Y as well swallowed the mouse
    wheel over a row, so the page couldn't scroll vertically. */
 .row-scroller { overscroll-behavior-x: contain; overscroll-behavior-y: auto; }
@@ -55,56 +32,31 @@
 .row-scroller { scroll-behavior: smooth; }
 /* Snapping aligns each card's edge with the scroller's edge, which scrolled the
    row's own 4px padding away and clipped the first card on load. */
-.row-scroller { scroll-padding-inline: 4px; }
+.row-scroller { scroll-padding-inline: var(--s-2); }
 
 /* While scrolling: no hover restyles, no preview pop-ups. */
 body.is-scrolling .poster, body.is-scrolling .cast, body.is-scrolling .episode { pointer-events: none; }
 
 /* ── Buttons and controls ───────────────────────────────────────────── */
-.sidebar-item, .menu-item, .tb-btn, .seg, .prefs-tab, .episode, .pill-btn { transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease), border-color var(--t-fast); }
-.sidebar-item:active, .tb-btn:active:not(:disabled), .seg:active, .prefs-tab:active, .pill-btn:active { transform: scale(.97); }
-.sidebar-item svg { transition: transform .5s var(--spring); }
-.sidebar-item.is-active svg { transform: scale(1.06); }
+.sidebar-item, .menu-item, .tb-btn, .seg, .episode, .select-btn, .prefs-nav-item { transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease); }
+.sidebar-item:active, .tb-btn:active:not(:disabled), .seg:active, .select-btn:active { transform: scale(.97); }
 .episode:active { transform: scale(.995); }
-.cast-photo { transition: transform .55s var(--spring-soft), border-color .25s; }
-.row-nav { transition: opacity .3s, transform .5s var(--ease); transform: translateX(8px); }
-.row:hover .row-nav { transform: none; }
-.dot { transition: width .6s var(--spring-soft), background .4s; }
-.toast { transition: opacity .3s, transform .65s var(--spring-soft); }
-.switch { transition: background-color .3s var(--ease-in-out); }
-.switch:active span { width: 21px; }
-.switch.is-on:active span { transform: translateX(13px); }
-.episode-still img { transition: transform .8s var(--ease); }
-.episode:hover .episode-still img { transform: scale(1.04); }
-
-/* Sheets rise a little as they appear, like iOS alerts. */
-.sheet { animation: sheet-in .75s var(--spring-soft); }
-@keyframes sheet-in { from { opacity: 0; transform: translateY(18px) scale(.965); } }
-.update-notes { max-height: 120px; overflow-y: auto; white-space: pre-wrap; margin: 0 0 4px; }
+.update-notes { max-height: 200px; overflow-y: auto; margin: 0 0 var(--s-1); padding: var(--s-3) var(--s-4); border-radius: var(--r-md); background: var(--surface); line-height: 1.5; user-select: text; }
+.update-notes h4 { margin: var(--s-2) 0 var(--s-1); font-size: var(--fs-body); }
+.update-notes h4:first-child { margin-top: 0; }
+.update-notes ul { margin: 0 0 var(--s-2); padding-left: 18px; }
+.update-notes p { margin: 0 0 var(--s-2); }
 
 /* Menus open from their anchor. */
 .popover { transform-origin: top right; }
 .popover.is-left { transform-origin: top left; }
-.menu { animation: menu-in .5s var(--spring-soft); }
-@keyframes menu-in { from { opacity: 0; transform: scale(.92) translateY(-6px); } }
-.poster-preview { animation: preview-in .5s var(--spring-soft); }
-@keyframes preview-in { from { opacity: 0; transform: translateY(8px) scale(.95); } }
-
-/* Player controls press shallowly. */
-.round-btn:active { transform: scale(.9); }
+.menu { animation: menu-in var(--t-fast) var(--ease); }
+@keyframes menu-in { from { opacity: 0; transform: scale(.98) translateY(-2px); } }
 
 /* ── Low-end modes ────────────────────────────────────────────────────
    Performance keeps motion but drops the costly layers; Ultra also drops
-   decorative entrance animation and hover lift. */
-body.perf .poster::before, body.ultra .poster::before { display: none; }
-body.perf .btn, body.perf .pill-btn, body.perf .round-btn,
-body.ultra .btn, body.ultra .pill-btn, body.ultra .round-btn { backdrop-filter: none; }
-body.perf .hero-bg { transition: opacity .6s ease; transform: none; }
-body.ultra .content > *, body.ultra .row, body.ultra .hero-content, body.ultra .details-hero-body > div > * { animation: none; }
-body.ultra .poster:hover .poster-art { transform: none; }
-body.ultra .poster-art img { transform: none; transition: opacity .2s; }
-body.ultra .hero-bg { transition: opacity .3s; transform: none; }
-body.ultra .anime-hero-blur, body.ultra .details-backdrop.blurred { filter: brightness(.45); }
+   entrance animation. */
+body.ultra .content > *, body.ultra .hero-content > *, body.ultra .slot-info > * { animation: none; }
 
 /* ── Reduce animations ────────────────────────────────────────────────
    A setting of its own (Settings > Appearance), independent of the
@@ -119,7 +71,3 @@ body.no-motion *, body.no-motion *::before, body.no-motion *::after {
 /* The scrolling source name can't scroll: show its start, cut with an ellipsis. */
 body.no-motion .source-label-box { text-overflow: ellipsis; }
 body.no-motion .source-label-text { display: block; overflow: hidden; text-overflow: ellipsis; }
-
-/* Connect dialog: paired iPhones list */
-.device-list { max-height: 260px; overflow-y: auto; margin-top: 4px; }
-.sheet-actions .grow { flex: 1; }

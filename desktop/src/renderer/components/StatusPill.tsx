@@ -41,7 +41,7 @@ export function StatusPill() {
   return (
     <div key={pill.id} className={cx('status-pill glass-strong', leaving && 'is-leaving', `is-${pill.state}`)} role="status" aria-live="polite">
       {pill.state === 'busy' ? <span className="status-pill-spinner" aria-hidden="true" />
-        : <span key={pill.state} className="status-pill-icon"><Icon name={pill.state === 'done' ? 'check' : 'info'} size={13} stroke={2.6} /></span>}
+        : <span key={pill.state} className="status-pill-icon"><Icon name={pill.state === 'done' ? 'check' : 'alert'} size={13} /></span>}
       <span key={pill.text} className="status-pill-text">{pill.text}</span>
     </div>
   )

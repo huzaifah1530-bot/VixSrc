@@ -40,15 +40,23 @@ const paths: Record<string, string> = {
   fill: 'M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8h10v8H7z',
   textSize: 'M4 18 9 6l5 12M5.8 14h6.4M15 18l3-7.5 3 7.5M16 16h4',
   people: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8',
-  download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14'
+  download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14',
+  copy: 'M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+  alert: 'M12 3.5 2.5 20h19zM12 10v4.5M12 17.2h.01',
+  offline: 'M2 8.5a15 15 0 0 1 5-3M22 8.5a15 15 0 0 0-8.6-4.2M5.5 12.5a10 10 0 0 1 3.6-2.3M18.5 12.5a10 10 0 0 0-2.2-1.6M9 16a5 5 0 0 1 6 0M12 19.5h.01M3 3l18 18'
 }
 
 export type IconName = keyof typeof paths
 
-export function Icon({ name, size = 16, fill = false, stroke = 1.8, className }: { name: IconName; size?: number; fill?: boolean; stroke?: number; className?: string }) {
+/**
+ * One icon set, one weight: 1.8 at 15px and up, a little heavier on small icons so they read
+ * at the same weight. `stroke={0}` (a filled glyph with no outline) is the only override.
+ */
+export function Icon({ name, size = 16, fill = false, stroke, className }: { name: IconName; size?: number; fill?: boolean; stroke?: number; className?: string }) {
+  const width = stroke === 0 ? 0 : size <= 12 ? 2.2 : size <= 14 ? 2 : 1.8
   return (
     <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"
-      fill={fill ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round">
+      fill={fill ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeLinejoin="round">
       <path d={paths[name]} />
     </svg>
   )

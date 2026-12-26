@@ -1,9 +1,9 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font: var(--fs-body)/1.38 var(--font);
+  font: var(--fs-body)/1.4 var(--font);
   color: var(--text);
-  background: radial-gradient(1100px 520px at 18% -8%, rgba(255,255,255,.05), transparent 62%), var(--bg);
+  background: var(--bg);
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
@@ -12,37 +12,62 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: default; }
 img { display: block; }
 a { color: inherit; }
+h1, h2, h3, h4 { font-family: var(--font-display); }
 ::selection { background: rgba(255,255,255,.3); }
 
 :focus { outline: none; }
-:focus-visible { outline: 2px solid rgba(255,255,255,.85); outline-offset: 2px; border-radius: var(--r-sm); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-sm); }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
-::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.3); }
-::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--fill-strong); border-radius: var(--r-full); border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.4); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
+/* Glass: only on surfaces that float over moving content. */
 .glass {
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-shadow);
+  box-shadow: var(--edge), var(--shadow);
   backdrop-filter: var(--glass-blur);
 }
 .glass-strong {
   background: var(--glass-strong-bg);
   border: 1px solid var(--hairline-strong);
-  box-shadow: var(--glass-shadow), inset 0 -1px 0 rgba(255,255,255,.06);
+  box-shadow: var(--edge-strong), var(--shadow-lg);
   backdrop-filter: var(--glass-strong-blur);
 }
+/* Solid panels: cards, the episode list, settings groups. */
+.surface { background: var(--surface); border: 1px solid var(--hairline); box-shadow: var(--edge); }
 
-.eyebrow { font-size: var(--fs-caption); font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--text-3); }
 .muted { color: var(--text-2); }
+.quiet { color: var(--text-3); }
 .clamp-1, .clamp-2, .clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp-1 { -webkit-line-clamp: 1; } .clamp-2 { -webkit-line-clamp: 2; } .clamp-3 { -webkit-line-clamp: 3; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tabular { font-variant-numeric: tabular-nums; }
 
-/* Motion is part of how Vela feels, so Windows' "animation effects" switch
-   doesn't turn it off (it is often off by default on VMs and remote desktops).
-   Ultra performance mode and Reduce animations in Settings still remove it. */
+/* ── Native form controls, drawn to match ──────────────────────────── */
+select {
+  -webkit-appearance: none; appearance: none; height: 28px; padding: 0 28px 0 10px; border-radius: var(--r-sm);
+  border: 1px solid var(--hairline-strong); color: var(--text); font-size: var(--fs-body);
+  background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5 5 6.5 8 3.5' fill='none' stroke='white' stroke-opacity='.7' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center;
+}
+select:hover:not(:disabled) { background-color: var(--fill-hover); }
+select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+select:disabled { opacity: .45; }
+select option { background: var(--surface-raised); color: var(--text); }
+
+input[type=checkbox], input[type=radio] {
+  -webkit-appearance: none; appearance: none; flex: none; width: 16px; height: 16px; margin: 0; display: inline-grid; place-items: center;
+  border: 1.5px solid rgba(255,255,255,.45); background: transparent; transition: background-color var(--t-fast), border-color var(--t-fast);
+}
+input[type=checkbox] { border-radius: var(--r-xs); }
+input[type=radio] { border-radius: 50%; }
+input[type=checkbox]:checked { background: var(--text) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2 4.1 7.2 8 2.9' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center; border-color: var(--text); }
+input[type=radio]:checked { border-color: var(--text); background: radial-gradient(circle, var(--text) 0 4px, transparent 4.5px); }
+input[type=checkbox]:disabled, input[type=radio]:disabled { opacity: .4; }
+input[type=checkbox]:focus-visible, input[type=radio]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input::placeholder, textarea::placeholder { color: var(--text-3); }

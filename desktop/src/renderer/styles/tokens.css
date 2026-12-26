@@ -1,69 +1,158 @@
-/* Vela design tokens. Monochrome, near-black surfaces with quiet white
-   glass, the same character as the iOS VixTheme. Sizes follow the macOS type
-   scale (13px body). Motion: one long, soft ease-out for things arriving and
-   settling, a short ease for state changes, and only a hint of overshoot on
-   small controls. */
+/* Vela design tokens (DESIGN.md, section 3). Every colour, size, radius,
+   shadow and duration in the other stylesheets comes from here.
+   The chrome is monochrome (the brand is a white play mark on black); the
+   colour comes from the artwork: the pictures themselves, and the ambient
+   wash each page takes from its picture. Depth comes from tonal surfaces,
+   a lit top edge and soft shadows, never from glow. */
 :root {
-  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  color-scheme: dark;
+  --font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
 
-  --bg: #050506;
+  /* Text */
   --text: #fff;
-  --text-2: rgba(255, 255, 255, .66);
-  --text-3: rgba(255, 255, 255, .46);
-  --hairline: rgba(255, 255, 255, .10);
-  --hairline-strong: rgba(255, 255, 255, .17);
+  --text-2: rgba(255, 255, 255, .74);
+  --text-3: rgba(255, 255, 255, .56);
+  --text-on-light: #000;
+
+  /* Surfaces, darkest to lightest: each step up is nearer the viewer. */
+  --bg: #0b0b0d;
+  /* The sidebar: darker than the page, letting a trace of the ambient wash through. */
+  --sidebar-veil: rgba(8, 8, 10, .86);
+  --surface: #141417;
+  --surface-raised: #1d1d21;
+  --surface-overlay: #26262b;
+  /* A panel laid over the ambient wash: the wash shows through, softened. */
+  --surface-veil: rgba(18, 18, 22, .66);
+  --scrim: rgba(0, 0, 0, .6);
   --fill: rgba(255, 255, 255, .07);
   --fill-hover: rgba(255, 255, 255, .11);
-  --fill-active: rgba(255, 255, 255, .17);
-  --danger: #ff453a;
+  --fill-active: rgba(255, 255, 255, .16);
+  --fill-strong: rgba(255, 255, 255, .26);
+  --hairline: rgba(255, 255, 255, .09);
+  --hairline-strong: rgba(255, 255, 255, .16);
+  /* The lit top edge of a raised surface: light falls from above. */
+  --edge: inset 0 1px 0 rgba(255, 255, 255, .07);
+  --edge-strong: inset 0 1px 0 rgba(255, 255, 255, .12);
+  --focus: rgba(255, 255, 255, .9);
 
-  --glass-bg: linear-gradient(180deg, rgba(255,255,255,.075), rgba(255,255,255,.02)), rgba(20,20,22,.68);
-  --glass-border: rgba(255, 255, 255, .11);
-  --glass-shadow: 0 12px 40px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.07);
-  --glass-blur: blur(28px) saturate(160%);
-  --glass-strong-bg: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), rgba(17,17,19,.88);
-  --glass-strong-blur: blur(36px) saturate(170%);
+  /* Controls laid on a picture (the banner's secondary buttons). */
+  --on-art: rgba(255, 255, 255, .17);
+  --on-art-hover: rgba(255, 255, 255, .27);
+  --on-art-blur: blur(20px) saturate(160%);
 
-  --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 22px;
+  /* State (never decoration) */
+  --danger: #ff6961;
+  --danger-fill: rgba(255, 105, 97, .14);
+  --success: #32d74b;
+  --warning: #ffd60a;
 
+  /* Glass: menus, popovers, the scrolled toolbar, the player's controls, the mini-player */
+  --glass-bg: rgba(28, 28, 32, .78);
+  --glass-strong-bg: rgba(24, 24, 28, .9);
+  --glass-border: rgba(255, 255, 255, .12);
+  --glass-blur: blur(24px) saturate(160%);
+  --glass-strong-blur: blur(30px) saturate(170%);
+  --toolbar-bg: rgba(11, 11, 13, .72);
+
+  /* Shadows: black and soft; two layers (a tight contact shadow and a wide ambient one). */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35), 0 2px 8px rgba(0, 0, 0, .2);
+  --shadow: 0 2px 6px rgba(0, 0, 0, .3), 0 12px 32px rgba(0, 0, 0, .4);
+  --shadow-lg: 0 4px 12px rgba(0, 0, 0, .35), 0 28px 64px rgba(0, 0, 0, .55);
+  /* A poster under the pointer: lifted towards the viewer. */
+  --shadow-lift: 0 6px 14px rgba(0, 0, 0, .45), 0 18px 40px rgba(0, 0, 0, .5);
+
+  /* Radii. Fully round (999px) only for switches, avatars, progress bars, dots and the round play button. */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-full: 999px;
+
+  /* Type. Controls stay at Windows' sizes; headings and the text people read from a distance (banners, rows,
+     descriptions) grow with the window, so a maximised window on a big screen isn't a small app with empty space
+     around it. Values below are at 1440 wide → at 1920 wide (a maximised window on a 1080p screen). */
   --fs-caption: 11px;
+  --fs-small: 12px;
   --fs-body: 13px;
-  --fs-callout: 14px;
+  --fs-callout: 15px;
   --fs-title3: 17px;
-  --fs-title2: 21px;
-  --fs-title1: 28px;
-  --fs-large: 40px;
+  --fs-title2: clamp(20px, calc(11px + .62vw), 26px);   /* 20 → 23 */
+  --fs-title1: clamp(28px, calc(14px + 1vw), 36px);     /* 28 → 33 */
+  --fs-display: clamp(34px, 4vw, 64px);
+  --fs-read: clamp(15px, calc(9px + .42vw), 18px);      /* descriptions: 15 → 17 */
+  --fs-card: clamp(13px, calc(9px + .27vw), 15px);      /* poster titles: 13 → 14 */
 
-  --titlebar-h: 52px;
-  --sidebar-w: 220px;
+  /* Spacing */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* Layout */
+  --titlebar-h: 48px;
+  /* Width taken by Windows' caption buttons at the top right (0 where there are none). */
+  --caption-w: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  --sidebar-w: 216px;
+  /* The page's width beside the sidebar (--sb is the sidebar's current width, set on .app). */
+  --avail: calc(100vw - var(--sb, var(--sidebar-w)));
+  /* Page margins: 37 → 50. */
+  --page-x: clamp(24px, 2.6vw, 64px);
+  /* Posters: about six and a half across at 1440 wide, seven and a half at 1920, never tiny or huge. */
+  --poster-w: clamp(140px, calc(67px + var(--avail) * .077), 280px);
+  --poster-w-compact: calc(var(--poster-w) * .78);
+  /* The episode list beside a show's player: 360 → 440. */
+  --inspector-w: clamp(360px, 23vw, 520px);
+  /* Large buttons (the banner's Play): 38 → 42. */
+  --btn-large-h: clamp(38px, calc(26px + .82vw), 46px);
+
+  /* Motion. Things arriving decelerate (--ease); things changing state use a
+     short ease. Larger things take longer than small ones. */
   --ease: cubic-bezier(.22, 1, .36, 1);
   --ease-in-out: cubic-bezier(.65, 0, .35, 1);
-  /* Damped springs (ζ .85 and .68), sampled as linear() easing: they ease in, overshoot a hair and settle. */
-  --spring-soft: linear(0, 0.0151, 0.0543, 0.1101, 0.1766, 0.2488, 0.3233, 0.3972, 0.4687, 0.5363, 0.5991, 0.6566, 0.7086, 0.7551, 0.7961, 0.8321, 0.8632, 0.89, 0.9127, 0.9319, 0.9479, 0.9611, 0.9719, 0.9806, 0.9876, 0.993, 0.9972, 1.0004, 1.0027, 1.0043, 1.0053, 1.006, 1.0062, 1.0063, 1.0061, 1.0058, 1.0054, 1.005, 1.0045, 1.0041, 1);
-  --spring: linear(0, 0.0166, 0.0607, 0.1247, 0.202, 0.287, 0.3753, 0.4634, 0.5485, 0.6285, 0.7021, 0.7684, 0.827, 0.8777, 0.9207, 0.9565, 0.9854, 1.0083, 1.0256, 1.0382, 1.0467, 1.0518, 1.054, 1.054, 1.0523, 1.0494, 1.0455, 1.0411, 1.0363, 1.0315, 1.0268, 1.0223, 1.0181, 1.0143, 1.0109, 1.008, 1.0054, 1.0033, 1.0015, 1.0001, 0.999, 0.9982, 0.9977, 0.9973, 0.9971, 0.9971, 0.9971, 0.9972, 1);
   --t-fast: .14s;
+  --t-hover: .22s;
   --t-base: .24s;
   --t-slow: .42s;
+  --t-scene: .9s;
+  /* Damped springs (ζ .85 and .68), sampled as linear() easing: they ease in, overshoot a hair and settle.
+     For things that physically move into place: the player docking and opening, panels rising in. */
+  --spring-soft: linear(0, 0.0151, 0.0543, 0.1101, 0.1766, 0.2488, 0.3233, 0.3972, 0.4687, 0.5363, 0.5991, 0.6566, 0.7086, 0.7551, 0.7961, 0.8321, 0.8632, 0.89, 0.9127, 0.9319, 0.9479, 0.9611, 0.9719, 0.9806, 0.9876, 0.993, 0.9972, 1.0004, 1.0027, 1.0043, 1.0053, 1.006, 1.0062, 1.0063, 1.0061, 1.0058, 1.0054, 1.005, 1.0045, 1.0041, 1);
+  --spring: linear(0, 0.0166, 0.0607, 0.1247, 0.202, 0.287, 0.3753, 0.4634, 0.5485, 0.6285, 0.7021, 0.7684, 0.827, 0.8777, 0.9207, 0.9565, 0.9854, 1.0083, 1.0256, 1.0382, 1.0467, 1.0518, 1.054, 1.054, 1.0523, 1.0494, 1.0455, 1.0411, 1.0363, 1.0315, 1.0268, 1.0223, 1.0181, 1.0143, 1.0109, 1.008, 1.0054, 1.0033, 1.0015, 1.0001, 0.999, 0.9982, 0.9977, 0.9973, 0.9971, 0.9971, 0.9971, 0.9972, 1);
 }
 
 /* Performance modes, same semantics as v1 body.perf-mode / ultra-perf-mode */
 body.perf {
-  --glass-bg: rgba(255, 255, 255, .10);
-  --glass-strong-bg: rgba(255, 255, 255, .14);
+  --glass-bg: rgba(30, 30, 33, .96);
+  --glass-strong-bg: rgba(26, 26, 29, .98);
   --glass-blur: none;
   --glass-strong-blur: none;
+  --on-art-blur: none;
+  --toolbar-bg: rgba(11, 11, 13, .94);
 }
 body.ultra {
-  --glass-bg: #121212;
-  --glass-strong-bg: #1a1a1a;
+  --glass-bg: #1d1d21;
+  --glass-strong-bg: #202024;
   --glass-blur: none;
   --glass-strong-blur: none;
-  --glass-shadow: none;
+  --on-art-blur: none;
+  --on-art: rgba(40, 40, 44, .92);
+  --on-art-hover: rgba(58, 58, 63, .95);
+  --toolbar-bg: #0b0b0d;
+  --surface-veil: #141417;
+  --sidebar-veil: #08080a;
+  --shadow-sm: none;
+  --shadow: none;
+  --shadow-lg: none;
+  --shadow-lift: none;
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass-blur: none; --glass-strong-blur: none; --glass-bg: #141414; --glass-strong-bg: #1c1c1c; }
+  :root {
+    --glass-blur: none; --glass-strong-blur: none; --on-art-blur: none;
+    --glass-bg: #1d1d21; --glass-strong-bg: #202024; --toolbar-bg: #0b0b0d; --surface-veil: #141417; --sidebar-veil: #08080a;
+    --on-art: rgba(40, 40, 44, .92); --on-art-hover: rgba(58, 58, 63, .95);
+  }
 }

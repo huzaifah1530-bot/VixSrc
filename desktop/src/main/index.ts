@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, screen } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, screen, type BrowserWindowConstructorOptions } from 'electron'
 import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { MenuCommand } from '@shared/types'
@@ -116,12 +116,22 @@ const secureWebPrefs = {
   additionalArguments: [`--vela-version=${app.getVersion()}`]
 }
 
+/**
+ * Window frame: on Windows the title bar is hidden but Windows still draws its own minimise, maximise and close
+ * buttons (with Snap Layouts) over the top-right corner, in the app's colours. Elsewhere the window is frameless and
+ * the renderer draws the controls.
+ */
+const TITLEBAR_H = 48
+const frameOptions = (height = TITLEBAR_H): BrowserWindowConstructorOptions => process.platform === 'win32'
+  ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#ffffff', height } }
+  : { frame: false }
+
 function createMainWindow() {
   const b = loadBounds()
   mainWindow = new BrowserWindow({
     x: b.x, y: b.y, width: b.width, height: b.height,
     minWidth: 960, minHeight: 600,
-    frame: false,
+    ...frameOptions(),
     backgroundColor: '#000000',
     show: false,
     title: 'Vela',
@@ -146,7 +156,7 @@ function openSettings() {
   settingsWindow = new BrowserWindow({
     width: 760, height: 620, minWidth: 640, minHeight: 480,
     parent: mainWindow ?? undefined,
-    frame: false, backgroundColor: '#0a0a0a', show: false, title: 'Vela Settings',
+    ...frameOptions(), backgroundColor: '#0a0a0a', show: false, title: 'Vela settings',
     webPreferences: secureWebPrefs
   })
   settingsWindow.once('ready-to-show', () => settingsWindow?.show())
@@ -159,11 +169,10 @@ function send(cmd: MenuCommand) { mainWindow?.webContents.send('menu', cmd); if 
 function buildMenu() {
   const item = (label: string, cmd: MenuCommand, accelerator?: string) => ({ label, accelerator, registerAccelerator: false, click: () => (cmd === 'settings' ? openSettings() : send(cmd)) })
   return Menu.buildFromTemplate([
-    { label: 'Vela', submenu: [item('About Vela', 'about'), item('Check for Updates…', 'check-updates'), { type: 'separator' }, item('Settings…', 'settings', 'Ctrl+,'), { type: 'separator' }, { label: 'Quit Vela', accelerator: 'Ctrl+Q', click: () => app.quit() }] },
-    { label: 'File', submenu: [item('Join Watch Party…', 'join-party', 'Ctrl+J'), { type: 'separator' }, item('Export Backup…', 'export', 'Ctrl+E'), item('Import Backup…', 'import', 'Ctrl+O')] },
-    { label: 'View', submenu: [item('Home', 'home', 'Ctrl+1'), item('Anime', 'anime', 'Ctrl+2'), item('Favourites', 'favorites', 'Ctrl+3'), item('Downloads', 'downloads', 'Ctrl+4'), { type: 'separator' }, item('Search', 'search', 'Ctrl+F'), item('Toggle Sidebar', 'toggle-sidebar', 'Ctrl+\\'), item('Refresh', 'refresh', 'Ctrl+R'), { type: 'separator' }, item('Back', 'back', 'Alt+Left'), item('Forward', 'forward', 'Alt+Right')] },
-    { label: 'Playback', submenu: [item('Play / Pause', 'play-pause', 'Space'), item('Full Screen', 'fullscreen', 'F')] },
-    { label: 'Help', submenu: [{ label: 'TMDB', click: () => shell.openExternal('https://www.themoviedb.org') }] }
+    { label: 'Vela', submenu: [item('About Vela', 'about'), item('Check for updates…', 'check-updates'), { type: 'separator' }, item('Settings…', 'settings', 'Ctrl+,'), { type: 'separator' }, { label: 'Quit Vela', accelerator: 'Ctrl+Q', click: () => app.quit() }] },
+    { label: 'File', submenu: [item('Join a watch party…', 'join-party', 'Ctrl+J'), { type: 'separator' }, item('Export backup…', 'export', 'Ctrl+E'), item('Import backup…', 'import', 'Ctrl+O')] },
+    { label: 'View', submenu: [item('Home', 'home', 'Ctrl+1'), item('Anime', 'anime', 'Ctrl+2'), item('Favourites', 'favorites', 'Ctrl+3'), item('Downloads', 'downloads', 'Ctrl+4'), { type: 'separator' }, item('Search', 'search', 'Ctrl+F'), item('Show or hide sidebar', 'toggle-sidebar', 'Ctrl+\\'), item('Refresh', 'refresh', 'Ctrl+R'), { type: 'separator' }, item('Back', 'back', 'Alt+Left'), item('Forward', 'forward', 'Alt+Right')] },
+    { label: 'Playback', submenu: [item('Play or pause', 'play-pause', 'Space'), item('Full screen', 'fullscreen', 'F')] }
   ])
 }
 

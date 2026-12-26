@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { MediaItem } from '@shared/types'
+import type { ErrorReport } from '@/lib/errorReport'
 
 export type Route =
   | { name: 'home' }
@@ -44,17 +45,35 @@ export const useSearch = create<SearchState>(set => ({
   focus: () => set(s => ({ focusToken: s.focusToken + 1 }))
 }))
 
-interface ToastState { message: string | null; show: (m: string, ms?: number) => void }
+interface ToastState {
+  message: string | null
+  /** Set for an error: the toast then offers Copy details and stays up longer. */
+  report: ErrorReport | null
+  show: (m: string, ms?: number, report?: ErrorReport | null) => void
+  hide: () => void
+  /** Keeps the toast up while the pointer is over it. */
+  hold: (on: boolean) => void
+}
 let toastTimer: ReturnType<typeof setTimeout> | undefined
-export const useToast = create<ToastState>(set => ({
+let toastMs = 2200
+export const useToast = create<ToastState>((set, get) => ({
   message: null,
-  show: (message, ms = 2200) => {
+  report: null,
+  show: (message, ms, report = null) => {
     clearTimeout(toastTimer)
-    set({ message })
-    toastTimer = setTimeout(() => set({ message: null }), ms)
+    toastMs = ms ?? (report ? 7000 : 2200)
+    set({ message, report })
+    toastTimer = setTimeout(() => set({ message: null }), toastMs)
+  },
+  hide: () => { clearTimeout(toastTimer); set({ message: null }) },
+  hold: on => {
+    clearTimeout(toastTimer)
+    if (!on && get().message) toastTimer = setTimeout(() => set({ message: null }), 2500)
   }
 }))
 export const toast = (m: string, ms?: number) => useToast.getState().show(m, ms)
+/** An error toast: the report's title on screen, Copy details beside it. */
+export const toastError = (report: ErrorReport) => useToast.getState().show(report.title, undefined, report)
 
 /** Bumped by Ctrl+R / the refresh button. */
 export const useRefresh = create<{ token: number; bump: () => void }>(set => ({ token: 0, bump: () => set(s => ({ token: s.token + 1 })) }))
