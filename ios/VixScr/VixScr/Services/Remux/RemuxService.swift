@@ -6,9 +6,11 @@ import Foundation
 final class RemuxService: @unchecked Sendable {
     static let shared = RemuxService()
 
-    /// Settings › Torrentio › Torrentio player. Off by default while the Apple-player path is new.
+    /// Settings › Torrentio › Torrentio player. On by default (still marked experimental). Someone who turned it off
+    /// has `false` stored and keeps it off; `bool(forKey:)` alone would read a missing value as off.
     static let enabledKey = "vela_torrentio_avplayer"
-    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static let enabledByDefault = true
+    static var enabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? enabledByDefault }
 
     /// What a session is for. Opening one replaces the previous session of the same kind only, so opening
     /// the recorder doesn't stop the episode that's playing.

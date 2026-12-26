@@ -427,7 +427,7 @@ struct SettingsView: View {
 
     // MARK: Torrentio player
 
-    @AppStorage(RemuxService.enabledKey) private var torrentioApplePlayer = false
+    @AppStorage(RemuxService.enabledKey) private var torrentioApplePlayer = RemuxService.enabledByDefault
 
     @AppStorage(SegmentScanSetting.key) private var mpvSegmentSearch = SegmentScanSetting.wifiOnly.rawValue
 
