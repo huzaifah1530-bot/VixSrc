@@ -1,6 +1,8 @@
 // Cloud sync status shared between the main window (which runs the sync) and
 // the Settings window (which shows it). The two windows only share
 // localStorage, so the status and "sync now" requests travel through it.
+import { agoPhrase } from './format'
+import type { ErrorReport } from './errorReport'
 export type SyncState = 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
 export interface SyncStatus { state: SyncState; at: number; detail?: string }
 
@@ -45,14 +47,11 @@ export function onSyncRequest(cb: () => void): () => void {
 export function describeSync(s: SyncStatus): string {
   switch (s.state) {
     case 'syncing': return 'Syncing…'
-    case 'synced': return `Synced ${ago(s.at)}`
-    case 'offline': return 'Offline. Vela will sync when you’re back online.'
-    case 'error': return s.detail ?? 'Last sync failed'
+    case 'synced': return `Synced ${agoPhrase(s.at)}`
+    case 'offline': return 'Offline. Vela syncs when you’re back online.'
+    case 'error': return 'Couldn’t sync'
     default: return 'Not synced yet'
   }
 }
-
-function ago(t: number) {
-  const m = Math.round((Date.now() - t) / 60000)
-  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString()
-}
+/** The copyable report for a failed sync (the reason stays out of the status line). */
+export const syncReport = (s: SyncStatus): ErrorReport => ({ title: 'Couldn’t sync your Vela account', where: 'Settings › Account', doing: 'Syncing', details: s.detail ?? 'No details' })

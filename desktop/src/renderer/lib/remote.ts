@@ -188,13 +188,13 @@ export async function runCommand(cmd: Record<string, unknown>): Promise<string |
       const number = typeof cmd.episode === 'string' && /^[\d.]{1,8}$/.test(cmd.episode) ? cmd.episode : null
       const catalog = s.animeServers[0]
       if (!item || !slug || !number) return 'invalid anime command'
-      if (!catalog || !s.animeEnabled) return 'Anime is turned off on this PC'
+      if (!catalog || !s.animeEnabled) return 'Anime is turned off on the computer'
       const details = await window.vela.anime.details(catalog.base, slug)
       const mine = cmd.resume === true ? newerLocalResume({ ...item, tmdbId: 'kai:' + slug }) : null
       const ep: AnimeEpisode | undefined =
         (mine && details.episodes.find(e => Math.floor(Number(e.number)) === mine.resumeEpisode)) ||
         details.episodes.find(e => e.number === number)
-      if (!ep) return 'Episode not found on this PC'
+      if (!ep) return 'That episode isn’t on the computer’s anime server'
       window.vela.showMainWindow()
       const animeItem = { ...item, tmdbId: 'kai:' + slug, anime: true }
       usePlayer.getState().playAnime(animeItem, details, ep, 0)
@@ -207,7 +207,7 @@ export async function runCommand(cmd: Record<string, unknown>): Promise<string |
       return null
     // Phone is a remote for this PC: the PC is the one in the watch party.
     case 'party-start':
-      if (!p.open) return 'Start something playing on the PC first'
+      if (!p.open) return 'Start something playing on the computer first'
       partyHooks.start?.()
       return null
     case 'party-join':
@@ -244,7 +244,7 @@ export async function runCommand(cmd: Record<string, unknown>): Promise<string |
         apply()
         if (await waitFor(done, 2500)) return null
       }
-      return action === 'seek' || action === 'skip' ? 'The PC didn’t move to that point' : `The PC didn’t ${wantPlaying ? 'start playing' : 'pause'}`
+      return action === 'seek' || action === 'skip' ? 'The computer didn’t move to that point' : `The computer didn’t ${wantPlaying ? 'start playing' : 'pause'}`
     }
     if (p.embedUrl) return (await window.vela.embed.control(action, value)) ? null : 'This web player can’t be controlled remotely'
     return 'Nothing is playing yet'

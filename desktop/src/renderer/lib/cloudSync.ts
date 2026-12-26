@@ -16,7 +16,7 @@ type Outcome = { ok: true } | { ok: false; offline: boolean; detail: string }
 const failed = (status: number): Outcome => ({
   ok: false,
   offline: status === 503,
-  detail: status === 503 ? 'Vela Cloud is unavailable' : `Sync failed (${status})`
+  detail: status === 503 ? 'Account server unavailable (HTTP 503)' : `Account server answered HTTP ${status}`
 })
 
 /** `visible`: the user asked (refresh) or the app just opened, so show the pill. */
@@ -57,13 +57,13 @@ async function syncOnce(): Promise<Outcome> {
     if (incoming.status !== 200 && incoming.status !== 404) return failed(incoming.status)
     const revision = incoming.status === 200 ? incoming.data.revision : 0
     const remote = incoming.status === 200 ? validateDoc(incoming.data.payload) : null
-    if (incoming.status === 200 && !remote) return { ok: false, offline: false, detail: 'Cloud data could not be read' }
+    if (incoming.status === 200 && !remote) return { ok: false, offline: false, detail: 'The account backup downloaded but could not be read' }
     if (remote) mergeRemote(remote)
     const saved = await account.call('uploadShared', { baseRevision: revision, payload: localDoc() })
     if (saved.status === 200) { await autoBackup(); return { ok: true } }
     if (saved.status !== 409) return failed(saved.status)
   }
-  return { ok: false, offline: false, detail: 'Cloud data kept changing. Try again.' }
+  return { ok: false, offline: false, detail: 'The account backup changed on another device during every attempt' }
 }
 
 async function autoBackup() {

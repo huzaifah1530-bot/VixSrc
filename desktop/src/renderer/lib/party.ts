@@ -8,7 +8,7 @@ import { PartyCore, type ControlMode, type PartyMedia, type Peer } from '@shared
 import { PARTY_RELAY, PartyConnection, inviteLink, newIdentity, newInvite, parseInvite, type Invite } from '@shared/partyClient'
 import { usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
-import { toast } from '@/stores/ui'
+import { toast, toastError } from '@/stores/ui'
 import { tmdb, type TvDetails } from '@/lib/tmdb'
 import { seasonsOf } from '@/features/details/actions'
 import { tvSchedule } from './schedule'
@@ -63,7 +63,7 @@ function identityFor(room: string) {
 
 function displayName() {
   const n = (useSettings.getState() as unknown as { partyName?: string }).partyName
-  return n?.trim() || 'PC'
+  return n?.trim() || 'Computer'
 }
 
 // ── Player ↔ room media ──────────────────────────────────────────────
@@ -115,13 +115,13 @@ async function loadMedia(media: PartyMedia | null) {
       details = slug ? await window.vela.anime.details(base, slug) : null
     }
     const ep: AnimeEpisode | undefined = details?.episodes.find(e => e.number === media.episode)
-    if (!details || !ep) { core?.setLoading(true, 'Episode not available on this PC'); toast('This episode isn’t available on your anime server'); return }
+    if (!details || !ep) { core?.setLoading(true, 'This episode isn’t on this computer’s anime server'); toast('This episode isn’t on your anime server'); return }
     const item = { ...(media.item as unknown as MediaItem), tmdbId: 'kai:' + details.show.slug, anime: true }
     usePlayer.getState().playAnime(item, details, ep, byName(s.animeServers, media.server))
     const local = rawMedia()?.key
     if (local && local !== media.key) aliases.set(local, media.key)
   } catch (err) {
-    toast('Couldn’t open what the party is watching: ' + (err as Error).message)
+    toastError({ title: 'Couldn’t open what the party is watching', where: 'Watch party', doing: 'Opening the host’s title', item: media.key, details: err })
   } finally {
     setTimeout(() => { if (loadingFromRoom === media.key) loadingFromRoom = null }, 1500)
   }
@@ -224,7 +224,7 @@ function onStruggling() {
   if (lower) {
     quietUntil = Date.now() + 8000
     p.selectSource(lower.i)
-    toast(`Your connection is struggling to keep up — switched to ${lower.s.quality}`)
+    toast(`Switched to ${lower.s.quality} to keep up with your connection`)
   } else {
     toast('Your connection is struggling to keep up with the party')
   }
@@ -291,14 +291,14 @@ function begin(invite: Invite, creating: boolean) {
       const p = usePlayer.getState()
       const h = playerHandle()?.state()
       core!.create(currentMedia(), h?.position ?? 0, h?.playing ?? false)
-      if (p.open) toast('Watch party started — share the link')
+      if (p.open) toast('Watch party started. Share the link to invite people.')
     }
   }
   // Rejoining a party you've been in: you're following the host already.
   const rejoining = !creating && (!!localStorage.getItem('vela_party_following_' + invite.room) || !!JSON.parse(localStorage.getItem(IDENTITY_KEY) ?? '{}')[invite.room + ':seen'])
   useParty.setState({ active: true, link: inviteLink(invite), status: 'connecting', panelOpen: true, offset: 0, following: rejoining, prompt: null })
   const seen = JSON.parse(localStorage.getItem(IDENTITY_KEY) ?? '{}'); seen[invite.room + ':seen'] = true; localStorage.setItem(IDENTITY_KEY, JSON.stringify(seen))
-  conn.open().catch(err => toast('Couldn’t start the party: ' + (err as Error).message))
+  conn.open().catch(err => toastError({ title: 'Couldn’t connect to the watch party', where: 'Watch party', doing: creating ? 'Starting a party' : 'Joining a party', details: err }))
   loop = setInterval(() => { syncOnce().catch(() => {}) }, 500)
   window.addEventListener('online', onNetwork)
 }

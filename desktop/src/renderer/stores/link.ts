@@ -5,7 +5,7 @@ import type { LinkEvent, LinkStatus } from '@shared/link'
 import { compactIfHuge, shiftDoc, validateDoc } from '@shared/sync'
 import { localDoc, mergeRemote, onLocalChange, replaceFromRemote } from '@/lib/sync'
 import { publish, runCommandOnce, setConnectedCount } from '@/lib/remote'
-import { toast } from './ui'
+import { toast, toastError } from './ui'
 
 /** "v1.8.0" and "1.8" both become "1.8.0" so cosmetic differences don't warn. */
 const normVersion = (v: string) => {
@@ -57,7 +57,7 @@ export const useLink = create<LinkState>((set, get) => ({
     if (accept && offer.doc) {
       replaceFromRemote(offer.doc)
       window.vela.link.update(offer.deviceId, { syncEnabled: true, lastSync: Date.now() })
-      toast(`This PC now matches ${offer.name}`)
+      toast(`This computer now matches ${offer.name}`)
     }
     window.vela.link.send(offer.deviceId, { t: 'fresh-copy-result', ok: accept && !!offer.doc })
   }
@@ -135,14 +135,14 @@ async function onMessage(deviceId: string, m: Record<string, unknown>) {
       await clockReady.get(deviceId) // know the clock difference first
       const valid = validateDoc(m.doc)
       const doc = valid && fromPhone(deviceId, valid)
-      if (!doc) { toast('Ignored an invalid sync from ' + (device(deviceId)?.name ?? 'phone')); return }
+      if (!doc) { toastError({ title: `Couldn’t sync with ${device(deviceId)?.name ?? 'your iPhone'}`, where: 'Devices', doing: 'Receiving a sync from an iPhone', details: 'The sync document was invalid' }); return }
       if (m.mode === 'replace') {
         const until = pendingReplace.get(deviceId)
         pendingReplace.delete(deviceId)
         if (!until || until < Date.now()) return // we never asked for this
         replaceFromRemote(doc)
         window.vela.link.update(deviceId, { syncEnabled: true, lastSync: Date.now() })
-        toast(`Copied from ${device(deviceId)?.name ?? 'your phone'}`)
+        toast(`Copied from ${device(deviceId)?.name ?? 'your iPhone'}`)
         sendDoc(deviceId, 'merge', false)
         return
       }
@@ -161,13 +161,13 @@ async function onMessage(deviceId: string, m: Record<string, unknown>) {
     case 'fresh-copy-offer': {
       const valid = validateDoc(m.doc)
       const doc = valid && fromPhone(deviceId, valid)
-      useLink.setState({ offer: { deviceId, name: device(deviceId)?.name ?? 'your phone', doc } })
+      useLink.setState({ offer: { deviceId, name: device(deviceId)?.name ?? 'your iPhone', doc } })
       window.vela.showMainWindow()
       return
     }
     case 'fresh-copy-result':
-      if (m.ok === true) { window.vela.link.update(deviceId, { syncEnabled: true, lastSync: Date.now() }); toast(`${device(deviceId)?.name ?? 'Phone'} now matches this PC`) }
-      else toast('Copy was cancelled on the phone')
+      if (m.ok === true) { window.vela.link.update(deviceId, { syncEnabled: true, lastSync: Date.now() }); toast(`${device(deviceId)?.name ?? 'Your iPhone'} now matches this computer`) }
+      else toast('Cancelled on the iPhone')
       return
   }
 }
@@ -190,7 +190,7 @@ export function startLinkClient() {
       case 'paired': useLink.setState({ dialogOpen: false, pairRequestFrom: null }); toast(`Paired with ${e.name}`); break
       case 'connected':
         if (e.appVersion !== undefined && normVersion(e.appVersion ?? '') !== normVersion(window.vela.version)) {
-          toast(`${e.name ?? 'Your iPhone'} is on ${e.appVersion ? 'Vela ' + e.appVersion : 'an older version of Vela'} and this PC is on ${window.vela.version}. Some features may not work properly.`, 6000)
+          toast(`${e.name ?? 'Your iPhone'} has ${e.appVersion ? 'Vela ' + e.appVersion : 'an older Vela'} and this computer has ${window.vela.version}. Update both so everything works.`, 6000)
         }
         publish(e.deviceId)
         {

@@ -2,7 +2,7 @@
 import type { MediaItem, WatchProgress } from '@shared/types'
 import { useLibrary } from '@/stores/library'
 import { CAPTION_SIZES, DEFAULT_SERVERS, SEEK_OPTIONS, useSettings } from '@/stores/settings'
-import { toast } from '@/stores/ui'
+import { toast, toastError } from '@/stores/ui'
 import { uuid } from './format'
 
 // Swift's .iso8601 strategy rejects fractional seconds.
@@ -45,9 +45,16 @@ export function buildBackup(): string {
   return JSON.stringify(doc, null, 2)
 }
 
+/** The backup's contents, or an error saying why the file can't be one. */
+export function readBackup(text: string): any {
+  let b: any
+  try { b = JSON.parse(text) } catch (err) { throw new Error(`Not JSON: ${(err as Error).message}`) }
+  if (b?.app !== 'Vela') throw new Error(`The file's "app" field is ${JSON.stringify(b?.app ?? null)}, not "Vela"`)
+  return b
+}
+
 export function applyBackup(text: string) {
-  const b = JSON.parse(text)
-  if (b?.app !== 'Vela') throw new Error('This file isn’t a Vela backup.')
+  const b = readBackup(text)
   const servers = (list: any[] | undefined) => (list ?? []).filter(x => x?.name && x?.base).map(x => ({ id: String(x.id ?? uuid()), name: String(x.name), base: String(x.base) }))
   useLibrary.getState().replaceAll({
     favorites: (b.favorites ?? []) as MediaItem[],
@@ -85,8 +92,21 @@ export async function exportBackup() {
   if (await window.vela.saveFile(`Vela Backup ${date}.json`, buildBackup())) toast('Backup exported')
 }
 
-export async function importBackup() {
+/**
+ * Opens a backup file and, after saying what it replaces, applies it. `confirm` asks the question; the main window
+ * passes its dialog, the Settings window its own.
+ */
+export async function importBackup(confirm?: (title: string, message: string, label: string) => Promise<boolean>) {
   const text = await window.vela.openFile()
   if (!text) return
-  try { applyBackup(text); toast('Backup imported') } catch (err) { toast((err as Error).message) }
+  try { readBackup(text) } catch (err) {
+    toastError({ title: 'That file isn’t a Vela backup', message: 'Choose a file made with Export backup.', where: 'Import backup', doing: 'Reading the backup file', details: err })
+    return
+  }
+  const ask = confirm ?? (await import('@/features/party/ConfirmDialog')).confirmAction
+  const ok = await ask('Replace everything with this backup?', 'Your favourites, watch history, servers and settings on this computer are replaced by the ones in the backup.', 'Replace')
+  if (!ok) return
+  try { applyBackup(text); toast('Backup imported') } catch (err) {
+    toastError({ title: 'Couldn’t import the backup', where: 'Import backup', doing: 'Applying the backup', details: err })
+  }
 }
