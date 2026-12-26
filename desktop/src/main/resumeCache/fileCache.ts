@@ -27,6 +27,8 @@ const RUN_GAP = 2 * MiB
 const INDEX_MAX = 24 * MiB
 /** Always kept: the start of the file (headers; an MP4's index when it comes first). */
 const HEAD_KEEP = 16 * MiB
+/** Whoever reads ahead asks for several pieces at once, so one can land before the piece in front of it. */
+const OUT_OF_ORDER = 64 * MiB
 
 export interface FileMeta {
   size: number
@@ -537,7 +539,7 @@ export class FileCacheSession {
       if (!r.first || mark.e < r.first.e || mark.end < r.first.end) r.first = mark
       r.latest = mark
     }
-    if (this.main !== null && Date.now() - this.lastPrune > 10_000) { this.lastPrune = Date.now(); this.prune(t) }
+    if (this.main !== null && Date.now() - this.lastPrune > 10_000) { this.lastPrune = Date.now(); this.prune(t, OUT_OF_ORDER) }
   }
 
   /** The first byte to keep for playing from `t`: a little behind it, never before the run's start. */
@@ -545,13 +547,28 @@ export class FileCacheSession {
     const r = this.playingRun()
     if (!r) return null
     const bps = runBps(r)
+    // Pieces that arrived out of order count as separate runs, but on disk they are one stretch: never cut at where
+    // this run began. (What was at its start may be gone already: then from the first byte still here.)
+    const low = this.stretchStart(this.find(r.start) ? r.start : this.nextStart(r.start) ?? r.start)
     // Back far enough for the keyframe a seek to `t` lands on.
     const margin = Math.max(24 * MiB, 30 * bps)
-    if (this.last.fw !== null) return Math.max(r.start, Math.floor(r.end - this.last.fw - margin))
+    if (this.last.fw !== null) return Math.max(low, Math.floor(r.end - this.last.fw - margin))
     // The latest report says the bytes up to `latest.end` reach `latest.e`; `t` is that many seconds before.
-    if (bps > 0 && r.latest) return Math.max(r.start, Math.floor(r.latest.end - (r.latest.e - t) * bps - margin))
-    // Not enough reports to tell: keep the whole run.
-    return r.start
+    if (bps > 0 && r.latest) return Math.max(low, Math.floor(r.latest.end - (r.latest.e - t) * bps - margin))
+    // Not enough reports to tell: keep the whole stretch.
+    return low
+  }
+
+  /** The unbroken stretch of saved bytes that reaches `to`: its start. */
+  private stretchStart(to: number): number {
+    let start = to
+    for (let i = this.chunks.length - 1; i >= 0; i--) {
+      const c = this.chunks[i]
+      if (c.start >= start) continue
+      if (c.end < start) break
+      start = c.start
+    }
+    return start
   }
 
   /** The unbroken stretch of saved bytes from `from` on: its end. */
@@ -575,13 +592,13 @@ export class FileCacheSession {
   }
 
   /** Deletes what the viewer has passed, and runs nobody is playing from (old seeks). */
-  private prune(t: number) {
+  private prune(t: number, ahead = 0) {
     const from = this.keepFrom(t)
     if (from === null) return
     const end = this.stretchEnd(from)
     for (const c of [...this.chunks]) {
       if (this.isIndex(c)) continue
-      if (end > 0 && c.end > from && c.start < end) continue
+      if (end > 0 && c.end > from && c.start < end + ahead) continue
       // Still being written to by a request: leave it.
       if ([...this.pulls].some(p => c.end >= p.start && c.start <= p.cur)) continue
       this.drop(c)

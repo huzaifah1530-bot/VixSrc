@@ -188,6 +188,8 @@ actor FileCacheSession {
     private static let indexMax: Int64 = 24 * 1024 * 1024
     /// Always kept: the start of the file (headers; an MP4's index when it comes first).
     private static let headKeep: Int64 = 16 * 1024 * 1024
+    /// Whoever reads ahead asks for several pieces at once, so one can land before the piece in front of it.
+    private static let outOfOrder: Int64 = 64 * 1024 * 1024
     private static let savedIndex = -1
     private static let savedRun = -2
 
@@ -639,7 +641,7 @@ actor FileCacheSession {
         }
         if main != nil, Date().timeIntervalSince(lastPrune) > 10 {
             lastPrune = Date()
-            prune(t)
+            prune(t, ahead: Self.outOfOrder)
         }
     }
 
@@ -654,9 +656,23 @@ actor FileCacheSession {
         guard let id = playingRunID, let r = runs[id] else { return nil }
         let bps = Self.bps(r)
         let margin = max(Double(24 * Self.mib), 30 * bps)
-        if let fw = last.fw { return max(r.start, Int64(Double(r.end - fw) - margin)) }
-        if bps > 0, let latest = r.latest { return max(r.start, Int64(Double(latest.end) - (latest.e - t) * bps - margin)) }
-        return r.start
+        // Pieces that arrived out of order count as separate runs, but on disk they are one stretch: never cut at
+        // where this run began. (What was at its start may be gone already: then from the first byte still here.)
+        let held = chunks.contains { $0.start <= r.start && $0.end > r.start }
+        let low = stretchStart(held ? r.start : chunks.first { $0.start > r.start }?.start ?? r.start)
+        if let fw = last.fw { return max(low, Int64(Double(r.end - fw) - margin)) }
+        if bps > 0, let latest = r.latest { return max(low, Int64(Double(latest.end) - (latest.e - t) * bps - margin)) }
+        return low
+    }
+
+    /// The unbroken stretch of saved bytes that reaches `to`: its start.
+    private func stretchStart(_ to: Int64) -> Int64 {
+        var start = to
+        for c in chunks.reversed() where c.start < start {
+            if c.end < start { break }
+            start = c.start
+        }
+        return start
     }
 
     /// The unbroken stretch of saved bytes from `from` on: its end, or -1.
@@ -683,13 +699,13 @@ actor FileCacheSession {
     }
 
     /// Deletes what the viewer has passed, and runs nobody is playing from (old seeks).
-    private func prune(_ t: Double) {
+    private func prune(_ t: Double, ahead: Int64 = 0) {
         guard let from = keepFrom(t) else { return }
         let end = stretchEnd(from)
         var i = 0
         while i < chunks.count {
             let c = chunks[i]
-            let inKept = end > 0 && c.end > from && c.start < end
+            let inKept = end > 0 && c.end > from && c.start < end + ahead
             let busy = pulls.values.contains { c.end >= $0.start && c.start <= $0.cur }
             if isIndex(c) || inKept || busy { i += 1; continue }
             drop(at: i)

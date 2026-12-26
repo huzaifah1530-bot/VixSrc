@@ -478,6 +478,29 @@ test('reads far ahead of the video (subtitles) do not move what is kept off the 
   }
 })
 
+test('requests that arrive out of order do not cut off what is under the viewer', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  const s = await service.beginFile('movie:35', host.base, {}, 40, 'r', 'mkv')
+  // Read ahead in parallel: a later piece is asked for before the one in front of it, which starts a second run.
+  await readPieces(s.url, 40 * MB, 72 * MB)
+  await readPieces(s.url, 80 * MB, 88 * MB)
+  // The report's clean-up runs while the piece in between is still on its way.
+  service.note(s.id, 45, 80, null, 88 * MB)
+  await readPieces(s.url, 72 * MB, 80 * MB)
+  await readPieces(s.url, 96 * MB, 104 * MB)
+  await readPieces(s.url, 88 * MB, 96 * MB)
+  await readPieces(s.url, 104 * MB, 120 * MB)
+  service.note(s.id, 45, 110, null, 110 * MB)
+  service.finish(s.id, 45, 7200)
+  const pieces = runPieces(store, 'movie:35')
+  assert.ok(holds(pieces, 45 * MB), 'the viewer’s own bytes are kept')
+  assert.ok(holds(pieces, 120 * MB - 1), 'and everything downloaded after them')
+  host.close()
+  const again = (await service.instantFile('movie:35', 45))!
+  assert.ok(expected(45 * MB, 70 * MB).equals(await readPieces(again.url, 45 * MB, 115 * MB)), 'they play with no server')
+  service.close()
+})
 test('bytes another cache already holds are copied in, so the saved copy is whole', async () => {
   const host = await startFileHost()
   const store = newStore(); const service = newService(store)
