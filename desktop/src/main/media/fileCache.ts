@@ -151,6 +151,29 @@ class CachedFile {
   private readyReject!: (e: Error) => void
   private stallTimer: ReturnType<typeof setInterval>
   readonly stats: CacheStats = { requests: 0, fetchedBytes: 0, refetchedBytes: 0, servedBytes: {}, storedBytes: 0 }
+  /**
+   * How far the video itself has been read: the byte after the last one handed to Chromium or a remux run. Other
+   * readers (subtitle reads, the segment scanner) run ahead of it. Null until the video has been read.
+   */
+  videoAt: number | null = null
+
+  /** What is already downloaded between bytes `from` and `to`, in order. Nothing is requested for it. */
+  async *stored(from: number, to: number): AsyncGenerator<{ start: number; data: Buffer }> {
+    if (this.size <= 0 || this.passthrough) return
+    const end = Math.min(this.size, to)
+    for (let n = Math.floor(Math.max(0, from) / BLOCK); n * BLOCK < end && !this.disposed; n++) {
+      const data = this.memory.get(n) ?? this.writing.get(n) ?? (this.present[n] ? await this.readStored(n) : null)
+      if (data) yield { start: n * BLOCK, data }
+    }
+  }
+
+  /** The end of the unbroken downloaded stretch that holds byte `from`, looking at most `limit` bytes further. */
+  storedUntil(from: number, limit: number): number {
+    let n = Math.floor(from / BLOCK)
+    const stop = Math.min(this.blocks, n + Math.ceil(limit / BLOCK))
+    while (n < stop && this.have(n)) n++
+    return Math.min(this.size, n * BLOCK)
+  }
 
   /** `tag`: say what each request is for (`X-Vela-Purpose`). Only our own tunnel is told. */
   constructor(readonly key: string, public url: string, readonly name: string, public tag: boolean) {
@@ -657,6 +680,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
   let closed = false
   res.on('close', () => { closed = true })
+  // Chromium and FFmpeg play with open-ended requests; a bounded one is a look at a header or index.
+  const video = (purpose === 'play' || purpose === 'remux') && (!req.headers.range || /-\s*$/.test(String(req.headers.range)))
+  let sent = 0
   const reader = file.addReader(Math.floor(start / BLOCK), Math.floor(end / BLOCK), purpose)
   try {
     for (let n = Math.floor(start / BLOCK); n <= Math.floor(end / BLOCK) && !closed; n++) {
@@ -666,7 +692,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       const piece = block.subarray(from, to)
       file.stats.servedBytes[purpose] = (file.stats.servedBytes[purpose] ?? 0) + piece.length
       if (closed) break
-      if (!res.write(piece)) await drained(res)
+      const full = !res.write(piece)
+      sent += piece.length
+      // A short read is a seek's first look around; a real one moves the video's position.
+      if (video && sent >= 1024 * 1024) file.videoAt = n * BLOCK + to
+      if (full) await drained(res)
     }
     if (!closed) res.end()
   } catch {
@@ -696,6 +726,24 @@ export interface CacheHandle {
   key: string
   size: number
   url: (purpose: string) => string
+  /** See `CachedFile.videoAt`. */
+  videoAt: () => number | null
+  /**
+   * What is already here that Quick Resume keeps a copy of: the file's two ends (header, index: `index` true) and the
+   * stretch around where the video was last read. Empty for a file just opened.
+   */
+  held: () => AsyncGenerator<{ start: number; data: Buffer; index: boolean }>
+}
+
+const MiB = 1024 * 1024
+
+async function* held(f: CachedFile): AsyncGenerator<{ start: number; data: Buffer; index: boolean }> {
+  const ends = 16 * MiB
+  for await (const b of f.stored(0, ends)) yield { ...b, index: true }
+  for await (const b of f.stored(Math.max(ends, f.size - ends), f.size)) yield { ...b, index: true }
+  const at = f.videoAt
+  if (at === null) return
+  for await (const b of f.stored(Math.max(ends, at - 64 * MiB), Math.min(f.size - ends, f.storedUntil(at, 256 * MiB)))) yield { ...b, index: false }
 }
 
 /**
@@ -725,7 +773,10 @@ export async function openCached(url: string, key: string, name: string, tag = f
   }
   const f = file
   const path = `/${secret}/f/${f.id}/${encodeURIComponent(name.replace(/[^\w.\- ]+/g, '_'))}`
-  return { key, size: f.size, url: purpose => `http://127.0.0.1:${port}${path}?for=${purpose.replace(/[^\w-]/g, '').slice(0, 24) || 'other'}` }
+  return {
+    key, size: f.size, url: purpose => `http://127.0.0.1:${port}${path}?for=${purpose.replace(/[^\w-]/g, '').slice(0, 24) || 'other'}`,
+    videoAt: () => f.videoAt, held: () => held(f)
+  }
 }
 
 /** Whether `url` is a cache address, and if so the same address for another part of the app. */

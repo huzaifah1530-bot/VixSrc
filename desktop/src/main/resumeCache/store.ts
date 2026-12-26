@@ -5,6 +5,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { INFO_FILE, TitleInfoStore, type TitleInfo } from './info'
 
 /** hls: segments of an HLS stream. file: byte ranges of a file (any container, any player). */
 export type EntryKind = 'hls' | 'file'
@@ -20,6 +21,18 @@ export interface CacheEntry {
   lastUsed: number
   /** Where the viewer left, in seconds. */
   position: number
+  bytes: number
+  /** When what is in it was last written down (the time Settings shows). */
+  savedAt?: number
+}
+
+/** One saved copy, as Settings lists it. */
+export interface SavedCopy {
+  key: string
+  /** Empty when the title isn't known (saved by an older version). */
+  title: string
+  art: string
+  savedAt: number
   bytes: number
 }
 
@@ -43,9 +56,11 @@ export function folderSize(folder: string): number {
 
 export class ResumeStore {
   private index = new Map<string, CacheEntry>()
+  private info: TitleInfoStore
 
   constructor(readonly root: string, private now: () => number = Date.now) {
     mkdirSync(root, { recursive: true })
+    this.info = new TitleInfoStore(root, now)
     try {
       const list = JSON.parse(readFileSync(this.indexPath, 'utf8')) as CacheEntry[]
       for (const e of list) if (e && typeof e.key === 'string' && typeof e.dir === 'string') this.index.set(e.key, { ...e, kind: e.kind ?? 'hls' })
@@ -88,8 +103,29 @@ export class ResumeStore {
 
   update(entry: CacheEntry) {
     if (!this.index.has(entry.key)) return
-    this.index.set(entry.key, entry)
+    this.index.set(entry.key, { ...entry, savedAt: this.now() })
     this.save()
+  }
+
+  /** Names a title for the list in Settings. */
+  describe(key: string, info: TitleInfo) { this.info.set(key, info) }
+
+  /** The viewer deleted this one: the copy and its name. */
+  delete(key: string) {
+    this.remove(key)
+    this.info.delete(key)
+  }
+
+  /** Every copy that can be played from, newest first. */
+  list(): SavedCopy[] {
+    const out: SavedCopy[] = []
+    for (const entry of this.index.values()) {
+      const folder = this.folder(entry)
+      if (entry.kind === 'file' ? !existsSync(join(folder, 'file.json')) : !hasPlayed(folder)) continue
+      const info = this.info.get(entry.key)
+      out.push({ key: entry.key, title: info?.title ?? '', art: info?.art ?? '', savedAt: entry.savedAt ?? entry.lastUsed, bytes: folderSize(folder) })
+    }
+    return out.sort((a, b) => b.savedAt - a.savedAt)
   }
 
   remove(key: string) {
@@ -109,6 +145,7 @@ export class ResumeStore {
     for (const key of [...this.index.keys()]) this.remove(key)
     // Anything in the folder the index doesn't know about (a crash while it was being made).
     for (const name of safeList(this.root)) if (name !== 'index.json') rmSync(join(this.root, name), { recursive: true, force: true })
+    this.info.clear()
   }
 
   /** Entries not used for three days, folders no entry owns, and the oldest entries once over the size limit. */
@@ -116,8 +153,9 @@ export class ResumeStore {
     for (const [key, entry] of [...this.index]) if (this.now() - entry.lastUsed > MAX_AGE_MS) this.remove(key)
     const owned = new Set([...this.index.values()].map(e => e.dir))
     for (const name of safeList(this.root)) {
-      if (name !== 'index.json' && name !== 'index.json.tmp' && !owned.has(name)) rmSync(join(this.root, name), { recursive: true, force: true })
+      if (name !== 'index.json' && name !== 'index.json.tmp' && name !== INFO_FILE && !owned.has(name)) rmSync(join(this.root, name), { recursive: true, force: true })
     }
+    this.info.purge(key => this.index.has(key), MAX_AGE_MS)
     this.trimToSize(null)
   }
 
@@ -136,6 +174,11 @@ export class ResumeStore {
 
   get totalBytes(): number { return [...this.index.values()].reduce((sum, e) => sum + folderSize(this.folder(e)), 0) }
   get size(): number { return this.index.size }
+}
+
+/** An HLS entry the player has taken segments into. */
+function hasPlayed(folder: string): boolean {
+  try { return !!(JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as { played?: string | null }).played } catch { return false }
 }
 
 function safeList(folder: string): string[] {

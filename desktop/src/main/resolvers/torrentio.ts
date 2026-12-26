@@ -341,15 +341,15 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
     }
     focusFile(file)
     forgetSubtitles(file)
-    releaseCached()
     const external = await thirdPartyTracks(thirdParty, entry.release, file)
     const subs = restored.format === 'hls' && restored.plan ? await embeddedSubtitles(file, restored.url, restored.plan).catch(() => []) : []
     return { url: restored.url, format: restored.format as ResolvedStream['format'], subtitles: [...subs, ...external], resumeId: restored.id }
   }
 
+  // Files tried before stay in the download cache until the player closes or the title changes, so going back to
+  // one (or reloading) downloads nothing again.
   focusFile(file)
   forgetSubtitles(file)
-  releaseCached(file)
   const external = await thirdPartyTracks(thirdParty, entry.release, file)
   // With the resume cache on, the cache reads the file through it. If that can't be opened, it reads the link itself.
   let saved = resume ? await beginFileCache(resume, target.href, entry.release) : null
@@ -373,6 +373,7 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   }
   const opened = cache
   const resumed = saved
+  if (resumed) void resumed.follow(opened).catch(() => {})
   const play = (format: ResolvedStream['format']) => {
     resumed?.setFormat(format ?? 'mp4')
     return { url: opened.url('play'), format, ...(resumed ? { resumeId: resumed.id } : {}) }
@@ -413,5 +414,12 @@ export function directFileFor(url: string): string | null {
   return lastDirect && lastDirect.local === url ? lastDirect.file : null
 }
 
-/** The player moved off Torrentio: stop any local conversion and drop the cache. */
-export function torrentioRelease(): void { lastDirect = null; closeRemux(); releaseCached() }
+/**
+ * The player moved off Torrentio: stop any local conversion and drop the cache. `keepFiles`: the same episode is being
+ * loaded again (Reload), so what was downloaded stays.
+ */
+export function torrentioRelease(keepFiles = false): void {
+  lastDirect = null
+  closeRemux()
+  if (!keepFiles) releaseCached()
+}

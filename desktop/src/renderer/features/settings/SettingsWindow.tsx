@@ -19,6 +19,7 @@ import { capMessage } from '@shared/tunnel'
 import { announceDebridChange, serverAddress, serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
 import { startLinkStatus, useLink } from '@/stores/link'
 import { DownloadsPane } from '../downloads/DownloadsPane'
+import { QuickResumeRows, SavedVideos } from './QuickResume'
 import { SETTINGS_PANE_KEY } from '../downloads/downloads'
 
 type Pane = 'account' | 'general' | 'playback' | 'appearance' | 'servers' | 'torrentio' | 'anime' | 'devices' | 'data'
@@ -337,6 +338,8 @@ function General() {
 
 function Playback() {
   const s = useSettings()
+  const [saved, setSaved] = useState(false)
+  if (saved) return <SavedVideos onBack={() => setSaved(false)} />
   return (
     <>
       <Group title="Skipping">
@@ -347,15 +350,8 @@ function Playback() {
           <Toggle label="Automatically skip intros" checked={!!s.autoSkipIntro} onChange={v => s.set({ autoSkipIntro: v })} />
         </Field>
       </Group>
-      <Group title="Resume cache" footer="Keeps what was buffered when you leave a movie, episode or anime, so it starts at once next time (subtitles aren't kept). A saved copy is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. Works for movies, shows and anime, and for Torrentio files that Vela converts. This PC only.">
-        <Field label="Resume cache" hint="On by default">
-          <Toggle label="Resume cache" checked={s.resumeCache !== false} onChange={v => { s.set({ resumeCache: v }); if (!v) window.vela.resumeCache.clear() }} />
-        </Field>
-        {s.resumeCache !== false && (
-          <Field label="Clear saved copies">
-            <button className="btn small" onClick={() => window.vela.resumeCache.clear()}>Clear</button>
-          </Field>
-        )}
+      <Group title="Quick Resume" footer="Keeps what had downloaded but not yet played when you leave a movie, episode or anime, so it starts at once next time (subtitles aren't kept). A copy is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. Turning this off deletes every copy. This PC only.">
+        <QuickResumeRows toggle={(checked, onChange) => <Toggle label="Quick Resume" checked={checked} onChange={onChange} />} onOpen={() => setSaved(true)} />
       </Group>
       <Group title="Captions" footer="Text colour, font, background and edge follow Windows caption style. Changes there apply as soon as you return to Vela.">
         <Field label="Caption size" hint="On top of the Windows caption size">

@@ -7,7 +7,7 @@ import { isTorrentio, useSettings } from './settings'
 import { serverLabel, shownServerIndices, useDebridLink } from './debridLink'
 import { useLibrary } from './library'
 import { toast } from './ui'
-import { animeSlug, runtimeMinutes, tmdb } from '@/lib/tmdb'
+import { animeSlug, imageUrl, runtimeMinutes, tmdb } from '@/lib/tmdb'
 import { closestSource } from '@shared/sourceMatch'
 import { recommendedIndex } from '@/lib/recommend'
 import { capMessage, exceedsCap } from '@shared/tunnel'
@@ -91,7 +91,7 @@ interface PlayerState {
 }
 
 let generation = 0
-/** Torrentio files that failed while being read through the resume cache: played directly from then on. */
+/** Torrentio files that failed while being read through the quick resume: played directly from then on. */
 const cacheBypassed = new Set<string>()
 let preferredAudio: 'Sub' | 'Dub' = 'Sub'
 let preferredQuality = 'Auto'
@@ -160,10 +160,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     return useDock.getState().key === showKey(item)
   }
 
-  const resetPlayback = () => {
+  const resetPlayback = (keepFiles = false) => {
     generation++
     window.vela.setPlaybackHeaders(null)
-    window.vela.torrentio.release()
+    window.vela.torrentio.release(keepFiles)
     return { sources: [], sourceIndex: 0, thirdParty: [], embedUrl: null, resolving: false, status: null, error: null, rejected: [], instant: null }
   }
 
@@ -253,7 +253,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
     set(s => ({ instant: null, sources: s.sources.filter(x => x.resumeId !== inst.id), loadToken: s.loadToken + 1 }))
   }
 
+  /**
+   * A source that isn't playing goes back to how it was listed. The local address it was given ends with its playback
+   * (the cache session is finished, the converter stopped), so choosing it again sets it up afresh.
+   */
+  const asListed = (x: ResolvedStream): ResolvedStream => {
+    if (x.id === 'resume-cache') return x
+    if (x.origin) return { ...x, url: x.origin.url, requestHeaders: x.origin.headers, resumeId: undefined, saved: undefined, origin: undefined }
+    if (x.debrid && !sourcePending(x)) return { ...x, url: x.id, resumeId: undefined, saved: undefined }
+    return x
+  }
+
   const loadSource = (index: number) => {
+    if (get().sources.some((x, i) => i !== index && asListed(x) !== x)) set(s => ({ sources: s.sources.map((x, i) => (i === index ? x : asListed(x))) }))
     const src = get().sources[index]
     if (!src) return
     // Main injects these on every media/xhr request from the UI while playing.
@@ -404,12 +416,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // Another episode of the same show keeps its server; a new title starts
       // on the first server in Settings (the user's order).
       const sameTitle = get().kind === 'tmdb' && get().item?.tmdbId === item.tmdbId && get().item?.type === item.type
+      // The same episode again (Reload, Try again): what was downloaded of it is kept.
+      const again = get().open && get().progressId === progressId
       set({
-        docked: dockFor(item), ...resetPlayback(), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
+        docked: dockFor(item), ...resetPlayback(again), open: true, minimized: false, kind: 'tmdb', item, tv, anime: null, subtitle,
         serverIndex: shownStart(serverIndex ?? (sameTitle ? get().serverIndex : 0)),
         progressId, resumeAt: resumeFor(progressId)
       })
       if (get().serverIndex >= useSettings.getState().servers.length) set({ serverIndex: 0 })
+      window.vela.resumeCache.describe(progressId, item.title, imageUrl(item.posterPath, 'w185'))
       resolveTmdb()
       void startInstant(generation)
     },
@@ -426,6 +441,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         subtitle: generic ? `Episode ${episode.number}` : `E${episode.number} — ${episode.title}`,
         progressId, resumeAt: resumeFor(progressId)
       })
+      window.vela.resumeCache.describe(progressId, item.title, imageUrl(item.posterPath, 'w185'))
       resolveAnime()
       void startInstant(generation)
     },
@@ -471,7 +487,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const { sources, sourceIndex, rejected, kind, item, tv, serverIndex } = get()
       const cur = sources[sourceIndex]
       if (!cur) return
-      const nextRejected = [...rejected, cur.url]
+      // Also the address it goes back to when it is set up again (see `asListed`): a Torrentio file's is its id.
+      const nextRejected = [...rejected, cur.url, ...(cur.debrid ? [cur.id] : []), ...(cur.origin ? [cur.origin.url] : [])]
       // The next source carries on from where this one got to (the player
       // saves progress before rejecting), not from where the title was opened.
       set({ rejected: nextRejected, resumeAt: resumeFor(get().progressId) })

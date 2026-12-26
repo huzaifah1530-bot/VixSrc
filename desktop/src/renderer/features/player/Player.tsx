@@ -257,7 +257,7 @@ export function Player() {
       })
       h.on(Hls.Events.ERROR, (_e, d) => {
         if (!d.fatal) return
-        // Through the resume cache: if it can't serve the stream, play the stream itself from where the viewer is.
+        // Through the quick resume: if it can't serve the stream, play the stream itself from where the viewer is.
         if (source.resumeId && (!started.current || source.saved)) { save(); if (usePlayer.getState().bypassCache()) return }
         if (started.current && d.type === Hls.ErrorTypes.NETWORK_ERROR) { h.startLoad(); return }
         if (started.current && d.type === Hls.ErrorTypes.MEDIA_ERROR) { h.recoverMediaError(); return }
@@ -271,7 +271,7 @@ export function Player() {
     }
     v.onerror = () => {
       if (hls.current) return
-      // Through the resume cache: a saved copy that can't play, or a file the cache couldn't start, plays without it.
+      // Through the quick resume: a saved copy that can't play, or a file the cache couldn't start, plays without it.
       if (source.resumeId && (!started.current || source.saved)) { save(); if (usePlayer.getState().bypassCache()) return }
       fail('Video failed to load')
     }

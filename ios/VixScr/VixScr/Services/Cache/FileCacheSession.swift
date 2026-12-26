@@ -222,6 +222,8 @@ actor FileCacheSession {
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var failure: String?
     private var closed = false
+    /// Deleted from Settings while playing: it carries on playing, and saves nothing.
+    private var forgotten = false
     private var last: (t: Double, e: Double, fw: Int64?) = (0, 0, nil)
     private var lastPrune = Date.distantPast
     private(set) var saved: FileCacheMeta?
@@ -520,7 +522,7 @@ actor FileCacheSession {
         guard let http = await fetch.waitResponse() else { fetch.cancel(); return nil }
         guard http.statusCode == 206 else {
             fetch.cancel()
-            if http.statusCode >= 400 { RemuxLog.shared.add("resume cache: the file answered \(http.statusCode)") } else { fail("the server ignores byte ranges") }
+            if http.statusCode >= 400 { RemuxLog.shared.add("quick resume: the file answered \(http.statusCode)") } else { fail("the server ignores byte ranges") }
             return nil
         }
         let total = (http.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last).flatMap { Int64($0.trimmingCharacters(in: .whitespaces)) }
@@ -581,7 +583,7 @@ actor FileCacheSession {
         self.headers = headers
         wake()
         guard instant, let saved else { return }
-        RemuxLog.shared.add("resume cache: file found while the saved copy plays")
+        RemuxLog.shared.add("quick resume: file found while the saved copy plays")
         // The stream carries on where the saved bytes end: it's what the player asks for next. This also measures
         // whether the connection can keep up.
         let from = saved.runEnd
@@ -615,7 +617,7 @@ actor FileCacheSession {
     private func fail(_ reason: String) {
         guard failure == nil else { return }
         failure = reason
-        RemuxLog.shared.add("resume cache: \(reason)")
+        RemuxLog.shared.add("quick resume: \(reason)")
         for pull in pulls.values { pull.fetch?.cancel() }
         wake()
     }
@@ -696,9 +698,11 @@ actor FileCacheSession {
 
     // MARK: Leaving
 
+    func forget() { forgotten = true }
+
     /// Writes down what is saved so far, while playing: the app can be closed at any moment without another chance.
     func checkpoint(position: Double) {
-        guard !closed, failure == nil, size > 0, let from = keepFrom(position) else { return }
+        guard !closed, !forgotten, failure == nil, size > 0, let from = keepFrom(position) else { return }
         let runEnd = stretchEnd(from)
         guard runEnd > 0, last.e >= position + 2 else { return }
         let bps = playingRunID.flatMap { runs[$0] }.map(Self.bps) ?? 0
@@ -717,12 +721,13 @@ actor FileCacheSession {
         for pull in pulls.values { pull.fetch?.cancel() }
         pulls.removeAll()
         wake()
+        if forgotten { return }
         // Started from the saved copy and left before anything played (the list failed, another file was
         // picked): what was saved is still good.
         if instant, last.t == 0, last.e == 0, failure == nil { return }
         if duration > 0, position >= duration * 0.95 {
             store.remove(entry)
-            RemuxLog.shared.add("resume cache: finished, nothing kept")
+            RemuxLog.shared.add("quick resume: finished, nothing kept")
             return
         }
         guard size > 0, failure == nil else { store.remove(entry); return }
@@ -732,7 +737,7 @@ actor FileCacheSession {
         let savedUntil = last.e
         guard let from, runEnd > 0, savedUntil >= position + 2 else {
             store.remove(entry)
-            RemuxLog.shared.add("resume cache: nothing buffered ahead, nothing kept")
+            RemuxLog.shared.add("quick resume: nothing buffered ahead, nothing kept")
             return
         }
         // Mark what each piece is, for next time.
@@ -756,7 +761,7 @@ actor FileCacheSession {
         entry.bytes = ResumeCacheStore.size(of: folder)
         store.update(entry)
         store.trimToSize(keeping: key)
-        RemuxLog.shared.add(String(format: "resume cache: kept %.1f MB of the file, %.0f s ahead of %.0f s",
+        RemuxLog.shared.add(String(format: "quick resume: kept %.1f MB of the file, %.0f s ahead of %.0f s",
                                    Double(entry.bytes) / 1_048_576, savedUntil - position, position))
     }
 
@@ -828,7 +833,7 @@ final class FileCacheService: @unchecked Sendable {
         let session = FileCacheSession(key: key, instant: true, position: position, origin: nil, headers: [:], release: meta.release, player: meta.player)
         guard let local = Self.address(session.id, ext: "mkv") else { return nil }
         register(session)
-        RemuxLog.shared.add("resume cache: starting \(key) from the saved file at \(Int(position)) s (saved to \(Int(meta.savedUntil)) s)")
+        RemuxLog.shared.add("quick resume: starting \(key) from the saved file at \(Int(position)) s (saved to \(Int(meta.savedUntil)) s)")
         return (session.id, local, meta)
     }
 
@@ -845,6 +850,18 @@ final class FileCacheService: @unchecked Sendable {
     func note(_ id: String, t: Double, e: Double, fw: Int64?) {
         guard let s = session(id: id) else { return }
         Task { await s.note(t: t, e: e, fw: fw) }
+    }
+
+    /// Copies being deleted: whatever is playing them carries on, and saves nothing more.
+    func forget(where match: @Sendable (String) -> Bool) async {
+        for session in matching(match) { await session.forget() }
+    }
+
+    // (Locking stays out of async functions.)
+    private func matching(_ match: (String) -> Bool) -> [FileCacheSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sessions.values.filter { match($0.key) }
     }
 
     func status(_ id: String) async -> ResumeStatus? {

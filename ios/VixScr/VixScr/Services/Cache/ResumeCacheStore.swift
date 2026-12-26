@@ -1,7 +1,7 @@
 import Foundation
 import CryptoKit
 
-/// Settings › Playback › Resume cache. On unless the viewer turns it off.
+/// Settings › Playback › Quick Resume. On unless the viewer turns it off.
 enum ResumeCacheSetting {
     static let key = "vela_resume_cache"
     static var enabled: Bool {
@@ -21,8 +21,36 @@ struct ResumeCacheEntry: Codable, Sendable {
     /// Where the viewer left, in seconds.
     var position: Double
     var bytes: Int64
+    /// When what is in it was last written down (the time Settings shows).
+    var savedAt: Date? = nil
     /// "hls" (also what an entry without this field is) or "remux" (a Torrentio file made into segments on the phone).
     var kind: String?
+}
+
+/// One Quick Resume copy, as Settings lists it.
+struct SavedCopy: Identifiable, Sendable {
+    let key: String
+    /// Empty when the title isn't known (saved by an older version).
+    let title: String
+    let art: URL?
+    let savedAt: Date
+    let bytes: Int64
+    var id: String { key }
+
+    /// "S2 · E4" for an episode, nil for a movie.
+    var episode: String? {
+        let parts = key.split(separator: ":")
+        guard parts.count == 4, parts[0] == "tv" else { return nil }
+        return "S\(parts[2]) · E\(parts[3])"
+    }
+}
+
+/// The title and picture of what was saved, kept apart from the entries: a playback names the title before (and
+/// however) its entry is made.
+private struct TitleInfo: Codable {
+    var title: String
+    var art: URL?
+    var at: Date
 }
 
 /// What a cached stream is made of, kept next to its files.
@@ -56,6 +84,7 @@ final class ResumeCacheStore: @unchecked Sendable {
     private let lock = NSLock()
     private let root: URL
     private var index: [String: ResumeCacheEntry] = [:]
+    private var info: [String: TitleInfo] = [:]
 
     private init() {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -65,6 +94,55 @@ final class ResumeCacheStore: @unchecked Sendable {
         if let data = try? Data(contentsOf: indexURL), let list = try? JSONDecoder().decode([ResumeCacheEntry].self, from: data) {
             index = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         }
+        if let data = try? Data(contentsOf: infoURL), let saved = try? JSONDecoder().decode([String: TitleInfo].self, from: data) {
+            info = saved
+        }
+    }
+
+    private var infoURL: URL { root.appendingPathComponent("info.json") }
+
+    private func saveInfoLocked() {
+        guard let data = try? JSONEncoder().encode(info) else { return }
+        try? data.write(to: infoURL, options: .atomic)
+    }
+
+    // MARK: Settings
+
+    /// Names a title for the list in Settings.
+    func describe(key: String, title: String, art: URL?) {
+        lock.lock()
+        defer { lock.unlock() }
+        info[key] = TitleInfo(title: title, art: art ?? info[key]?.art, at: Date())
+        saveInfoLocked()
+    }
+
+    /// Every copy that can be played from, newest first.
+    func list() -> [SavedCopy] {
+        lock.lock()
+        let entries = Array(index.values)
+        let names = info
+        lock.unlock()
+        var out: [SavedCopy] = []
+        for entry in entries {
+            let folder = folder(entry)
+            if entry.kind == "file" {
+                guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("file.json").path) else { continue }
+            } else {
+                guard manifest(for: entry)?.played != nil else { continue }
+            }
+            out.append(SavedCopy(key: entry.key, title: names[entry.key]?.title ?? "", art: names[entry.key]?.art,
+                                 savedAt: entry.savedAt ?? entry.lastUsed, bytes: Self.size(of: folder)))
+        }
+        return out.sorted { $0.savedAt > $1.savedAt }
+    }
+
+    /// The viewer deleted this one: the copy and its name.
+    func delete(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        removeLocked(key)
+        info[key] = nil
+        saveInfoLocked()
     }
 
     private var indexURL: URL { root.appendingPathComponent("index.json") }
@@ -109,7 +187,9 @@ final class ResumeCacheStore: @unchecked Sendable {
         defer { lock.unlock() }
         // Only while it is still the episode's entry: a newer session may have replaced it.
         guard index[entry.key]?.dir == entry.dir else { return }
-        index[entry.key] = entry
+        var saved = entry
+        saved.savedAt = Date()
+        index[entry.key] = saved
         saveIndexLocked()
     }
 
@@ -158,6 +238,7 @@ final class ResumeCacheStore: @unchecked Sendable {
         if let leftovers = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             for url in leftovers where url.lastPathComponent != "index.json" { try? FileManager.default.removeItem(at: url) }
         }
+        info.removeAll()
         lock.unlock()
     }
 
@@ -169,9 +250,15 @@ final class ResumeCacheStore: @unchecked Sendable {
         for (key, entry) in index where now.timeIntervalSince(entry.lastUsed) > Self.maxAge { removeLocked(key) }
         if let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             let owned = Set(index.values.map(\.dir))
-            for url in folders where url.lastPathComponent != "index.json" && !owned.contains(url.lastPathComponent) {
+            for url in folders where url.lastPathComponent != "index.json" && url.lastPathComponent != "info.json" && !owned.contains(url.lastPathComponent) {
                 try? FileManager.default.removeItem(at: url)
             }
+        }
+        // Names of titles with nothing saved, once older than any copy could be.
+        let stale = info.filter { index[$0.key] == nil && now.timeIntervalSince($0.value.at) > Self.maxAge }
+        if !stale.isEmpty {
+            for key in stale.keys { info[key] = nil }
+            saveInfoLocked()
         }
         trimToSizeLocked(keeping: nil)
     }

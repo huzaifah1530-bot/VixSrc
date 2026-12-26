@@ -408,11 +408,13 @@ final class AppStore {
         recents.removeAll { $0.id == item.id }
         if item.type == .movie {
             watchProgress.removeAll { $0.id == "movie:\(item.tmdbId)" }
-            ResumeCacheStore.shared.remove(key: "movie:\(item.tmdbId)")
+            let key = "movie:\(item.tmdbId)"
+            Task { await QuickResume.delete(matching: { $0 == key }) }
         } else {
             watchProgress.removeAll { $0.id.hasPrefix("tv:\(item.tmdbId):") }
             // Every episode saved for the show, anime included (it uses the same ids).
-            ResumeCacheStore.shared.remove(prefix: "tv:\(item.tmdbId):")
+            let prefix = "tv:\(item.tmdbId):"
+            Task { await QuickResume.delete(matching: { $0.hasPrefix(prefix) }) }
         }
     }
 

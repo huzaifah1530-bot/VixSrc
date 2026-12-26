@@ -452,6 +452,88 @@ test('a file watched to the end keeps nothing, and one left before playing keeps
   service.close(); host.close()
 })
 
+// ── Something reading ahead of the video ───────────────────────────
+/** The bytes kept for the run being played, as [start, end] pieces. */
+const runPieces = (store: ResumeStore, key: string) => folderFiles(store, key).map(n => /^c(\d+)-(\d+)\.bin$/.exec(n)).filter(Boolean).map(m => [Number(m![1]), Number(m![2])] as const)
+const holds = (pieces: readonly (readonly [number, number])[], byte: number) => pieces.some(([a, b]) => a <= byte && b > byte)
+
+test('reads far ahead of the video (subtitles) do not move what is kept off the viewer', async () => {
+  for (const lead of [60, 100]) {
+    const host = await startFileHost()
+    const store = newStore(); const service = newService(store)
+    // 1 MB per second of video. The video is at t; something else has read `lead` seconds further.
+    const s = await service.beginFile('movie:30', host.base, {}, 40, 'r', 'mkv')
+    let downloaded = 40 * MB
+    for (let t = 40; t <= 90; t += 10) {
+      const want = (t + lead) * MB
+      if (want > downloaded) { await readPieces(s.url, downloaded, want); downloaded = want }
+      service.note(s.id, t, t + 5, null, (t + 5) * MB)
+    }
+    service.finish(s.id, 90, 7200)
+    const pieces = runPieces(store, 'movie:30')
+    assert.ok(holds(pieces, 90 * MB), `lead ${lead}: the viewer's own bytes are kept`)
+    assert.ok(holds(pieces, downloaded - 1), `lead ${lead}: and everything downloaded after them`)
+    assert.ok(!holds(pieces, 45 * MB), `lead ${lead}: what was watched long ago is not`)
+    service.close(); host.close()
+  }
+})
+
+test('bytes another cache already holds are copied in, so the saved copy is whole', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  const s = await service.beginFile('movie:31', host.base, {}, 40, 'r', 'mkv')
+  const session = service.fileSession(s.id)!
+  // What was downloaded before this session: the header, and the stretch around the viewer.
+  for (let at = 0; at < 2 * MB; at += 256 * 1024) session.seed(FILE_SIZE, at, expected(at, 256 * 1024), true)
+  for (let at = 40 * MB; at < 72 * MB; at += 256 * 1024) session.seed(FILE_SIZE, at, expected(at, 256 * 1024), false)
+  // Then the download carries on from where that ended.
+  assert.ok(expected(72 * MB, 8 * MB).equals(await readPieces(s.url, 72 * MB, 80 * MB)))
+  service.note(s.id, 45, 70, null, 45 * MB)
+  service.finish(s.id, 45, 7200)
+  host.close()
+  const again = (await service.instantFile('movie:31', 45))!
+  assert.ok(again)
+  assert.ok(expected(0, 2 * MB).equals(await readPieces(again.url, 0, 2 * MB, 256 * 1024)), 'the header plays from disk')
+  assert.ok(expected(45 * MB, 30 * MB).equals(await readPieces(again.url, 45 * MB, 75 * MB)), 'and on from the viewer, with no server')
+  service.close()
+})
+
+// ── Settings: the list, and deleting ───────────────────────────────
+test('the list names what can be played, newest first, and a deleted one does not come back', async () => {
+  let now = 1_000_000
+  const host = await startFileHost()
+  const store = newStore(() => now); const service = newService(store)
+  store.describe('tv:5:2:4', { title: 'A Show', art: 'https://image.test/a.jpg' })
+  const watch = async (key: string) => {
+    const s = await service.beginFile(key, host.base, {}, 40, '', 'mkv')
+    await readPieces(s.url, 40 * MB, 72 * MB)
+    service.note(s.id, 45, 70, null, 45 * MB)
+    return s
+  }
+  const first = await watch('tv:5:2:4'); service.finish(first.id, 45, 7200)
+  now += 60_000
+  const second = await watch('movie:32'); service.finish(second.id, 45, 7200)
+  store.open('movie:33', 'file', 0) // opened, nothing saved
+  const list = store.list()
+  assert.deepEqual(list.map(c => [c.key, c.title]), [['movie:32', ''], ['tv:5:2:4', 'A Show']])
+  assert.ok(list.every(c => c.bytes > 30 * MB) && list[0].savedAt === now)
+
+  // Deleted while it is playing: it plays on, and nothing is saved when the player closes.
+  const live = await watch('tv:5:2:4')
+  service.forget(k => k === 'tv:5:2:4'); store.delete('tv:5:2:4')
+  assert.ok(expected(72 * MB, 4 * MB).equals(await readPieces(live.url, 72 * MB, 76 * MB)), 'playback carries on')
+  service.note(live.id, 50, 74, null, 50 * MB)
+  service.finish(live.id, 50, 7200)
+  assert.deepEqual(store.list().map(c => c.key), ['movie:32'])
+
+  // Delete all (also what turning Quick Resume off does).
+  const another = await watch('movie:34')
+  service.forget(() => true); store.removeAll()
+  service.finish(another.id, 45, 7200)
+  assert.deepEqual(store.list(), [])
+  assert.equal(store.totalBytes, 0)
+  service.close(); host.close()
+})
 // ── The slow-connection warning ────────────────────────────────────
 test('the warning waits for the halfway point, then speaks only when the stream will not keep up', () => {
   const base = { savedFrom: 100, savedUntil: 200, attached: true, rate: 3, failed: null }

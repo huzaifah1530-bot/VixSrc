@@ -26,7 +26,7 @@ const api: VelaApi & { account: AccountApi } = {
   torrentio: {
     streams: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:streams', imdbId, season, episode),
     resolve: (id, resumeKey) => ipcRenderer.invoke('torrentio:resolve', id, resumeKey),
-    release: () => ipcRenderer.send('torrentio:release'),
+    release: keepFiles => ipcRenderer.send('torrentio:release', keepFiles),
     downloadCandidates: (imdbId, season, episode) => ipcRenderer.invoke('torrentio:download-candidates', imdbId, season, episode)
   },
   resumeCache: {
@@ -40,7 +40,10 @@ const api: VelaApi & { account: AccountApi } = {
     discard: id => ipcRenderer.send('resume:discard', id),
     remove: key => ipcRenderer.send('resume:remove', key),
     removePrefix: prefix => ipcRenderer.send('resume:remove-prefix', prefix),
-    clear: () => ipcRenderer.send('resume:clear')
+    describe: (key, title, art) => ipcRenderer.send('resume:describe', key, title, art),
+    list: () => ipcRenderer.invoke('resume:list'),
+    delete: key => ipcRenderer.invoke('resume:delete', key),
+    clear: () => ipcRenderer.invoke('resume:clear')
   },
   subtitles: {
     thirdParty: query => ipcRenderer.invoke('subtitles:third-party', query)

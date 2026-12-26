@@ -88,7 +88,7 @@ export class ResumeCacheService {
     this.end(key)
     const session = new HlsCacheSession({ store: this.store, key, instant: true, position, userAgent: this.userAgent, log: this.log, fetchImpl: this.fetchImpl })
     this.sessions.set(session.id, session)
-    this.log(`resume cache: starting ${key} from the saved copy at ${Math.round(position)} s`)
+    this.log(`quick resume: starting ${key} from the saved copy at ${Math.round(position)} s`)
     return { id: session.id, url: this.hlsUrl(session) }
   }
 
@@ -112,7 +112,7 @@ export class ResumeCacheService {
     const meta = session.savedMeta
     if (!meta) { session.discard(); return null }
     this.sessions.set(session.id, session)
-    this.log(`resume cache: starting ${key} from the saved file at ${Math.round(position)} s (saved to ${Math.round(meta.savedUntil)} s)`)
+    this.log(`quick resume: starting ${key} from the saved file at ${Math.round(position)} s (saved to ${Math.round(meta.savedUntil)} s)`)
     return { id: session.id, url: this.fileUrl(session), release: meta.release, format: meta.format, savedUntil: meta.savedUntil }
   }
 
@@ -126,13 +126,13 @@ export class ResumeCacheService {
   }
 
   /** Where the viewer is (`t`), how far the player has the video (`e`), and bytes it holds ahead when it can say (`fw`). */
-  note(id: string, t: number, e = t, fw: number | null = null) {
+  note(id: string, t: number, e = t, fw: number | null = null, front: number | null = null) {
     const s = this.sessions.get(id)
     if (s instanceof HlsCacheSession) {
       s.noteTime(t)
       if (t > 1) s.checkpoint(t)
     } else if (s instanceof FileCacheSession) {
-      s.note(t, e, fw)
+      s.note(t, e, fw, front)
     }
   }
 
@@ -140,6 +140,14 @@ export class ResumeCacheService {
   status(id: string): CacheStatus | null {
     const s = this.sessions.get(id)
     return s ? s.status() : null
+  }
+
+  /**
+   * The viewer deleted a copy (match its key), or all of them, or turned Quick Resume off. Anything playing carries
+   * on, but nothing more of it is saved.
+   */
+  forget(match: (key: string) => boolean) {
+    for (const s of this.sessions.values()) if (match(s.key)) s.forget()
   }
 
   /** A file session, to record what it was played as. */

@@ -859,7 +859,7 @@ final class CatalogViewModel {
     }
 
     /// What was buffered the last time this episode was watched, played at once while its stream is being found
-    /// (Settings › Player › Resume cache). The stream, once found, takes over without a restart.
+    /// (Settings › Playback › Quick Resume). The stream, once found, takes over without a restart.
     private func startFromResumeCache() {
         guard ResumeCacheSetting.enabled, let item = selected else { return }
         let key = currentProgressID
@@ -1024,7 +1024,7 @@ final class CatalogViewModel {
                 attachRestoredFile(source, index: index)
                 return
             } else {
-                RemuxLog.shared.add("resume cache: another file was picked; the saved copy stops")
+                RemuxLog.shared.add("quick resume: another file was picked; the saved copy stops")
                 dropRestoredFile()
             }
         }
@@ -1056,7 +1056,7 @@ final class CatalogViewModel {
         if !all.isEmpty { playerManager.setExternalSubtitles(all, autoSelect: false) }
     }
 
-    /// Files that failed while being read through the resume cache: played directly from then on.
+    /// Files that failed while being read through the quick resume: played directly from then on.
     @ObservationIgnored private var cacheBypassURLs: Set<URL> = []
 
     /// The saved copy is on screen.
@@ -1066,7 +1066,7 @@ final class CatalogViewModel {
     }
 
     /// What was downloaded and not yet played the last time this episode was watched plays at once, while the list of
-    /// files is fetched and the file found (Settings › Player › Resume cache). Its link goes to the same session later,
+    /// files is fetched and the file found (Settings › Playback › Quick Resume). Its link goes to the same session later,
     /// so playback carries on from it without a restart.
     private func startFromFileCache() {
         // Whatever was restored for another episode is over.
@@ -1122,7 +1122,7 @@ final class CatalogViewModel {
                 self.applyRestoredSubtitles()
                 self.configureIntroSkip(progressID: key)
             } catch {
-                RemuxLog.shared.add("resume cache: the saved copy couldn’t be opened (\(error.localizedDescription))")
+                RemuxLog.shared.add("quick resume: the saved copy couldn’t be opened (\(error.localizedDescription))")
                 FileCacheService.shared.discard(started.id)
                 guard let self, self.restoredFile?.id == started.id else { return }
                 self.restoredFile = nil
@@ -1146,7 +1146,7 @@ final class CatalogViewModel {
         restoredSubtitles.extra = source.subtitles
         if playerManager.fileCacheID == restored.id { applyRestoredSubtitles() }
         playerManager.onReloadRequested = { [weak self] in self?.reloadCurrentSource() }
-        RemuxLog.shared.add("resume cache: the saved copy’s file was found; it carries on from it")
+        RemuxLog.shared.add("quick resume: the saved copy’s file was found; it carries on from it")
         // If it turns out not to be the same file, the saved bytes stop and the file plays normally.
         let id = restored.id
         Task { @MainActor [weak self] in
@@ -1154,7 +1154,7 @@ final class CatalogViewModel {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self, self.restoredFile?.id == id else { return }
                 if let reason = await FileCacheService.shared.failure(id) {
-                    RemuxLog.shared.add("resume cache: \(reason); playing the file without the saved copy")
+                    RemuxLog.shared.add("quick resume: \(reason); playing the file without the saved copy")
                     self.dropRestoredFile()
                     self.loadNativeSource(at: index)
                     return
@@ -1662,7 +1662,7 @@ final class CatalogViewModel {
                 if let saved = self.restoredSourceIndex() {
                     start = saved
                 } else if self.restoredFile != nil {
-                    RemuxLog.shared.add("resume cache: the saved file isn’t listed any more; playing the best listed one")
+                    RemuxLog.shared.add("quick resume: the saved file isn’t listed any more; playing the best listed one")
                     self.dropRestoredFile()
                 }
                 self.selectedNativeSourceIndex = start
@@ -1757,7 +1757,7 @@ final class CatalogViewModel {
         guard currentNativeVideoURL == url else { return }
         // The saved copy (resume cache) wouldn't play: forget it, and play the file itself.
         if let restored = restoredFile {
-            RemuxLog.shared.add("resume cache: the saved copy wouldn’t play (\(playerManager.error ?? "no detail")); playing the file without it")
+            RemuxLog.shared.add("quick resume: the saved copy wouldn’t play (\(playerManager.error ?? "no detail")); playing the file without it")
             FileCacheService.shared.discard(restored.id)
             dropRestoredFile()
             if nativeSources.indices.contains(selectedNativeSourceIndex) { loadNativeSource(at: selectedNativeSourceIndex) }
@@ -1770,10 +1770,10 @@ final class CatalogViewModel {
             loadNativeSource(at: selectedNativeSourceIndex)
             return
         }
-        // It was being read through the resume cache: try the same file directly before giving up on it.
+        // It was being read through the quick resume: try the same file directly before giving up on it.
         if activeServer?.isTorrentio == true, playerManager.fileCacheID != nil, nativeSources.indices.contains(selectedNativeSourceIndex),
            !cacheBypassURLs.contains(nativeSources[selectedNativeSourceIndex].url) {
-            RemuxLog.shared.add("resume cache: the file failed through it (\(playerManager.error ?? "no detail")); playing it directly")
+            RemuxLog.shared.add("quick resume: the file failed through it (\(playerManager.error ?? "no detail")); playing it directly")
             cacheBypassURLs.insert(nativeSources[selectedNativeSourceIndex].url)
             loadNativeSource(at: selectedNativeSourceIndex)
             return

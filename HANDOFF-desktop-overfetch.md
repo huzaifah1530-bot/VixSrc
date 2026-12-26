@@ -14,15 +14,11 @@
 - `desktop/src/main/media/remux.ts`, `cues.ts`: remux runs also write the subtitle tracks. Fixes the 18 s subtitle re-read loop (FFmpeg leaves the hour out of WebVTT times).
 - `tunnel/`: request log records range, content range, request id, purpose, and who ended each stream.
 
-## Open bug (fix before installing the build)
+## Open bug: fixed on `codex/quick-resume`
 
-Found by reading the code, not reproduced in the app.
-
-- `torrentioResolve` (`desktop/src/main/resolvers/torrentio.ts`) calls `releaseCached(key)`, which drops every other file's cache.
-- The player store keeps the old cache URL on a source it already resolved (`sourcePending` is false), so switching source A -> B -> A gets a 404 on A and jumps to another file.
-- `reload` (`desktop/src/renderer/stores/player.ts`) goes through `resetPlayback` -> `torrentio.release()` -> `releaseCached()`, so Reload / Try again downloads everything again.
-
-Proposed fix (not yet approved by the user): keep cached files until the player closes or the title changes, and add a test for switching sources and reloading. The existing tests call `torrentioResolve` twice without the release the app does, so they miss this.
+Switching source A -> B -> A, or Reload, no longer downloads again or fails: cached files stay until the player closes or the
+title changes, and a source that isn't playing is set up afresh when chosen again. Covered by `npm run test:electron`
+("switching there and back", "Reload downloads nothing twice"). The 1.12.0 installer still has the bug.
 
 ## Other things to know
 

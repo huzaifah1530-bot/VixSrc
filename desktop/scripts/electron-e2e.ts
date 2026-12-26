@@ -293,6 +293,30 @@ async function main() {
   check(repeated(directFile.served.sent) === 0, 'Chromium, captions and the segment reader share one download', `fetched ${MB(total(directFile.served.sent))} of ${MB(directFile.data.length)}`)
   check(bounded(directFile.served), 'every request to the tunnel has an end', `${directFile.served.ranges.length} requests`)
 
+  // ── Switching files and back, then Reload, with the calls the app makes (each used to download it all again) ──
+  torrentioRelease()
+  for (const f of files.values()) { f.served.sent.length = 0; f.served.ranges.length = 0; f.served.purposes.length = 0 }
+  const first = await torrentioResolve(directSource.id)
+  await play(first.url, false)
+  await sleep(1500)
+  const other = await torrentioResolve(remuxSource.id)
+  await play(other.url, true)
+  await sleep(1500)
+  const oldAddress = await fetch(first.url, { headers: { Range: 'bytes=0-999' } })
+  await oldAddress.arrayBuffer()
+  check(oldAddress.status === 206, 'after switching files, the first one’s address still answers', `HTTP ${oldAddress.status}`)
+  const back = await torrentioResolve(directSource.id)
+  const backMs = await play(back.url, false)
+  check(backMs > 0 && backMs < 10000, 'switching back plays the first file again', `${backMs} ms`)
+  await sleep(1000)
+  check(repeated(directFile.served.sent) === 0 && repeated(remuxFile.served.sent) === 0, 'switching there and back downloads nothing twice',
+    `repeated ${MB(repeated(directFile.served.sent) + repeated(remuxFile.served.sent))}`)
+  torrentioRelease(true) // Reload
+  const reloaded = await torrentioResolve(directSource.id)
+  await play(reloaded.url, false)
+  await sleep(1000)
+  check(repeated(directFile.served.sent) === 0, 'Reload downloads nothing twice', `repeated ${MB(repeated(directFile.served.sent))}`)
+
   // ── With the resume cache on (a resume key): the cache reads the file through the resume cache's server ──
   // The resume cache treats the first 16 MiB as header and index, and only a read past 24 MiB as playing, so this
   // part needs files of real size (the ones above are ~12 MB). Grain makes the encoder use its whole bitrate.
@@ -338,6 +362,33 @@ async function main() {
     check(bounded(file.served), `${label} with the resume cache: requests after the takeover have an end`, `${file.served.ranges.length} requests`)
     await noteToResumeCache(next.resumeId!)
     existingService()!.finish(next.resumeId!, await position(), 0)
+  }
+
+  // ── Quick Resume on: another file and back. The copy saved afterwards still holds the file's header ──
+  const big = files.get('direct-big.mkv')!
+  torrentioRelease()
+  resetServed(big)
+  const watch = async (id: string, hls: boolean) => {
+    const r = await torrentioResolve(id, 'e2e:switch')
+    await play(r.url, hls)
+    await seek(200)
+    await sleep(2500)
+    await noteToResumeCache(r.resumeId!)
+    const at = await position()
+    existingService()!.finish(r.resumeId!, at, 0)
+    return at
+  }
+  await watch(bigDirect.id, false)
+  await watch(bigRemux.id, true)
+  const left = await watch(bigDirect.id, false)
+  torrentioRelease()
+  const copy = await instantFile('e2e:switch', left)
+  check(!!copy, 'after switching back, a copy is saved', copy ? `to ${Math.round(copy.savedUntil)} s` : 'nothing')
+  if (copy) {
+    // No link is attached: only what is on disk can answer.
+    const head = await Promise.race([fetch(copy.url, { headers: { Range: 'bytes=0-1048575' } }).then(r => r.arrayBuffer()).then(b => b.byteLength), sleep(5000).then(() => 0)])
+    check(head === 1048576, 'and its header plays from disk before any link', `${head} bytes`)
+    existingService()!.discard(copy.id)
   }
 
   torrentioRelease()

@@ -2,6 +2,7 @@
 // cache's local server, which keeps what is downloaded. Played again, the saved bytes play at once (directly, or
 // through a converter reading them) while the file's link is fetched; then the link is handed to the same session and
 // nothing restarts.
+import type { CacheHandle } from '../media/fileCache'
 import { openRemux, remuxMadeUntil } from '../media/remux'
 import { ffmpegDir, type PlaybackPlan } from '../media/ffmpeg'
 import { resumeService } from './instance'
@@ -24,10 +25,14 @@ interface Playing {
 const playing = new Map<string, Playing>()
 /** How far a converter has made the video, for sessions it reads through. */
 const madeUntil = new Map<string, (t: number) => number | null>()
+/** The byte the video is read up to, for sessions read through the app's download cache (which others read too). */
+const videoAt = new Map<string, () => number | null>()
 
 export interface FileCacheHandle {
   id: string
   url: string
+  /** The download cache that reads the file through this session: copies in what it already holds. */
+  follow(cache: CacheHandle): Promise<void>
   setFormat(format: string): void
   setConverted(playlist: string, plan: PlaybackPlan, keyframes: number[] | null): void
   discard(): void
@@ -46,6 +51,11 @@ export async function beginFileCache(key: string, file: string, release: string)
     return {
       id: started.id,
       url: started.url,
+      follow: async cache => {
+        videoAt.set(started.id, () => cache.videoAt())
+        // A file opened before (another source was tried, or a reload) has bytes this session will never be asked for.
+        for await (const b of cache.held()) session.seed(cache.size, b.start, b.data, b.index)
+      },
       setFormat: format => { session.format = format; entry.format = format },
       setConverted: (playlist, plan, keyframes) => {
         session.format = 'hls'
@@ -125,11 +135,12 @@ export function noteFile(id: string, t: number, e: number, fw: number | null): b
   const p = playing.get(id)
   if (!p) return false
   const made = madeUntil.get(id)?.(t)
-  resumeService().note(id, t, made ?? e, fw)
+  resumeService().note(id, t, made ?? e, fw, videoAt.get(id)?.() ?? null)
   return true
 }
 
 export function forget(id: string) {
   playing.delete(id)
   madeUntil.delete(id)
+  videoAt.delete(id)
 }

@@ -93,7 +93,16 @@ export interface IntroOverride {
   end: number | null
 }
 
-/** A stream playing through the resume cache: the id to report progress against, and the local address to play. */
+/** One Quick Resume copy, as Settings lists it. key is the watch-progress id; 	itle is empty when not known. */
+export interface SavedCopy {
+  key: string
+  title: string
+  art: string
+  savedAt: number
+  bytes: number
+}
+
+/** A stream playing through the quick resume: the id to report progress against, and the local address to play. */
 export interface ResumeSession {
   id: string
   url: string
@@ -346,8 +355,8 @@ export interface VelaApi {
      * Chromium can play it, else a local HLS stream (FFmpeg converts the audio).
      */
     resolve(id: string, resumeKey?: string): Promise<TorrentioPlayable>
-    /** Stops the local HLS stream, if any. */
-    release(): void
+    /** Stops the local HLS stream, if any, and drops what was downloaded (unless `keepFiles`: a reload). */
+    release(keepFiles?: boolean): void
     /** Every file for a movie or episode, including ones Real-Debrid doesn't have yet (the Download page). */
     downloadCandidates(imdbId: string, season?: number, episode?: number): Promise<DownloadCandidate[]>
   }
@@ -377,8 +386,14 @@ export interface VelaApi {
     remove(key: string): void
     /** A whole show was removed ("tv:<tmdb>:"). */
     removePrefix(prefix: string): void
-    /** The setting was turned off, or Clear was pressed. */
-    clear(): void
+    /** The title being played, for the list in Settings. */
+    describe(key: string, title: string, art: string): void
+    /** Every saved copy, newest first. */
+    list(): Promise<SavedCopy[]>
+    /** Deletes one, and returns the rest. */
+    delete(key: string): Promise<SavedCopy[]>
+    /** Deletes them all (Delete all, or the setting turned off), and returns what is left (nothing). */
+    clear(): Promise<SavedCopy[]>
   }
   subtitles: {
     /** SubDL and OpenSubtitles subtitles for a title, for streams that don't come from Torrentio. Empty on any failure. */

@@ -125,7 +125,31 @@ const within = <T>(p: Promise<T>, ms: number, what: string) => Promise.race([p, 
 async function main() {
   const SIZE = 40 * 1024 * 1024 + 12345 // not a whole number of blocks
 
-  await test('a whole read gets the right bytes, in bounded requests, each byte once', async () => {
+  await test('the video’s position follows what plays it, not other readers, and what is held can be copied out', async () => {
+  const size = 48 * 1024 * 1024
+  const up = await upstream(size)
+  const c = await openCached(up.url, 'hash|video.mkv', 'video.mkv')
+  const get = async (purpose: string, range: string) => Buffer.from(await (await fetch(c.url(purpose), { headers: { Range: range } })).arrayBuffer())
+  assert.equal(c.videoAt(), null)
+  await get('play', `bytes=${40 * 1024 * 1024}-${44 * 1024 * 1024 - 1}`) // bounded: an index read
+  await get('sub', `bytes=${20 * 1024 * 1024}-`) // another reader, to the end
+  assert.equal(c.videoAt(), null, 'neither moves the video')
+  const res = await fetch(c.url('play'), { headers: { Range: `bytes=${8 * 1024 * 1024}-` } })
+  const reader = res.body!.getReader()
+  let got = 0
+  while (got < 3 * 1024 * 1024) got += (await reader.read()).value!.length
+  await reader.cancel()
+  const at = c.videoAt()!
+  assert.ok(at >= 11 * 1024 * 1024, `the video is read up to ${at}`)
+  let bytes = 0
+  for await (const b of c.held()) {
+    assert.ok(b.data.equals(content(b.start, b.start + b.data.length - 1)), 'held bytes are the file’s')
+    bytes += b.data.length
+  }
+  assert.ok(bytes >= 16 * 1024 * 1024, 'the ends of the file and the stretch around the video')
+  up.server.close()
+})
+await test('a whole read gets the right bytes, in bounded requests, each byte once', async () => {
     const up = await upstream(SIZE)
     const c = await openCached(up.url, 'hash|file.mkv', 'file.mkv')
     assert.equal(c.size, SIZE)

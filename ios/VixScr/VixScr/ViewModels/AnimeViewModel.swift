@@ -363,7 +363,7 @@ final class AnimeViewModel {
     }
 
     /// What was buffered the last time this episode was watched, played at once while its stream is being found
-    /// (Settings › Player › Resume cache). The stream, once found, takes over without a restart.
+    /// (Settings › Playback › Quick Resume). The stream, once found, takes over without a restart.
     private func startFromResumeCache(item: MediaItem, key: String) {
         guard ResumeCacheSetting.enabled else { return }
         guard let local = playerManager.startFromResumeCache(

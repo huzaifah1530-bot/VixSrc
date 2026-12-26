@@ -189,7 +189,7 @@ function registerIpc() {
   ipcMain.handle('debrid:set-tunnel', (_e, address: unknown, password: unknown) => setTunnelConnection(address, password))
   ipcMain.handle('torrentio:streams', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioStreams(imdbId, season, episode))
   ipcMain.handle('torrentio:resolve', (_e, id: unknown, resumeKey: unknown) => torrentioResolve(id, resumeKey))
-  ipcMain.on('torrentio:release', () => torrentioRelease())
+  ipcMain.on('torrentio:release', (_e, keepFiles: unknown) => torrentioRelease(keepFiles === true))
 ipcMain.handle('torrentio:download-candidates', (_e, imdbId: unknown, season: unknown, episode: unknown) => torrentioDownloadCandidates(imdbId, season, episode))
 ipcMain.handle('debrid:torrents', () => debridTorrents())
 ipcMain.handle('debrid:start-downloads', (_e, items: unknown) => debridStartDownloads(items))

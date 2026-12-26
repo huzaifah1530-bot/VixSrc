@@ -335,3 +335,20 @@ body.window-inactive .traffic:not(:hover) .tl { background: rgba(255,255,255,.18
 .status-pill-spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; animation: spin .7s linear infinite; }
 .status-pill-icon { display: grid; place-items: center; animation: icon-swap .2s var(--spring); }
 .status-pill-text { animation: fade-in .2s ease; }
+
+/* Settings › Playback › Quick Resume */
+.form-link { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.form-link:hover:not(:disabled) { background: rgba(255,255,255,.04); }
+.form-link:disabled { opacity: .4; cursor: default; }
+.form-link .form-control { display: flex; align-items: center; gap: 8px; }
+.saved-head { margin-bottom: 12px; }
+.saved-total { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px; margin-bottom: 14px; }
+.saved-total-size { font-size: 22px; font-weight: 700; }
+.saved-total .form-control, .saved-row .form-control { display: flex; align-items: center; gap: 8px; }
+.saved-empty { color: var(--text-3); text-align: center; margin: 32px 0; }
+.saved-row { justify-content: flex-start; gap: 12px; }
+.saved-thumb { flex: none; width: 40px; height: 60px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.08); display: grid; place-items: center; color: var(--text-3); }
+.saved-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.saved-text { flex: 1; min-width: 0; }
+.saved-name { font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.saved-size { font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12px; }

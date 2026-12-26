@@ -42,6 +42,8 @@ final class HLSCacheSession: @unchecked Sendable {
     private var subtitleStems: Set<String> = []
     private var failure: String?
     private var closed = false
+    /// Deleted from Settings while playing: it carries on playing, and saves nothing.
+    private var forgotten = false
     private var lastPrune = Date.distantPast
     private var lastCheckpoint = Date.distantPast
     private var playhead = 0.0
@@ -150,7 +152,7 @@ final class HLSCacheSession: @unchecked Sendable {
             self.headers = headers
             self.cookies = cookies
         }
-        RemuxLog.shared.add("resume cache: stream found (\(url.host ?? "?")) while playing from the saved copy")
+        RemuxLog.shared.add("quick resume: stream found (\(url.host ?? "?")) while playing from the saved copy")
         guard isInstant else { return }
         // Read the host's playlists now, so a stream that isn't the saved one shows up at once, not at the first miss.
         Task { [self] in
@@ -184,7 +186,7 @@ final class HLSCacheSession: @unchecked Sendable {
             misses += 1
             return misses <= 6 && !closed
         }) {
-            RemuxLog.shared.add("resume cache: couldn’t get \(name)")
+            RemuxLog.shared.add("quick resume: couldn’t get \(name)")
         }
         return result
     }
@@ -315,7 +317,7 @@ final class HLSCacheSession: @unchecked Sendable {
     /// What was saved isn't this stream. Its files go; an instant start (which already handed the player the saved
     /// playlists) can't carry on and fails so the player starts the stream directly.
     private func stale(_ reason: String, instant: Bool) {
-        RemuxLog.shared.add("resume cache: the saved copy isn’t this stream (\(reason)); dropping it")
+        RemuxLog.shared.add("quick resume: the saved copy isn’t this stream (\(reason)); dropping it")
         let base = locked { folder }
         if let files = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil) {
             // Segments, keys and init segments; the playlists are read fresh and replaced as they are fetched.
@@ -337,7 +339,7 @@ final class HLSCacheSession: @unchecked Sendable {
             failure = reason
             return true
         }
-        if first { RemuxLog.shared.add("resume cache: \(reason)") }
+        if first { RemuxLog.shared.add("quick resume: \(reason)") }
     }
 
     // MARK: Downloading
@@ -367,7 +369,7 @@ final class HLSCacheSession: @unchecked Sendable {
                     if (200..<300).contains(http.statusCode) { return (data, http.value(forHTTPHeaderField: "Content-Type")) }
                     // Not found, forbidden, expired: asking again won't change it.
                     if http.statusCode >= 400, http.statusCode < 500, http.statusCode != 429 {
-                        RemuxLog.shared.add("resume cache: host answered \(http.statusCode) for \(url.lastPathComponent)")
+                        RemuxLog.shared.add("quick resume: host answered \(http.statusCode) for \(url.lastPathComponent)")
                         return nil
                     }
                 }
@@ -433,10 +435,12 @@ final class HLSCacheSession: @unchecked Sendable {
         prune(before: seconds, keepBehind: 3)
     }
 
+    func forget() { locked { forgotten = true } }
+
     /// Saves where the viewer is, in case the app is killed before it can close the session.
     func checkpoint(position: Double, force: Bool = false) {
         let due = locked { () -> Bool in
-            guard !closed, force || Date().timeIntervalSince(lastCheckpoint) > 15 else { return false }
+            guard !closed, !forgotten, force || Date().timeIntervalSince(lastCheckpoint) > 15 else { return false }
             entry.position = position
             entry.lastUsed = Date()
             lastCheckpoint = Date()
@@ -457,11 +461,11 @@ final class HLSCacheSession: @unchecked Sendable {
             inflight.removeAll()
             return already
         }
-        if wasClosed { return }
+        if wasClosed || locked({ forgotten }) { return }
         // Played to the end: nothing to resume.
         if duration > 0, position >= duration * 0.95 {
             store.remove(key: key)
-            RemuxLog.shared.add("resume cache: finished, nothing kept")
+            RemuxLog.shared.add("quick resume: finished, nothing kept")
             return
         }
         if position > 0 { prune(before: position, keepBehind: 0) }
@@ -474,7 +478,7 @@ final class HLSCacheSession: @unchecked Sendable {
         let ahead = (files[HLSPlaylist.stem(of: played)] ?? [:]).keys.filter { $0 >= first }.count
         guard ahead > 0 else {
             store.remove(key: key)
-            RemuxLog.shared.add("resume cache: nothing buffered ahead, nothing kept")
+            RemuxLog.shared.add("quick resume: nothing buffered ahead, nothing kept")
             return
         }
         var saved = locked { entry }
@@ -484,7 +488,7 @@ final class HLSCacheSession: @unchecked Sendable {
         store.update(saved)
         writeManifest()
         store.trimToSize(keeping: key)
-        RemuxLog.shared.add(String(format: "resume cache: kept %ld segments (%.1f MB) from %.0f s; %ld from the saved copy, %ld from the host",
+        RemuxLog.shared.add(String(format: "quick resume: kept %ld segments (%.1f MB) from %.0f s; %ld from the saved copy, %ld from the host",
                                    ahead, Double(saved.bytes) / 1_048_576, position, locked { fromCache }, locked { fromHost }))
     }
 
@@ -569,6 +573,14 @@ final class ResumeCacheService: @unchecked Sendable {
     func discard(_ session: HLSCacheSession) {
         session.discard()
         unregister(session)
+    }
+
+    /// Copies being deleted: whatever is playing them carries on, and saves nothing more.
+    func forget(where match: (String) -> Bool) {
+        lock.lock()
+        let playing = sessions.values.filter { match($0.key) }
+        lock.unlock()
+        for session in playing { session.forget() }
     }
 
     /// App launch: three-day expiry and stray folders.

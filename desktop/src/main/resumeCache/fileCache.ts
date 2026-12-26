@@ -126,6 +126,13 @@ export class FileCacheSession {
   private closed = false
   private last = { t: 0, e: 0, fw: null as number | null }
   private noted = false
+  /** Deleted from Settings while playing: it carries on playing, and saves nothing. */
+  private forgotten = false
+  /**
+   * The byte the video itself is read up to, when something between it and this session reads further ahead (subtitle
+   * reads through the app's download cache). Null: the reads here are the video's own.
+   */
+  private front: number | null = null
   private lastPrune = 0
   private saved: FileMeta | null = null
   private prefetch = { bytes: 0, firstAt: 0, lastAt: 0, done: false }
@@ -277,7 +284,11 @@ export class FileCacheSession {
   }
 
   /** The run to keep: the one being played, else (a short watch) the biggest. */
+  // (With `front` known, the run it lies in is the one being played, whatever else has been read since.)
   private playingRun(): Run | undefined {
+    if (this.front !== null) {
+      for (const r of this.runs.values()) if (this.front >= r.start && this.front <= r.end + RUN_GAP && r.end - r.start > INDEX_MAX) return r
+    }
     if (this.main !== null) return this.runs.get(this.main)
     let best: Run | undefined
     for (const r of this.runs.values()) if (r.start >= HEAD_KEEP && (!best || r.end - r.start > best.end - best.start)) best = r
@@ -373,18 +384,19 @@ export class FileCacheSession {
       })
       if (r.status !== 206) {
         r.body?.cancel().catch(() => {})
-        if (r.status >= 400) this.log(`resume cache: the file answered ${r.status}`)
+        if (r.status >= 400) this.log(`quick resume: the file answered ${r.status}`)
         else this.fail('the server ignores byte ranges')
         return null
       }
       const total = Number(/\/(\d+)\s*$/.exec(r.headers.get('content-range') ?? '')?.[1] ?? NaN)
       if (!Number.isFinite(total) || total <= 0) { r.body?.cancel().catch(() => {}); this.fail('the server didn’t say how big the file is'); return null }
-      if (this.size < 0) { this.size = total; this.type = r.headers.get('content-type') }
+      if (this.size < 0) this.size = total
       else if (total !== this.size) {
         r.body?.cancel().catch(() => {})
         this.fail(`the saved copy isn’t this file (${total} bytes, saved ${this.size})`)
         return null
       }
+      this.type ??= r.headers.get('content-type')
       return r
     } catch {
       return null
@@ -457,7 +469,7 @@ export class FileCacheSession {
     this.headers = headers
     this.wake()
     if (!this.instant || !this.saved) return
-    this.log('resume cache: file found while the saved copy plays')
+    this.log('quick resume: file found while the saved copy plays')
     // The stream carries on where the saved bytes end: it's what the player asks for next. This also measures
     // whether the connection can keep up.
     const from = this.saved.runEnd
@@ -487,9 +499,22 @@ export class FileCacheSession {
   private fail(reason: string) {
     if (this.failure) return
     this.failure = reason
-    this.log(`resume cache: ${reason}`)
+    this.log(`quick resume: ${reason}`)
     for (const p of this.pulls) p.controller.abort()
     this.wake()
+  }
+
+  // MARK: Bytes held elsewhere
+
+  /**
+   * Bytes downloaded before this session (the app's download cache still has them, so they are never asked for
+   * again): copied in, so the saved copy is whole. `index`: the file's header or index.
+   */
+  seed(size: number, start: number, data: Buffer, index: boolean) {
+    if (this.closed || (this.size >= 0 && this.size !== size)) return
+    this.size = size
+    const run = index ? SAVED_INDEX : this.runFor(start, start + data.length - 1)
+    if (this.append(null, start, data, run) && !index) this.delivered(run, start + data.length)
   }
 
   // MARK: Where the viewer is
@@ -498,14 +523,16 @@ export class FileCacheSession {
    * `t`: the playhead; `e`: how far the player (or the converter) has the video; `fw`: bytes held ahead of the
    * playhead, when the player can say (mpv).
    */
-  note(t: number, e: number, fw: number | null = null) {
+  note(t: number, e: number, fw: number | null = null, front: number | null = null) {
     if (!Number.isFinite(t) || t < 0) return
     this.noted = true
+    this.front = front
     this.last = { t, e: Math.max(Number.isFinite(e) ? e : t, t), fw }
     this.lastPosition = t
     const r = this.playingRun()
     if (r && r.end > r.start) {
-      const mark = { e: this.last.e, end: r.end }
+      // `e` is where the video has got to, so it pairs with the video's own byte, not with what others read ahead.
+      const mark = { e: this.last.e, end: front !== null && front > r.start && front < r.end ? front : r.end }
       // A report that went backwards (a seek inside the run) starts the reckoning again.
       if (!r.first || mark.e < r.first.e || mark.end < r.first.end) r.first = mark
       r.latest = mark
@@ -563,15 +590,18 @@ export class FileCacheSession {
 
   // MARK: Leaving
 
+  forget() { this.forgotten = true }
+
   finish(position: number, duration: number) {
     if (this.closed) return
     this.closed = true
     for (const p of this.pulls) p.controller.abort()
     this.wake()
+    if (this.forgotten) return
     // Started from the saved copy and left before anything played (the list failed, another file was picked):
     // what was saved is still good.
     if (this.instant && !this.noted && !this.failure) return
-    if (duration > 0 && position >= duration * 0.95) { this.store.remove(this.key); this.log('resume cache: finished, nothing kept'); return }
+    if (duration > 0 && position >= duration * 0.95) { this.store.remove(this.key); this.log('quick resume: finished, nothing kept'); return }
     if (this.size <= 0 || this.failure) { this.store.remove(this.key); return }
     this.pulls.clear()
     this.prune(position)
@@ -580,7 +610,7 @@ export class FileCacheSession {
     const savedUntil = this.last.e
     if (runEnd < 0 || savedUntil < position + 2) {
       this.store.remove(this.key)
-      this.log('resume cache: nothing buffered ahead, nothing kept')
+      this.log('quick resume: nothing buffered ahead, nothing kept')
       return
     }
     // Mark what each piece is, for next time.
@@ -596,7 +626,7 @@ export class FileCacheSession {
     this.entry = { ...this.entry, position, lastUsed: Date.now(), bytes: folderSize(this.folder) }
     this.store.update(this.entry)
     this.store.trimToSize(this.key)
-    this.log(`resume cache: kept ${(this.entry.bytes / MiB).toFixed(1)} MB of the file, ${Math.round(savedUntil - position)} s ahead of ${Math.round(position)} s`)
+    this.log(`quick resume: kept ${(this.entry.bytes / MiB).toFixed(1)} MB of the file, ${Math.round(savedUntil - position)} s ahead of ${Math.round(position)} s`)
   }
 
   discard() {

@@ -575,10 +575,11 @@ final class VideoPlayerManager {
         self.lastSavedSecond = -1
         self.lastNowPlayingSecond = -1
         setNowPlayingMetadata(title: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+        if let progressId, let mediaTitle { ResumeCacheStore.shared.describe(key: progressId, title: mediaTitle, art: artworkURL) }
         self.isLoading = true
         self.error = nil
         
-        // Through the resume cache: the player talks to the local server, which keeps what it fetches.
+        // Through the quick resume: the player talks to the local server, which keeps what it fetches.
         var startedFile: (id: String, url: URL)?
         var playURL = url
         var assetHeaders = requestHeaders
@@ -593,7 +594,7 @@ final class VideoPlayerManager {
             playURL = local
             assetHeaders = [:]
             assetCookies = []
-            RemuxLog.shared.add("resume cache: keeping \(progressId) as it plays")
+            RemuxLog.shared.add("quick resume: keeping \(progressId) as it plays")
         } else if useResumeCache, let progressId, timelineBase == nil, httpCookies.isEmpty, !ResumeCacheService.looksLikeHLS(url),
                   let started = FileCacheService.shared.beginNow(key: progressId, url: url, headers: requestHeaders, position: startPosition,
                                                                  release: "", player: "direct") {
@@ -604,7 +605,7 @@ final class VideoPlayerManager {
             playURL = started.url
             assetHeaders = [:]
             assetCookies = []
-            RemuxLog.shared.add("resume cache: keeping \(progressId) as it plays (a file)")
+            RemuxLog.shared.add("quick resume: keeping \(progressId) as it plays (a file)")
         }
         let asset = Self.asset(url: playURL, requestHeaders: assetHeaders, httpCookies: assetCookies)
         let item = AVPlayerItem(asset: asset)
@@ -723,6 +724,7 @@ final class VideoPlayerManager {
         lastSavedSecond = -1
         lastNowPlayingSecond = -1
         setNowPlayingMetadata(title: mediaTitle, subtitle: subtitle, artworkURL: artworkURL)
+        if let progressId, let mediaTitle { ResumeCacheStore.shared.describe(key: progressId, title: mediaTitle, art: artworkURL) }
         isLoading = true
         error = nil
         setupAudioSession()
@@ -1435,7 +1437,7 @@ final class VideoPlayerManager {
             session.noteTime(seconds)
             session.checkpoint(position: seconds)
         }
-        // A file read through the resume cache: it needs to know where the viewer is.
+        // A file read through the quick resume: it needs to know where the viewer is.
         if fileCache != nil, seconds > 1 { noteFileCache(seconds) }
         updateCaption(at: seconds)
         tickIntro(seconds)
@@ -1986,7 +1988,7 @@ final class VideoPlayerManager {
                 case .quiet:
                     return
                 case .warn(let text):
-                    RemuxLog.shared.add("resume cache: warned: \(text)")
+                    RemuxLog.shared.add("quick resume: warned: \(text)")
                     self.resumeWarning = text
                     try? await Task.sleep(nanoseconds: 6_000_000_000)
                     if !Task.isCancelled { self.resumeWarning = nil }
@@ -2010,7 +2012,7 @@ final class VideoPlayerManager {
     func startFromResumeCache(progressId: String, startPosition: Double, mediaTitle: String? = nil, subtitle: String? = nil,
                               artworkURL: URL? = nil) -> URL? {
         if let session = ResumeCacheService.shared.instant(key: progressId, position: startPosition), let local = session.entryURL {
-            RemuxLog.shared.add("resume cache: starting \(progressId) from the saved copy at \(Int(startPosition)) s")
+            RemuxLog.shared.add("quick resume: starting \(progressId) from the saved copy at \(Int(startPosition)) s")
             load(url: local, startPosition: startPosition, progressId: progressId, mediaTitle: mediaTitle, subtitle: subtitle,
                  artworkURL: artworkURL, useResumeCache: false)
             cacheSession = session
@@ -2052,7 +2054,7 @@ final class VideoPlayerManager {
         guard cacheSession != nil || fileCache != nil, let direct = directLoad else { return false }
         let started = duration > 0 || currentTime > 0
         let position = started ? livePosition : pendingResumePosition
-        RemuxLog.shared.add("resume cache: \(reason); playing the stream directly from \(Int(position)) s")
+        RemuxLog.shared.add("quick resume: \(reason); playing the stream directly from \(Int(position)) s")
         if let session = cacheSession { ResumeCacheService.shared.discard(session) }
         cacheSession = nil
         if let file = fileCache { FileCacheService.shared.discard(file.id) }

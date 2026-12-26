@@ -77,6 +77,8 @@ export class HlsCacheSession {
   private subtitleStems = new Set<string>()
   private failure: string | null = null
   private closed = false
+  /** Deleted from Settings while playing: it carries on playing, and saves nothing. */
+  private forgotten = false
   private lastPrune = 0
   private lastCheckpoint = 0
   /** Where the viewer last said they were (for saving when the app quits). */
@@ -165,7 +167,7 @@ export class HlsCacheSession {
   attachOrigin(url: string, headers: Record<string, string>) {
     this.origin = url
     this.headers = headers
-    this.log(`resume cache: stream found (${safeHost(url)}) while playing from the saved copy`)
+    this.log(`quick resume: stream found (${safeHost(url)}) while playing from the saved copy`)
     if (!this.instant) return
     // Read the host's playlists now, so a stream that isn't the saved one shows up at once, not at the first miss.
     void (async () => {
@@ -191,7 +193,7 @@ export class HlsCacheSession {
     }
     const result = await task
     if (result) this.fromHost++
-    else if (++this.misses <= 6 && !this.closed) this.log(`resume cache: couldn’t get ${name}`)
+    else if (++this.misses <= 6 && !this.closed) this.log(`quick resume: couldn’t get ${name}`)
     return result
   }
 
@@ -311,7 +313,7 @@ export class HlsCacheSession {
    * playlists) can't carry on and fails so the player starts the stream directly.
    */
   private stale(reason: string) {
-    this.log(`resume cache: the saved copy isn’t this stream (${reason}); dropping it`)
+    this.log(`quick resume: the saved copy isn’t this stream (${reason}); dropping it`)
     // Segments, keys and init segments; the playlists are read fresh and replaced as they are fetched.
     try {
       for (const file of readdirSync(this.folder)) {
@@ -327,7 +329,7 @@ export class HlsCacheSession {
   private fail(reason: string) {
     if (this.failure) return
     this.failure = reason
-    this.log(`resume cache: ${reason}`)
+    this.log(`quick resume: ${reason}`)
   }
 
   // MARK: Downloading
@@ -342,7 +344,7 @@ export class HlsCacheSession {
         if (res.ok) return { data: Buffer.from(await res.arrayBuffer()), type: res.headers.get('content-type') }
         // Not found, forbidden, expired: asking again won't change it.
         if (res.status >= 400 && res.status < 500 && res.status !== 429) {
-          this.log(`resume cache: host answered ${res.status} for ${url.split('/').pop()?.split('?')[0] ?? 'a file'}`)
+          this.log(`quick resume: host answered ${res.status} for ${url.split('/').pop()?.split('?')[0] ?? 'a file'}`)
           return null
         }
         await res.body?.cancel().catch(() => {})
@@ -400,8 +402,10 @@ export class HlsCacheSession {
   }
 
   /** Saves where the viewer is, in case the app is killed before it can close the session. */
+  forget() { this.forgotten = true }
+
   checkpoint(position: number, force = false) {
-    if (this.closed || (!force && Date.now() - this.lastCheckpoint < 15_000)) return
+    if (this.closed || this.forgotten || (!force && Date.now() - this.lastCheckpoint < 15_000)) return
     this.lastCheckpoint = Date.now()
     this.entry = { ...this.entry, position, lastUsed: Date.now() }
     this.store.update(this.entry)
@@ -412,8 +416,9 @@ export class HlsCacheSession {
   finish(position: number, duration: number) {
     if (this.closed) return
     this.closed = true
+    if (this.forgotten) return
     // Played to the end: nothing to resume.
-    if (duration > 0 && position >= duration * 0.95) { this.store.remove(this.key); this.log('resume cache: finished, nothing kept'); return }
+    if (duration > 0 && position >= duration * 0.95) { this.store.remove(this.key); this.log('quick resume: finished, nothing kept'); return }
     if (position > 0) this.prune(position, 0)
     const played = this.manifest.played
     const lengths = played ? this.manifest.durations[played] : undefined
@@ -421,12 +426,12 @@ export class HlsCacheSession {
     const first = segmentAt(Math.max(0, position), lengths)
     const files = this.segmentFiles.get(stemOf(played))
     const ahead = files ? [...files.keys()].filter(n => n >= first).length : 0
-    if (ahead === 0) { this.store.remove(this.key); this.log('resume cache: nothing buffered ahead, nothing kept'); return }
+    if (ahead === 0) { this.store.remove(this.key); this.log('quick resume: nothing buffered ahead, nothing kept'); return }
     this.writeManifest()
     this.entry = { ...this.entry, position, lastUsed: Date.now(), bytes: folderSize(this.folder) }
     this.store.update(this.entry)
     this.store.trimToSize(this.key)
-    this.log(`resume cache: kept ${ahead} segments (${(this.entry.bytes / 1048576).toFixed(1)} MB) from ${Math.round(position)} s; ${this.fromCache} from the saved copy, ${this.fromHost} from the host`)
+    this.log(`quick resume: kept ${ahead} segments (${(this.entry.bytes / 1048576).toFixed(1)} MB) from ${Math.round(position)} s; ${this.fromCache} from the saved copy, ${this.fromHost} from the host`)
   }
 
   /** The saved copy is no good (it failed to play): delete it. */

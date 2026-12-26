@@ -70,7 +70,28 @@ export function registerResumeCache() {
     existingService()?.discard(i)
     forget(i)
   })
-  ipcMain.on('resume:remove', (_e, key: unknown) => { const k = str(key, 200); if (k) resumeStore().remove(k) })
-  ipcMain.on('resume:remove-prefix', (_e, prefix: unknown) => { const p = str(prefix, 200); if (p) resumeStore().removePrefix(p) })
-  ipcMain.on('resume:clear', () => resumeStore().removeAll())
+  ipcMain.on('resume:describe', (_e, key: unknown, title: unknown, art: unknown) => {
+    const k = str(key, 200), t = str(title, 400)
+    if (k && t) resumeStore().describe(k, { title: t, art: str(art, 1000) ?? '' })
+  })
+  ipcMain.handle('resume:list', () => resumeStore().list())
+  // Deleting: whatever is playing it stops saving first, so it doesn't come back when the player closes.
+  ipcMain.handle('resume:delete', (_e, key: unknown) => {
+    const k = str(key, 200)
+    if (k) { existingService()?.forget(x => x === k); resumeStore().delete(k) }
+    return resumeStore().list()
+  })
+  ipcMain.on('resume:remove', (_e, key: unknown) => {
+    const k = str(key, 200)
+    if (k) { existingService()?.forget(x => x === k); resumeStore().delete(k) }
+  })
+  ipcMain.on('resume:remove-prefix', (_e, prefix: unknown) => {
+    const p = str(prefix, 200)
+    if (p) { existingService()?.forget(x => x.startsWith(p)); resumeStore().removePrefix(p) }
+  })
+  ipcMain.handle('resume:clear', () => {
+    existingService()?.forget(() => true)
+    resumeStore().removeAll()
+    return resumeStore().list()
+  })
 }
