@@ -226,6 +226,8 @@ struct RootView: View {
                     CloudAccount.shared.startPolling()
                     Task { await CloudAccount.shared.refreshSession() }
                 case .background:
+                    // Downloads carry on with the app away: iOS is handed a big batch of each.
+                    OfflineStore.shared.appEnteredBackground()
                     DeviceLink.shared.appEnteredBackground()
                     CloudAccount.shared.stopPolling()
                 default: break

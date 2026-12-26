@@ -136,6 +136,12 @@ final class OfflineStore {
     private static let piecesAtOnce = 2
     /// A stream's segments on their way at once.
     private static let segmentsAtOnce = 4
+    /// With the app away, iOS delays every download it is handed more each time it has to wake the app, so it is handed
+    /// a big batch at once instead: this many pieces (512 MB) of a file, and every segment a stream is missing. iOS
+    /// still fetches only a few at a time.
+    private static let piecesInBackground = 64
+    /// The app is away (or iOS launched it in the background for the session's events).
+    @ObservationIgnored private var inBackground = false
     private static let maxActive = 2
     private static let backoff: [UInt64] = [2, 5, 10, 20, 30, 60]
     private static let maxFailures = 8
@@ -263,6 +269,7 @@ final class OfflineStore {
     func start() {
         guard !started else { return }
         started = true
+        inBackground = UIApplication.shared.applicationState == .background
         load()
         session.getAllTasks { tasks in
             let running = tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap { OfflineSessionDelegate.parse($0.taskDescription) }
@@ -287,6 +294,7 @@ final class OfflineStore {
 
     /// The app came back: carry on with anything that was waiting.
     func appBecameActive() {
+        inBackground = false
         guard started else { return }
         for i in items.indices where items[i].state == .waiting { items[i].state = .queued }
         pump()
@@ -636,7 +644,8 @@ final class OfflineStore {
         let have = d.bytes
         if d.total > 0, have >= d.total { finish(id); return }
         var onTheWay = pieces[id] ?? []
-        guard onTheWay.count < Self.piecesAtOnce else { return }
+        let atOnce = inBackground ? Self.piecesInBackground : Self.piecesAtOnce
+        guard onTheWay.count < atOnce else { return }
         do {
             var link = links[id]
             if link == nil || Date().timeIntervalSince(link!.at) > 6 * 24 * 3600 {
@@ -647,7 +656,7 @@ final class OfflineStore {
             onTheWay = pieces[id] ?? []
             let stored = Set(storedPieces(id).keys)
             var start = have
-            while onTheWay.count < Self.piecesAtOnce {
+            while onTheWay.count < atOnce {
                 while onTheWay.contains(start) || stored.contains(start) { start += Self.piece }
                 if current.total > 0, start >= current.total { break }
                 // Until the size is known (the first answer), only one piece goes out.
@@ -823,7 +832,7 @@ final class OfflineStore {
             completed(id)
             return
         }
-        while work.onTheWay.count < Self.segmentsAtOnce, !work.missing.isEmpty {
+        while inBackground || work.onTheWay.count < Self.segmentsAtOnce, !work.missing.isEmpty {
             let ref = work.missing.removeFirst()
             let key = "\(id)/\(ref.name)"
             let task: URLSessionDownloadTask
@@ -940,11 +949,41 @@ final class OfflineStore {
         streams[id] = nil
     }
 
-    /// Stops asking for more. What is on its way still lands and is kept, so nothing that arrived is fetched again.
+    /// The app went away: hand iOS a big batch of every running download, so it carries on without waking the app.
+    func appEnteredBackground() {
+        inBackground = true
+        guard started else { return }
+        for d in items where d.state == .downloading { Task { await next(d.id) } }
+    }
+
+    /// Stops asking for more. What has started arriving still lands and is kept, so nothing that arrived is fetched
+    /// again; what was queued but hasn't started is called off.
     func pause(_ id: String) {
         guard let d = download(id), d.state != .done, d.state != .failed, d.state != .paused else { return }
         set(id, .paused)
+        session.getAllTasks { tasks in
+            var called: [OfflineSessionDelegate.Job] = []
+            for task in tasks where task.countOfBytesReceived == 0 {
+                guard let job = OfflineSessionDelegate.parse(task.taskDescription), job.id == id else { continue }
+                task.cancel()
+                called.append(job)
+            }
+            Task { @MainActor in OfflineStore.shared.calledOff(called) }
+        }
         pump()
+    }
+
+    /// Queued pieces and segments that were cancelled before any of them arrived: they are asked for again on resume.
+    private func calledOff(_ jobs: [OfflineSessionDelegate.Job]) {
+        for job in jobs {
+            arriving[job.id]?[job.slot] = nil
+            switch job {
+            case .piece(let id, _, let start, _): pieces[id]?.remove(start)
+            case .segment(let id, let name):
+                streams[id]?.onTheWay.remove(name)
+                requeue(id, name)
+            }
+        }
     }
 
     /// Carries on with a paused download, or tries a failed one again.
