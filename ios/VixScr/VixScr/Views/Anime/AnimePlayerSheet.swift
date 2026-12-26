@@ -200,7 +200,17 @@ struct AnimePlayerSheet: View {
 
     // MARK: - Actions + meta
 
+    /// Reload and Save, and a full-width Download under them (the episode's stream is saved).
     private var actionRow: some View {
+        VStack(spacing: 10) {
+            reloadAndSave
+            if viewModel.canSaveStream || viewModel.offlineID.flatMap({ OfflineStore.shared.download($0) }) != nil {
+                StreamDownloadButton(id: viewModel.offlineID, enabled: viewModel.canSaveStream) { viewModel.saveStream() }
+            }
+        }
+    }
+
+    private var reloadAndSave: some View {
         let isFav = viewModel.selected.map(viewModel.store.isFavorite) == true
         return HStack(spacing: 10) {
             Button { viewModel.reload() } label: {

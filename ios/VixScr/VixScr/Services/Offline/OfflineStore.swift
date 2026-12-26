@@ -2,17 +2,23 @@ import Foundation
 import Observation
 import UIKit
 
-// Downloads: movies and episodes saved on the phone so they play with no connection. Only Torrentio files (through a
-// Real-Debrid token or a Vela Tunnel) can be downloaded. Mirrors desktop/src/main/offline/downloads.ts.
+// Downloads: movies and episodes saved on the phone so they play with no connection. Mirrors
+// desktop/src/main/offline/downloads.ts.
 //
 // Each download is a folder in Application Support/Downloads (kept out of iCloud backups) with the video under a plain
 // name (FFmpeg's file reader doesn't decode %20), the caption track chosen with it and a picture of the episode; a
 // title's poster and backdrop are in a folder of their own. downloads.json lists them all.
 //
-// The file comes down in 32 MB pieces, one background download task each, so it carries on while the app is away and
-// after it is closed. Each piece is added to the end of the partial file when it arrives. A piece asks for a range
-// of the file, so a new link (the old one expired) simply serves the next piece. Through a tunnel the link is a
-// download link (`?dl=1`): the tunnel checks the password may download, and gives downloads what streams leave.
+// Everything comes down through one background session, so it carries on while the app is away and after it is
+// closed. iOS only hands a background download over once all of it has arrived, so nothing is fetched in big pieces:
+//
+// - A Torrentio file comes down in 8 MB pieces, two at a time, each saved beside the partial file and added to it in
+//   order. Pausing lets the pieces on their way finish (nothing that arrived is thrown away), and a piece that comes
+//   back wrong is dropped on its own and asked for again.
+// - A stream (VixSrc, the anime sites, which have no download links) is saved segment by segment, with the playlists
+//   written under local names (`HLSPlaylist`), so the folder plays as it is. A segment that stops partway carries on
+//   from iOS's resume data; when the stream's signed addresses expire, the stream is found again and only the missing
+//   segments are fetched.
 
 struct OfflineTitle: Codable, Hashable, Sendable {
     var tmdbId: String
@@ -24,14 +30,19 @@ struct OfflineTitle: Codable, Hashable, Sendable {
     var posterPath: String?
     var backdropPath: String?
     var genres: String
+    /// Empty for the anime catalogue (Torrentio needs one; streams don't).
     var imdbId: String
 
     var mediaItem: MediaItem {
         MediaItem(tmdbId: tmdbId, type: type, title: title, description: overview, posterPath: posterPath,
-                  backdropPath: backdropPath, rating: rating, year: year, popularity: 0)
+                  backdropPath: backdropPath, rating: rating, year: year, popularity: 0,
+                  anime: tmdbId.hasPrefix(MediaItem.animeCatalogPrefix) ? true : nil)
     }
-    /// `movie-603` or `tv-1399`: the folder its pictures are in.
-    var key: String { "\(type.rawValue)-\(tmdbId)" }
+    /// `movie-603`, `tv-1399`, `tv-kai-<slug>`: the folder its pictures are in.
+    var key: String {
+        let raw = "\(type.rawValue)-\(tmdbId)".lowercased()
+        return String(raw.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "-" }.prefix(60))
+    }
 }
 
 struct OfflineEpisode: Codable, Hashable, Sendable {
@@ -43,6 +54,20 @@ struct OfflineEpisode: Codable, Hashable, Sendable {
     var stillPath: String?
 }
 
+/// How a server that only streams finds its stream again (its addresses expire).
+enum OfflineStreamRecipe: Codable, Hashable, Sendable {
+    /// A web server's page for the movie or episode, and the stream's name there.
+    case web(server: String, page: URL, name: String)
+    /// An anime site's episode, with the sound and quality chosen.
+    case anime(server: String, base: String, episodeIds: String, audio: String?, quality: String?)
+
+    var server: String {
+        switch self {
+        case .web(let server, _, _), .anime(let server, _, _, _, _): return server
+        }
+    }
+}
+
 /// queued: waiting its turn · downloading · paused (by the viewer) · waiting: for a connection or a retry ·
 /// failed: stopped, with `error` · done: saved, plays with no connection.
 enum OfflineState: String, Codable, Sendable {
@@ -51,7 +76,7 @@ enum OfflineState: String, Codable, Sendable {
 
 struct OfflineDownload: Codable, Identifiable, Hashable, Sendable {
     struct Source: Codable, Hashable, Sendable {
-        /// "1080p · WEB-DL · H.264 · 3.6 GB"
+        /// "1080p · WEB-DL · H.264 · 3.6 GB", or "VixSrc · 1080p" for a stream.
         var name: String
         var release: String
         var hash: String
@@ -71,13 +96,17 @@ struct OfflineDownload: Codable, Identifiable, Hashable, Sendable {
     var caption: Caption?
     var state: OfflineState
     var error: String?
-    /// Bytes on the phone, and the file's size (0 until known).
+    /// Bytes on the phone, and the file's size (0 until known; for a stream, worked out from the segments so far).
     var bytes: Int64
     var total: Int64
     var createdAt: Date
     var completedAt: Date?
-    /// The video's name in its folder: `<uuid>.mkv`.
+    /// The video's name in its folder: `<uuid>.mkv` (a stream: `hls/m.m3u8`).
     var fileName: String
+    /// A saved stream rather than a Torrentio file, and how to find it again.
+    var stream: OfflineStreamRecipe?
+    /// Labels of the subtitle tracks that came with the stream, saved as subs/<n>.vtt.
+    var subtitles: [String]?
 
     var fraction: Double { state == .done ? 1 : total > 0 ? min(1, Double(bytes) / Double(total)) : 0 }
     var isActive: Bool { state == .downloading || state == .queued || state == .waiting }
@@ -99,9 +128,14 @@ final class OfflineStore {
     /// While downloading: bytes a second over the last few seconds, and seconds left at that speed.
     private(set) var speed: [String: Double] = [:]
     private(set) var eta: [String: Double] = [:]
+    /// Bumped when a picture is saved, so what shows it reads it again.
+    private(set) var artVersion = 0
 
-    /// Pieces asked for at once per download.
-    static let piece: Int64 = 32 * 1024 * 1024
+    /// A Torrentio file's pieces, and how many are on their way at once.
+    nonisolated static let piece: Int64 = 8 * 1024 * 1024
+    private static let piecesAtOnce = 2
+    /// A stream's segments on their way at once.
+    private static let segmentsAtOnce = 4
     private static let maxActive = 2
     private static let backoff: [UInt64] = [2, 5, 10, 20, 30, 60]
     private static let maxFailures = 8
@@ -111,25 +145,42 @@ final class OfflineStore {
     @ObservationIgnored private var links: [String: (url: URL, at: Date)] = [:]
     @ObservationIgnored private var failures: [String: Int] = [:]
     @ObservationIgnored private var relinks: [String: Int] = [:]
-    /// Downloads with a piece being fetched right now.
-    @ObservationIgnored private var inFlight: Set<String> = []
-    /// Bytes of the piece in flight that have arrived so far, for the progress shown.
-    @ObservationIgnored private var pieceBytes: [String: Int64] = [:]
+    /// Torrentio pieces on their way, by download: the first byte of each.
+    @ObservationIgnored private var pieces: [String: Set<Int64>] = [:]
+    /// Bytes of the pieces on their way that have arrived so far, for the progress shown.
+    @ObservationIgnored private var arriving: [String: [String: Int64]] = [:]
+    /// A stream being saved: its headers, the files still missing and the ones on their way.
+    @ObservationIgnored private var streams: [String: StreamWork] = [:]
+    /// iOS's resume data for a segment that stopped partway, by download and file name.
+    @ObservationIgnored private var resumeData: [String: Data] = [:]
     @ObservationIgnored private var samples: [String: [(Date, Int64)]] = [:]
     @ObservationIgnored private var pendingCaptions: [String: ExternalSubtitle] = [:]
     @ObservationIgnored private var started = false
     @ObservationIgnored private let session: URLSession
     /// iOS's completion handler for background events, called once they've been handled.
     @ObservationIgnored var backgroundCompletion: (() -> Void)?
-    /// Bumped when a picture is saved, so what shows it reads it again.
-    private(set) var artVersion = 0
+
+    private struct StreamWork {
+        var headers: [String: String]
+        var missing: [HLSPlaylist.Ref]
+        var onTheWay: Set<String> = []
+        var total: Int
+        var done: Int
+        var estimate: Int64
+        /// The server refused an address: the stream is found again before anything more goes out.
+        var replan = false
+    }
+    /// Streams being found again right now (so two don't plan at once).
+    @ObservationIgnored private var planning: Set<String> = []
+    /// Every file of a stream by name, as last planned (to put one back that stopped).
+    @ObservationIgnored private var lastRefs: [String: [String: HLSPlaylist.Ref]] = [:]
 
     private init() {
         let config = URLSessionConfiguration.background(withIdentifier: OfflineSessionDelegate.identifier)
         config.sessionSendsLaunchEvents = true
         config.isDiscretionary = false
         config.allowsCellularAccess = true
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = 6
         session = URLSession(configuration: config, delegate: OfflineSessionDelegate(), delegateQueue: nil)
     }
 
@@ -141,8 +192,14 @@ final class OfflineStore {
     }
     nonisolated static func folder(_ id: String) -> URL { root.appendingPathComponent(id, isDirectory: true) }
     nonisolated static func partURL(id: String, fileName: String) -> URL { folder(id).appendingPathComponent(fileName + ".part") }
-    func videoURL(_ d: OfflineDownload) -> URL { Self.folder(d.id).appendingPathComponent(d.fileName) }
+    /// A piece that arrived before the ones ahead of it: `p<start>.bin`, added to the file once they have.
+    nonisolated static func pieceURL(id: String, start: Int64) -> URL { folder(id).appendingPathComponent("p\(start).bin") }
+    nonisolated static func streamFolder(_ id: String) -> URL { folder(id).appendingPathComponent("hls", isDirectory: true) }
+    func videoURL(_ d: OfflineDownload) -> URL {
+        d.stream != nil ? Self.streamFolder(d.id).appendingPathComponent(HLSPlaylist.masterName) : Self.folder(d.id).appendingPathComponent(d.fileName)
+    }
     func captionURL(_ d: OfflineDownload) -> URL { Self.folder(d.id).appendingPathComponent("caption.vtt") }
+    func subtitleURL(_ d: OfflineDownload, _ n: Int) -> URL { Self.folder(d.id).appendingPathComponent("subs/\(n).vtt") }
     func posterURL(_ t: OfflineTitle) -> URL { Self.folder(t.key).appendingPathComponent("poster.jpg") }
     func backdropURL(_ t: OfflineTitle) -> URL { Self.folder(t.key).appendingPathComponent("backdrop.jpg") }
     func stillURL(_ d: OfflineDownload) -> URL { Self.folder(d.id).appendingPathComponent("still.jpg") }
@@ -159,6 +216,12 @@ final class OfflineStore {
 
     nonisolated static func size(of url: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// Bytes of the files in a folder (a saved stream).
+    nonisolated static func folderSize(_ url: URL) -> Int64 {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return 0 }
+        return names.reduce(0) { $0 + size(of: url.appendingPathComponent($1)) }
     }
 
     static func freeBytes() -> Int64? {
@@ -178,12 +241,18 @@ final class OfflineStore {
         for i in list.indices {
             // What was running when the app was closed carries on.
             if list[i].state == .downloading || list[i].state == .waiting { list[i].state = .queued }
-            if list[i].state == .done, !FileManager.default.fileExists(atPath: videoURL(list[i]).path) {
+            let present = list[i].stream != nil
+                ? FileManager.default.fileExists(atPath: Self.streamFolder(list[i].id).appendingPathComponent("complete").path)
+                : FileManager.default.fileExists(atPath: videoURL(list[i]).path)
+            if list[i].state == .done, !present {
                 list[i].state = .failed
                 list[i].error = "The saved file is missing. Download it again."
                 list[i].bytes = 0
             }
-            if list[i].state != .done { list[i].bytes = Self.size(of: Self.partURL(id: list[i].id, fileName: list[i].fileName)) }
+            if list[i].state != .done {
+                list[i].bytes = list[i].stream != nil ? Self.folderSize(Self.streamFolder(list[i].id))
+                    : Self.size(of: Self.partURL(id: list[i].id, fileName: list[i].fileName))
+            }
         }
         items = list.sorted { $0.createdAt > $1.createdAt }
     }
@@ -196,21 +265,30 @@ final class OfflineStore {
         started = true
         load()
         session.getAllTasks { tasks in
-            let running = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap { OfflineSessionDelegate.parse($0.taskDescription)?.id })
-            Task { @MainActor in
-                OfflineStore.shared.inFlight.formUnion(running)
-                for i in OfflineStore.shared.items.indices where running.contains(OfflineStore.shared.items[i].id) {
-                    OfflineStore.shared.items[i].state = .downloading
-                }
-                OfflineStore.shared.pump()
-            }
+            let running = tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap { OfflineSessionDelegate.parse($0.taskDescription) }
+            Task { @MainActor in OfflineStore.shared.reconnect(running) }
         }
+    }
+
+    private func reconnect(_ running: [OfflineSessionDelegate.Job]) {
+        for job in running {
+            switch job {
+            case .piece(let id, _, let start, _): pieces[id, default: []].insert(start)
+            case .segment(let id, let name):
+                // Kept, so the plan that follows doesn't ask for it again.
+                var work = streams[id] ?? StreamWork(headers: [:], missing: [], total: 0, done: 0, estimate: 0, replan: true)
+                work.onTheWay.insert(name)
+                streams[id] = work
+            }
+            if let i = items.firstIndex(where: { $0.id == job.id }), items[i].state == .queued { items[i].state = .downloading }
+        }
+        pump()
     }
 
     /// The app came back: carry on with anything that was waiting.
     func appBecameActive() {
         guard started else { return }
-        for i in items.indices where items[i].state == .waiting && !inFlight.contains(items[i].id) { items[i].state = .queued }
+        for i in items.indices where items[i].state == .waiting { items[i].state = .queued }
         pump()
     }
 
@@ -251,8 +329,10 @@ final class OfflineStore {
         }
     }
 
-    /// Bytes on the phone, counting the piece arriving now.
-    func shownBytes(_ d: OfflineDownload) -> Int64 { d.state == .done ? d.total : d.bytes + (pieceBytes[d.id] ?? 0) }
+    /// Bytes on the phone, counting the pieces arriving now.
+    func shownBytes(_ d: OfflineDownload) -> Int64 {
+        d.state == .done ? d.total : d.bytes + (arriving[d.id]?.values.reduce(0, +) ?? 0)
+    }
     func shownFraction(_ d: OfflineDownload) -> Double {
         d.state == .done ? 1 : d.total > 0 ? min(1, Double(shownBytes(d)) / Double(d.total)) : 0
     }
@@ -278,19 +358,26 @@ final class OfflineStore {
         return title.key
     }
 
+    /// A download of the same movie or episode from any source: it can't be started twice (a failed one is replaced).
+    private func clearSlot(_ id: String) throws {
+        guard let existing = download(id) else { return }
+        guard existing.state == .failed else {
+            throw UserFacingError(existing.state == .done ? "This is already downloaded." : "This is already downloading.")
+        }
+        removeFiles(id)
+        items.removeAll { $0.id == id }
+    }
+
     /// Starts downloading `source` (a Torrentio file the setup page listed), with `caption` saved alongside.
     @discardableResult
     func start(title: OfflineTitle, episode: OfflineEpisode?, source: Torrentio.Source, caption: ExternalSubtitle?) throws -> OfflineDownload {
         start()
         let id = Self.id(for: title, episode: episode)
-        if let existing = download(id), existing.state != .failed {
-            throw UserFacingError(existing.state == .done ? "This is already downloaded." : "This is already downloading.")
-        }
         guard let hash = source.hash else { throw UserFacingError("This file can’t be downloaded.") }
         if let size = source.sizeBytes, let free = Self.freeBytes(), free < size + Self.spare {
             throw UserFacingError("Not enough space: this needs \(Self.format(size)) and the phone has \(Self.format(free)) free.")
         }
-        if download(id) != nil { removeFiles(id) ; items.removeAll { $0.id == id } }
+        try clearSlot(id)
         let ext = (source.filename as NSString).pathExtension.lowercased()
         let fileName = UUID().uuidString.lowercased() + "." + (["mkv", "mp4", "m4v", "webm", "mov"].contains(ext) ? ext : "mkv")
         let d = OfflineDownload(
@@ -298,20 +385,54 @@ final class OfflineStore {
             source: .init(name: source.name, release: source.release, hash: hash, filename: source.filename, sizeBytes: source.sizeBytes),
             caption: caption.map { .init(label: $0.label, saved: false) },
             state: .queued, error: nil, bytes: 0, total: 0, createdAt: Date(), completedAt: nil, fileName: fileName)
+        add(d, caption: caption, subtitles: [])
+        return d
+    }
+
+    /// Starts saving the stream of a server that only streams (VixSrc, an anime site): `name` is the stream's name
+    /// there; `subtitles`, its own tracks (all saved); `caption`, another track to save with it.
+    @discardableResult
+    func startStream(title: OfflineTitle, episode: OfflineEpisode?, recipe: OfflineStreamRecipe, name: String,
+                     subtitles: [ExternalSubtitle], caption: ExternalSubtitle?) throws -> OfflineDownload {
+        start()
+        let id = Self.id(for: title, episode: episode)
+        try clearSlot(id)
+        let d = OfflineDownload(
+            id: id, title: title, episode: episode,
+            source: .init(name: "\(recipe.server) · \(name)", release: "", hash: "", filename: ""),
+            caption: caption.map { .init(label: $0.label, saved: false) },
+            state: .queued, error: nil, bytes: 0, total: 0, createdAt: Date(), completedAt: nil, fileName: "hls/\(HLSPlaylist.masterName)",
+            stream: recipe, subtitles: subtitles.isEmpty ? nil : subtitles.map(\.label))
+        add(d, caption: caption, subtitles: subtitles)
+        return d
+    }
+
+    private func add(_ d: OfflineDownload, caption: ExternalSubtitle?, subtitles: [ExternalSubtitle]) {
         Self.ensureRoot()
-        try? FileManager.default.createDirectory(at: Self.folder(id), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: Self.folder(d.id), withIntermediateDirectories: true)
         items.insert(d, at: 0)
         save()
         saveArt(d)
-        if let caption { Task { await saveCaption(id, caption) } }
+        if let caption { Task { await saveCaption(d.id, caption) } }
+        if !subtitles.isEmpty {
+            let folder = Self.folder(d.id).appendingPathComponent("subs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (n, track) in subtitles.enumerated() {
+                Task {
+                    guard let text = try? await Self.text(of: track) else { return }
+                    try? text.write(to: folder.appendingPathComponent("\(n).vtt"), atomically: true, encoding: .utf8)
+                }
+            }
+        }
         pump()
-        return d
     }
 
     /// More episodes of a show (Manage): each gets the file closest to the one `base` has (the same torrent first, for
     /// a season pack), and the best-matching caption track when `base` has one.
     func more(base: OfflineDownload, episodes: [OfflineEpisode]) async -> (started: Int, missing: [String]) {
-        guard let token = RealDebrid.token() else { return (0, episodes.map { "S\($0.season) · E\($0.episode)" }) }
+        guard let token = RealDebrid.token(), !base.title.imdbId.isEmpty, base.stream == nil else {
+            return (0, episodes.map { "S\($0.season) · E\($0.episode)" })
+        }
         var started = 0
         var missing: [String] = []
         let pref = SourcePreference(server: "", name: base.source.name, release: base.source.release)
@@ -346,8 +467,10 @@ final class OfflineStore {
             (stillURL(d), d.episode?.stillPath, "w500")
         ]
         for (target, path, size) in jobs {
-            guard let path, path.hasPrefix("/"), !FileManager.default.fileExists(atPath: target.path),
-                  let url = URL(string: "https://image.tmdb.org/t/p/\(size)\(path)") else { continue }
+            guard let path, !FileManager.default.fileExists(atPath: target.path) else { continue }
+            // TMDB's pictures are paths; the anime catalogue's are full addresses.
+            let address = path.hasPrefix("https://") ? path : path.hasPrefix("/") ? "https://image.tmdb.org/t/p/\(size)\(path)" : ""
+            guard let url = URL(string: address) else { continue }
             Task {
                 guard let (data, response) = try? await URLSession.shared.data(from: url),
                       (response as? HTTPURLResponse)?.statusCode == 200 else { return }
@@ -357,17 +480,22 @@ final class OfflineStore {
         }
     }
 
+    private static func text(of track: ExternalSubtitle) async throws -> String {
+        if track.url.scheme == "vela-subdl" { return try await SubDL.text(for: track.url) }
+        if track.url.isFileURL { return try String(contentsOf: track.url, encoding: .utf8) }
+        var request = URLRequest(url: track.url, timeoutInterval: 20)
+        if !track.referer.isEmpty { request.setValue(track.referer, forHTTPHeaderField: "Referer") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UserFacingError("The caption track couldn’t be fetched.") }
+        let text = String(decoding: data, as: UTF8.self)
+        guard text.contains("-->") else { throw UserFacingError("Not subtitles.") }
+        return text
+    }
+
     private func saveCaption(_ id: String, _ caption: ExternalSubtitle) async {
         do {
-            let text: String
-            if caption.url.scheme == "vela-subdl" {
-                text = try await SubDL.text(for: caption.url)
-            } else {
-                let (data, response) = try await URLSession.shared.data(from: caption.url)
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UserFacingError("The caption track couldn’t be fetched.") }
-                text = String(decoding: data, as: UTF8.self)
-            }
-            guard text.contains("-->"), let d = download(id) else { throw UserFacingError("Not subtitles.") }
+            let text = try await Self.text(of: caption)
+            guard let d = download(id) else { return }
             try text.write(to: captionURL(d), atomically: true, encoding: .utf8)
             if let i = items.firstIndex(where: { $0.id == id }) { items[i].caption?.saved = true }
             pendingCaptions[id] = nil
@@ -397,56 +525,15 @@ final class OfflineStore {
             guard free > 0 else { break }
             free -= 1
             set(d.id, .downloading)
-            Task { await self.next(d.id) }
         }
-        // Downloads marked as running with nothing in flight (after a restart).
-        for d in items where d.state == .downloading && !inFlight.contains(d.id) {
+        for d in items where d.state == .downloading {
             Task { await self.next(d.id) }
         }
     }
 
-    /// Asks Torrentio for the same file again, and its link through the tunnel or from Real-Debrid.
-    private func resolve(_ d: OfflineDownload) async throws -> URL {
-        guard let token = RealDebrid.token() else { throw Fatal("Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download.") }
-        if let problem = await Self.downloadProblem() {
-            if RealDebrid.isTunnel, (try? await VelaTunnel.info()) != nil { throw Fatal(problem) }
-            throw UserFacingError(problem)
-        }
-        let files = try await Torrentio.sources(imdbId: d.title.imdbId, season: d.episode?.season, episode: d.episode?.episode, token: token)
-        guard let match = files.first(where: { $0.hash == d.source.hash && $0.filename == d.source.filename }) ?? files.first(where: { $0.hash == d.source.hash }) else {
-            throw Fatal("Real-Debrid no longer has this file. Delete it and download another.")
-        }
-        return try await Torrentio.playableURL(for: match, download: true)
-    }
-
-    /// Requests the next piece of a download that is running.
     private func next(_ id: String) async {
-        guard let d = download(id), d.state == .downloading, !inFlight.contains(id) else { return }
-        inFlight.insert(id)
-        let have = Self.size(of: Self.partURL(id: id, fileName: d.fileName))
-        if d.total > 0, have >= d.total { inFlight.remove(id); finish(id); return }
-        do {
-            var link = links[id]
-            if link == nil || Date().timeIntervalSince(link!.at) > 6 * 24 * 3600 {
-                link = (try await resolve(d), Date())
-                links[id] = link
-            }
-            guard let current = download(id), current.state == .downloading, let url = link?.url else { inFlight.remove(id); return }
-            var end = have + Self.piece - 1
-            if current.total > 0 { end = min(end, current.total - 1) }
-            var request = URLRequest(url: url)
-            request.setValue("bytes=\(have)-\(end)", forHTTPHeaderField: "Range")
-            request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue("download", forHTTPHeaderField: "X-Vela-Purpose")
-            if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
-            let task = session.downloadTask(with: request)
-            task.taskDescription = OfflineSessionDelegate.describe(id: id, fileName: current.fileName, start: have)
-            pieceBytes[id] = 0
-            task.resume()
-        } catch {
-            inFlight.remove(id)
-            failed(id, error)
-        }
+        guard let d = download(id), d.state == .downloading else { return }
+        if d.stream != nil { await nextSegments(id) } else { await nextPieces(id) }
     }
 
     private struct Fatal: LocalizedError {
@@ -472,6 +559,117 @@ final class OfflineStore {
         }
     }
 
+    private func noteProgress(_ id: String) {
+        guard let d = download(id), d.state == .downloading else { return }
+        let now = Date()
+        let shown = shownBytes(d)
+        var list = samples[id] ?? []
+        list.append((now, shown))
+        list.removeAll { now.timeIntervalSince($0.0) > 8 }
+        samples[id] = list
+        if let first = list.first, now.timeIntervalSince(first.0) >= 1 {
+            let rate = Double(shown - first.1) / now.timeIntervalSince(first.0)
+            speed[id] = rate
+            eta[id] = rate > 0 && d.total > 0 ? Double(max(0, d.total - shown)) / rate : nil
+        }
+    }
+
+    // MARK: Torrentio files
+
+    /// Asks Torrentio for the same file again, and its link through the tunnel or from Real-Debrid.
+    private func resolve(_ d: OfflineDownload) async throws -> URL {
+        guard let token = RealDebrid.token() else { throw Fatal("Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download.") }
+        if let problem = await Self.downloadProblem() {
+            if RealDebrid.isTunnel, (try? await VelaTunnel.info()) != nil { throw Fatal(problem) }
+            throw UserFacingError(problem)
+        }
+        let files = try await Torrentio.sources(imdbId: d.title.imdbId, season: d.episode?.season, episode: d.episode?.episode, token: token)
+        guard let match = files.first(where: { $0.hash == d.source.hash && $0.filename == d.source.filename }) ?? files.first(where: { $0.hash == d.source.hash }) else {
+            throw Fatal("Real-Debrid no longer has this file. Delete it and download another.")
+        }
+        return try await Torrentio.playableURL(for: match, download: true)
+    }
+
+    /// The pieces saved beside the file, by their first byte.
+    private func storedPieces(_ id: String) -> [Int64: URL] {
+        let folder = Self.folder(id)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [:] }
+        var out: [Int64: URL] = [:]
+        for name in names where name.hasPrefix("p") && name.hasSuffix(".bin") {
+            if let start = Int64(name.dropFirst().dropLast(4)) { out[start] = folder.appendingPathComponent(name) }
+        }
+        return out
+    }
+
+    /// Adds the pieces that now follow on from the end of the file to it, in order.
+    private func appendPieces(_ id: String) {
+        guard let d = download(id) else { return }
+        let part = Self.partURL(id: id, fileName: d.fileName)
+        var stored = storedPieces(id)
+        var have = Self.size(of: part)
+        while let piece = stored[have] {
+            do {
+                if !FileManager.default.fileExists(atPath: part.path) { FileManager.default.createFile(atPath: part.path, contents: nil) }
+                let out = try FileHandle(forWritingTo: part)
+                defer { try? out.close() }
+                try out.seekToEnd()
+                let input = try FileHandle(forReadingFrom: piece)
+                defer { try? input.close() }
+                while let chunk = try input.read(upToCount: 2 * 1024 * 1024), !chunk.isEmpty { try out.write(contentsOf: chunk) }
+            } catch {
+                set(id, .failed, error: "The phone is full, or the download couldn’t be saved. Free some space, then try again.")
+                return
+            }
+            try? FileManager.default.removeItem(at: piece)
+            stored[have] = nil
+            have = Self.size(of: part)
+        }
+        update(id) { $0.bytes = have }
+        // Pieces saved for the bytes that are now in the file (an old run's leftovers) aren't needed.
+        for (start, url) in stored where start < have { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// Asks for the next pieces of a Torrentio file (two on their way at once).
+    private func nextPieces(_ id: String) async {
+        appendPieces(id)
+        guard let d = download(id), d.state == .downloading else { return }
+        let have = d.bytes
+        if d.total > 0, have >= d.total { finish(id); return }
+        var onTheWay = pieces[id] ?? []
+        guard onTheWay.count < Self.piecesAtOnce else { return }
+        do {
+            var link = links[id]
+            if link == nil || Date().timeIntervalSince(link!.at) > 6 * 24 * 3600 {
+                link = (try await resolve(d), Date())
+                links[id] = link
+            }
+            guard let current = download(id), current.state == .downloading, let url = link?.url else { return }
+            onTheWay = pieces[id] ?? []
+            let stored = Set(storedPieces(id).keys)
+            var start = have
+            while onTheWay.count < Self.piecesAtOnce {
+                while onTheWay.contains(start) || stored.contains(start) { start += Self.piece }
+                if current.total > 0, start >= current.total { break }
+                // Until the size is known (the first answer), only one piece goes out.
+                if current.total == 0, !onTheWay.isEmpty { break }
+                var end = start + Self.piece - 1
+                if current.total > 0 { end = min(end, current.total - 1) }
+                var request = URLRequest(url: url)
+                request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+                request.setValue(StreamURLExtractor.userAgent, forHTTPHeaderField: "User-Agent")
+                request.setValue("download", forHTTPHeaderField: "X-Vela-Purpose")
+                if RealDebrid.isTunnel { request.setValue(DeviceInfo.header(), forHTTPHeaderField: "X-Vela-Device") }
+                let task = session.downloadTask(with: request)
+                task.taskDescription = OfflineSessionDelegate.describe(.piece(id: id, fileName: current.fileName, start: start, end: end))
+                onTheWay.insert(start)
+                pieces[id] = onTheWay
+                task.resume()
+            }
+        } catch {
+            failed(id, error)
+        }
+    }
+
     private func finish(_ id: String) {
         guard let d = download(id) else { return }
         let part = Self.partURL(id: id, fileName: d.fileName)
@@ -482,75 +680,250 @@ final class OfflineStore {
             set(id, .failed, error: "The download couldn’t be saved."); pump(); return
         }
         update(id) { $0.bytes = size; $0.total = size; $0.completedAt = Date() }
-        pieceBytes[id] = nil
+        completed(id)
+    }
+
+    private func completed(_ id: String) {
+        arriving[id] = nil
         failures[id] = nil
         relinks[id] = nil
         links[id] = nil
+        pieces[id] = nil
+        streams[id] = nil
         set(id, .done)
         if let caption = pendingCaptions[id] { Task { await saveCaption(id, caption) } }
         pump()
     }
 
-    // MARK: What the session reports
+    // MARK: Streams (VixSrc, anime)
 
-    func pieceProgress(_ id: String, written: Int64) {
-        guard let d = download(id), d.state == .downloading else { return }
-        pieceBytes[id] = written
-        let now = Date()
-        let shown = d.bytes + written
-        var list = samples[id] ?? []
-        list.append((now, shown))
-        list.removeAll { now.timeIntervalSince($0.0) > 8 }
-        samples[id] = list
-        if let first = list.first, now.timeIntervalSince(first.0) >= 1 {
-            let rate = Double(shown - first.1) / now.timeIntervalSince(first.0)
-            speed[id] = rate
-            eta[id] = rate > 0 && d.total > 0 ? Double(d.total - shown) / rate : nil
+    /// The stream a recipe leads to now: its address and the headers it needs.
+    private static func findStream(_ recipe: OfflineStreamRecipe) async throws -> (url: URL, headers: [String: String]) {
+        switch recipe {
+        case .web(let server, let page, let name):
+            let found = await StreamURLExtractor.resolveStreams(for: page)
+            guard let pick = found.first(where: { $0.name == name }) ?? found.first else { throw UserFacingError("\(server) has no stream for this right now.") }
+            return (pick.url, pick.requestHeaders)
+        case .anime(let server, let base, let ids, let audio, let quality):
+            let found = try await AnimeKaiClient.streams(base: base, episodeIds: ids)
+            let same = found.filter { audio == nil || $0.audio == audio }
+            guard let pick = same.first(where: { $0.quality == quality }) ?? same.first ?? found.first else {
+                throw UserFacingError("\(server) has no stream for this episode right now.")
+            }
+            return (pick.url, pick.requestHeaders)
         }
     }
 
-    enum PieceResult: Sendable {
-        /// Added to the file; `total` is the file's size.
-        case added(total: Int64)
-        /// The whole file came at once (the server ignored the range).
-        case whole(total: Int64)
-        case relink
-        case refused(String)
-        case wrongPart
-        case failed(String)
+    private static func fetchText(_ url: URL, headers: [String: String]) async throws -> String {
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if [401, 403, 404, 410].contains(status) { throw Expired() }
+        guard (200..<300).contains(status) else { throw UserFacingError("The stream answered HTTP \(status).") }
+        return String(decoding: data, as: UTF8.self)
     }
 
-    func pieceFinished(_ id: String, result: PieceResult) {
-        inFlight.remove(id)
-        pieceBytes[id] = nil
+    private struct Expired: Error {}
+
+    /// Segment names FFmpeg's HLS reader accepts; anything else (some hosts disguise segments as pictures) is saved as .ts.
+    private static let segmentExtensions: Set<String> = ["ts", "m4s", "mp4", "m4v", "m4a", "aac", "mp3", "vtt", "webvtt", "key"]
+
+    private static func localName(_ ref: HLSPlaylist.Ref) -> String {
+        guard ref.kind == .segment || ref.kind == .map else { return ref.name }
+        let ext = (ref.name as NSString).pathExtension.lowercased()
+        return segmentExtensions.contains(ext) ? ref.name : (ref.name as NSString).deletingPathExtension + ".ts"
+    }
+
+    /// Reads the stream's playlists and writes them under local names: the master with the best variant (and its sound
+    /// and subtitle renditions), and each media playlist. Returns every file and how big the stream should be.
+    private static func planStream(_ target: (url: URL, headers: [String: String]), into folder: URL) async throws -> (files: [HLSPlaylist.Ref], estimate: Int64) {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let top = HLSPlaylist.parse(try await fetchText(target.url, headers: target.headers), base: target.url, name: HLSPlaylist.masterName)
+        if let why = top.unsupported { throw Fatal("This stream can’t be downloaded (\(why)).") }
+        var media: [(name: String, url: URL)] = []
+        var bandwidth: Int64 = 0
+        if top.isMaster {
+            let score: (String) -> Int64 = { name in
+                let parts = (top.variantInfo[name] ?? "").split(separator: "|", omittingEmptySubsequences: false)
+                let bw = Int64(parts.first ?? "") ?? 0
+                let width = Int64((parts.count > 1 ? parts[1] : "").split(separator: "x").first ?? "") ?? 0
+                return bw + width
+            }
+            guard let best = top.refs.filter({ $0.kind == .playlist && $0.name.hasPrefix("v") }).max(by: { score($0.name) < score($1.name) }) else {
+                throw Fatal("This stream has nothing to download.")
+            }
+            bandwidth = Int64((top.variantInfo[best.name] ?? "").split(separator: "|").first ?? "") ?? 0
+            // The renditions that variant uses: its sound group and its subtitle group.
+            let lines = top.text.components(separatedBy: "\n")
+            let info = lines.indices.first { $0 > 0 && lines[$0] == best.name && lines[$0 - 1].hasPrefix("#EXT-X-STREAM-INF") }.map { lines[$0 - 1] } ?? ""
+            let groups = Set([HLSPlaylist.attribute("AUDIO", in: info), HLSPlaylist.attribute("SUBTITLES", in: info)].compactMap { $0 })
+            var keep: Set<String> = [best.name]
+            for line in lines where line.hasPrefix("#EXT-X-MEDIA:") {
+                if let uri = HLSPlaylist.attribute("URI", in: line), let group = HLSPlaylist.attribute("GROUP-ID", in: line), groups.contains(group) { keep.insert(uri) }
+            }
+            media = top.refs.filter { keep.contains($0.name) }.map { ($0.name, $0.url) }
+            try HLSPlaylist.master(top.text, keeping: best.name, available: { keep.contains($0) })
+                .write(to: folder.appendingPathComponent(HLSPlaylist.masterName), atomically: true, encoding: .utf8)
+        } else {
+            media = [(HLSPlaylist.masterName, target.url)]
+        }
+        var files: [HLSPlaylist.Ref] = []
+        var seconds = 0.0
+        for m in media {
+            let parsed = m.name == HLSPlaylist.masterName && !top.isMaster ? top
+                : HLSPlaylist.parse(try await fetchText(m.url, headers: target.headers), base: m.url, name: m.name)
+            if let why = parsed.unsupported { throw Fatal("This stream can’t be downloaded (\(why)).") }
+            guard parsed.isComplete else { throw Fatal("This is a live stream, which can’t be downloaded.") }
+            var text = parsed.text
+            for ref in parsed.refs where localName(ref) != ref.name { text = text.replacingOccurrences(of: ref.name, with: localName(ref)) }
+            try text.write(to: folder.appendingPathComponent(m.name), atomically: true, encoding: .utf8)
+            files += parsed.refs.map { HLSPlaylist.Ref(name: localName($0), url: $0.url, kind: $0.kind) }
+            seconds = max(seconds, parsed.durations.reduce(0, +))
+        }
+        return (files, bandwidth > 0 ? Int64(Double(bandwidth) / 8 * seconds) : 0)
+    }
+
+    /// Finds the stream (again), writes its playlists, and lists the files it hasn't got.
+    private func planStream(_ id: String) async throws {
+        guard let d = download(id), let recipe = d.stream else { return }
+        let folder = Self.streamFolder(id)
+        let target = try await Self.findStream(recipe)
+        let plan = try await Self.planStream(target, into: folder)
+        let missing = plan.files.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.name).path) }
+        lastRefs[id] = Dictionary(plan.files.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+        // Read after the awaits: what went out meanwhile isn't asked for again.
+        let onTheWay = streams[id]?.onTheWay ?? []
+        streams[id] = StreamWork(headers: target.headers, missing: missing.filter { !onTheWay.contains($0.name) }, onTheWay: onTheWay,
+                                 total: plan.files.count, done: plan.files.count - missing.count, estimate: plan.estimate)
+    }
+
+    private func nextSegments(_ id: String) async {
+        guard let d = download(id), d.state == .downloading, !planning.contains(id) else { return }
+        if streams[id] == nil || streams[id]?.replan == true {
+            planning.insert(id)
+            do {
+                try await planStream(id)
+                planning.remove(id)
+            } catch is Expired {
+                planning.remove(id)
+                failed(id, UserFacingError("The server refused the stream."))
+                return
+            } catch {
+                planning.remove(id)
+                failed(id, error)
+                return
+            }
+        }
+        guard var work = streams[id], let current = download(id), current.state == .downloading else { return }
+        if work.missing.isEmpty && work.onTheWay.isEmpty {
+            try? "\(Date().timeIntervalSince1970)".write(to: Self.streamFolder(id).appendingPathComponent("complete"), atomically: true, encoding: .utf8)
+            let size = Self.folderSize(Self.streamFolder(id))
+            update(id) { $0.bytes = size; $0.total = size; $0.completedAt = Date() }
+            completed(id)
+            return
+        }
+        while work.onTheWay.count < Self.segmentsAtOnce, !work.missing.isEmpty {
+            let ref = work.missing.removeFirst()
+            let key = "\(id)/\(ref.name)"
+            let task: URLSessionDownloadTask
+            if let data = resumeData.removeValue(forKey: key) {
+                // It stopped partway before: carry on from what arrived.
+                task = session.downloadTask(withResumeData: data)
+            } else {
+                var request = URLRequest(url: ref.url)
+                for (k, v) in work.headers { request.setValue(v, forHTTPHeaderField: k) }
+                task = session.downloadTask(with: request)
+            }
+            task.taskDescription = OfflineSessionDelegate.describe(.segment(id: id, name: ref.name))
+            work.onTheWay.insert(ref.name)
+            task.resume()
+        }
+        streams[id] = work
+        // The size shown: what is saved, scaled up from the share of files saved (or the stream's bandwidth).
+        let saved = Self.folderSize(Self.streamFolder(id))
+        update(id) { d in
+            d.bytes = saved
+            d.total = work.done > 0 && work.total > 0 ? max(saved, saved * Int64(work.total) / Int64(work.done)) : work.estimate
+        }
+    }
+
+    // MARK: What the session reports
+
+    func progress(_ job: OfflineSessionDelegate.Job, written: Int64) {
+        arriving[job.id, default: [:]][job.slot] = written
+        noteProgress(job.id)
+    }
+
+    enum TransferResult: Sendable {
+        /// Saved where it belongs; `total` is the file's size (a Torrentio piece).
+        case saved(total: Int64)
+        case relink
+        case refused(String)
+        /// A piece that wasn't the part asked for: only it is dropped.
+        case wrongPart
+        /// The range asked for is past the end of the file.
+        case pastEnd(total: Int64)
+        /// It stopped partway; `resume` carries on from what arrived.
+        case stopped(String, resume: Data?)
+    }
+
+    func finished(_ job: OfflineSessionDelegate.Job, result: TransferResult) {
+        let id = job.id
+        arriving[id]?[job.slot] = nil
+        switch job {
+        case .piece(_, _, let start, _): pieces[id]?.remove(start)
+        case .segment(_, let name):
+            streams[id]?.onTheWay.remove(name)
+            if case .saved = result { streams[id]?.done += 1 }
+        }
         guard let d = download(id) else { return }
-        update(id) { $0.bytes = Self.size(of: Self.partURL(id: id, fileName: d.fileName)) }
         switch result {
-        case .added(let total), .whole(let total):
+        case .saved(let total):
             failures[id] = nil
             relinks[id] = nil
-            if total > 0 { update(id) { $0.total = total } }
+            if case .piece = job, total > 0, d.total != total { update(id) { $0.total = total } }
+            if case .piece = job { appendPieces(id) }
             save()
-            guard let now = download(id) else { return }
-            if now.total > 0 && now.bytes >= now.total { finish(id); return }
-            if now.state == .downloading { Task { await next(id) } }
         case .relink:
             links[id] = nil
-            let count = (relinks[id] ?? 0) + 1
+            // A stream finds its stream again and fetches only what's missing (the refused file among it). Only the
+            // first refusal of a round counts: the others on their way had the same old addresses.
+            let firstOfRound = d.stream == nil || streams[id]?.replan != true
+            if d.stream != nil { streams[id]?.replan = true }
+            let count = (relinks[id] ?? 0) + (firstOfRound ? 1 : 0)
             relinks[id] = count
-            if count > 3 { set(id, .failed, error: "Real-Debrid no longer has this file. Delete it and download another."); pump(); return }
-            if d.state == .downloading { Task { await next(id) } }
+            if count > 5 { set(id, .failed, error: d.stream != nil ? "The server keeps refusing this stream. Try again later." : "Real-Debrid no longer has this file. Delete it and download another."); pump(); return }
         case .refused(let message):
             set(id, .failed, error: message)
             pump()
+            return
         case .wrongPart:
-            // What is on the phone doesn't fit the file: start again.
-            try? FileManager.default.removeItem(at: Self.partURL(id: id, fileName: d.fileName))
-            update(id) { $0.bytes = 0 }
-            failed(id, UserFacingError("Real-Debrid sent the wrong part of the file."))
-        case .failed(let message):
+            if case .segment(_, let name) = job { requeue(id, name) }
+            failed(id, UserFacingError("The server sent the wrong part of the file."))
+            return
+        case .pastEnd(let total):
+            if total > 0, d.total != total { update(id) { $0.total = total } }
+        case .stopped(let message, let data):
+            if case .segment(_, let name) = job {
+                if let data { resumeData["\(id)/\(name)"] = data }
+                requeue(id, name)
+            }
             failed(id, UserFacingError(message))
+            return
         }
+        guard let now = download(id), now.state == .downloading else {
+            // Paused: once the pieces on their way have landed, nothing more goes out.
+            return
+        }
+        Task { await next(id) }
+    }
+
+    /// Puts a segment that stopped back at the front of the stream's list.
+    private func requeue(_ id: String, _ name: String) {
+        guard var work = streams[id], let ref = lastRefs[id]?[name], !work.missing.contains(where: { $0.name == name }) else { return }
+        work.missing.insert(ref, at: 0)
+        streams[id] = work
     }
 
     // MARK: Managing
@@ -562,14 +935,16 @@ final class OfflineStore {
                 done.resume()
             }
         }
-        inFlight.remove(id)
-        pieceBytes[id] = nil
+        pieces[id] = nil
+        arriving[id] = nil
+        streams[id] = nil
     }
 
+    /// Stops asking for more. What is on its way still lands and is kept, so nothing that arrived is fetched again.
     func pause(_ id: String) {
         guard let d = download(id), d.state != .done, d.state != .failed, d.state != .paused else { return }
         set(id, .paused)
-        Task { await cancelTasks(id); pump() }
+        pump()
     }
 
     /// Carries on with a paused download, or tries a failed one again.
@@ -584,6 +959,7 @@ final class OfflineStore {
     private func removeFiles(_ id: String) {
         try? FileManager.default.removeItem(at: Self.folder(id))
         pendingCaptions[id] = nil
+        resumeData = resumeData.filter { !$0.key.hasPrefix("\(id)/") }
     }
 
     func remove(_ id: String) {
@@ -628,75 +1004,117 @@ final class OfflineStore {
     }
 }
 
-/// Receives what the background session does, on its own queue: each piece is added to its partial file here, before
-/// iOS deletes the piece's temporary file, and the store hears how it went.
+/// Receives what the background session does, on its own queue: each piece or segment is moved where it belongs here,
+/// before iOS deletes its temporary file, and the store hears how it went.
 final class OfflineSessionDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let identifier = "com.vela.downloads"
-    static func describe(id: String, fileName: String, start: Int64) -> String { "\(id)|\(fileName)|\(start)" }
-    static func parse(_ text: String?) -> (id: String, fileName: String, start: Int64)? {
-        let parts = (text ?? "").split(separator: "|").map(String.init)
-        guard parts.count == 3, let start = Int64(parts[2]) else { return nil }
-        return (parts[0], parts[1], start)
+
+    enum Job: Sendable {
+        case piece(id: String, fileName: String, start: Int64, end: Int64)
+        case segment(id: String, name: String)
+
+        var id: String {
+            switch self {
+            case .piece(let id, _, _, _), .segment(let id, _): return id
+            }
+        }
+        /// Which of a download's transfers this is.
+        var slot: String {
+            switch self {
+            case .piece(_, _, let start, _): return "p\(start)"
+            case .segment(_, let name): return name
+            }
+        }
     }
 
-    private func report(_ id: String, _ result: OfflineStore.PieceResult) {
-        Task { @MainActor in OfflineStore.shared.pieceFinished(id, result: result) }
+    static func describe(_ job: Job) -> String {
+        switch job {
+        case .piece(let id, let fileName, let start, let end): return "p|\(id)|\(fileName)|\(start)|\(end)"
+        case .segment(let id, let name): return "s|\(id)|\(name)"
+        }
+    }
+
+    static func parse(_ text: String?) -> Job? {
+        let parts = (text ?? "").split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 5, parts[0] == "p", let start = Int64(parts[3]), let end = Int64(parts[4]) {
+            return .piece(id: parts[1], fileName: parts[2], start: start, end: end)
+        }
+        if parts.count == 3, parts[0] == "s" { return .segment(id: parts[1], name: parts[2]) }
+        return nil
+    }
+
+    private func report(_ job: Job, _ result: OfflineStore.TransferResult) {
+        Task { @MainActor in OfflineStore.shared.finished(job, result: result) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let piece = Self.parse(downloadTask.taskDescription) else { return }
-        Task { @MainActor in OfflineStore.shared.pieceProgress(piece.id, written: totalBytesWritten) }
+        guard let job = Self.parse(downloadTask.taskDescription) else { return }
+        Task { @MainActor in OfflineStore.shared.progress(job, written: totalBytesWritten) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let piece = Self.parse(downloadTask.taskDescription) else { return }
+        guard let job = Self.parse(downloadTask.taskDescription) else { return }
         let http = downloadTask.response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
-        let part = OfflineStore.partURL(id: piece.id, fileName: piece.fileName)
-        switch status {
-        case 206:
-            let range = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
-            let numbers = range.replacingOccurrences(of: "bytes ", with: "").split(whereSeparator: { $0 == "-" || $0 == "/" }).compactMap { Int64($0) }
-            let have = OfflineStore.size(of: part)
-            guard numbers.count == 3, numbers[0] == piece.start, have == piece.start else { report(piece.id, .wrongPart); return }
-            do {
-                if !FileManager.default.fileExists(atPath: part.path) { FileManager.default.createFile(atPath: part.path, contents: nil) }
-                let out = try FileHandle(forWritingTo: part)
-                defer { try? out.close() }
-                try out.seekToEnd()
-                let input = try FileHandle(forReadingFrom: location)
-                defer { try? input.close() }
-                while let chunk = try input.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty { try out.write(contentsOf: chunk) }
-                report(piece.id, .added(total: numbers[2]))
-            } catch {
-                report(piece.id, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
+        let fm = FileManager.default
+        switch job {
+        case .piece(let id, _, let start, let end):
+            switch status {
+            case 206:
+                let range = http?.value(forHTTPHeaderField: "Content-Range") ?? ""
+                let numbers = range.replacingOccurrences(of: "bytes ", with: "").split(whereSeparator: { $0 == "-" || $0 == "/" }).compactMap { Int64($0) }
+                // Only exactly the part asked for (or less, at the end of the file) is kept.
+                guard numbers.count == 3, numbers[0] == start, numbers[1] <= end, OfflineStore.size(of: location) == numbers[1] - start + 1 else {
+                    report(job, .wrongPart); return
+                }
+                let target = OfflineStore.pieceURL(id: id, start: start)
+                try? fm.removeItem(at: target)
+                do { try fm.moveItem(at: location, to: target); report(job, .saved(total: numbers[2])) } catch {
+                    report(job, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
+                }
+            case 200 where start == 0:
+                // The whole file at once (a server that ignored the range): it is the first and only piece.
+                let target = OfflineStore.pieceURL(id: id, start: 0)
+                try? fm.removeItem(at: target)
+                let size = OfflineStore.size(of: location)
+                do { try fm.moveItem(at: location, to: target); report(job, .saved(total: size)) } catch { report(job, .refused("The download couldn’t be saved.")) }
+            case 200:
+                report(job, .wrongPart)
+            case 404, 410:
+                report(job, .relink)
+            case 401, 403:
+                let message = (try? Data(contentsOf: location)).flatMap(VelaTunnel.message(in:)) ?? "Real-Debrid refused this file."
+                report(job, .refused(message))
+            case 416:
+                let total = Int64((http?.value(forHTTPHeaderField: "Content-Range") ?? "").split(separator: "/").last ?? "") ?? 0
+                report(job, .pastEnd(total: total))
+            default:
+                report(job, .stopped("Real-Debrid returned HTTP \(status).", resume: nil))
             }
-        case 200:
-            // The whole file (a server that ignored the range): it replaces what was there.
-            guard piece.start == 0 else { report(piece.id, .wrongPart); return }
-            try? FileManager.default.removeItem(at: part)
-            do {
-                try FileManager.default.moveItem(at: location, to: part)
-                report(piece.id, .whole(total: OfflineStore.size(of: part)))
-            } catch { report(piece.id, .failed("The download couldn’t be saved.")) }
-        case 404, 410:
-            report(piece.id, .relink)
-        case 401, 403:
-            let message = (try? Data(contentsOf: location)).flatMap(VelaTunnel.message(in:)) ?? "Real-Debrid refused this file."
-            report(piece.id, .refused(message))
-        case 416:
-            report(piece.id, .wrongPart)
-        default:
-            report(piece.id, .failed("Real-Debrid returned HTTP \(status)."))
+        case .segment(let id, let name):
+            switch status {
+            case 200, 206:
+                let target = OfflineStore.streamFolder(id).appendingPathComponent(name)
+                try? fm.createDirectory(at: OfflineStore.streamFolder(id), withIntermediateDirectories: true)
+                try? fm.removeItem(at: target)
+                do { try fm.moveItem(at: location, to: target); report(job, .saved(total: 0)) } catch {
+                    report(job, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
+                }
+            case 401, 403, 404, 410:
+                report(job, .relink)
+            default:
+                report(job, .stopped("The stream answered HTTP \(status).", resume: nil))
+            }
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error, let piece = Self.parse(task.taskDescription) else { return }
-        // Cancelled by the app (pause, delete): nothing to report.
+        guard let error, let job = Self.parse(task.taskDescription) else { return }
+        // Cancelled by the app (a deleted download): nothing to report.
         if (error as? URLError)?.code == .cancelled { return }
-        report(piece.id, .failed(error.localizedDescription))
+        let resume = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        report(job, .stopped(error.localizedDescription, resume: resume))
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
