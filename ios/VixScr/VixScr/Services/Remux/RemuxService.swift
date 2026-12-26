@@ -88,6 +88,14 @@ final class RemuxService: @unchecked Sendable {
         return playing?.madeUntil(t)
     }
 
+    /// How many seconds ahead the stream being played can be read without its converter dropping unread segments.
+    func playbackAffordableSeconds() -> Double? {
+        lock.lock()
+        let playing = sessions.values.first { $0.role == .playback }?.session
+        lock.unlock()
+        return playing?.affordableSeconds()
+    }
+
     /// The viewer seeked to `seconds` in the stream being played (not the recorder's or the scanner's).
     func noteSeek(_ seconds: Double) {
         lock.lock()

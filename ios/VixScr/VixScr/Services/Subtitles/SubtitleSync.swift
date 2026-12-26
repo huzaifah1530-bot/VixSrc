@@ -76,6 +76,12 @@ final class SubtitleSync {
 
     /// No more listening will be planned.
     var isFinished: Bool { stopped || (pairs.count >= Self.maxPairs && !needsSound) }
+    /// Where the minutes still to be heard where the viewer is end (seconds), while there are some: the sound reader
+    /// reads that far ahead, so they're heard as soon as they're downloaded rather than as playback reaches them.
+    var listenUntil: Double? {
+        guard needsSound, let pair = current else { return nil }
+        return pair.filter { heard[$0] == nil }.map { $0 + Self.windowSeconds }.max()
+    }
 
     func stop() { stopped = true }
 

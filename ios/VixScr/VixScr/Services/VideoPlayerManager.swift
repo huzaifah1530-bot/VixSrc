@@ -131,6 +131,8 @@ final class VideoPlayerManager {
     @ObservationIgnored private var externalCuesAsDownloaded: [SubtitleCue] = []
     @ObservationIgnored private var subtitleSyncTask: Task<Void, Never>?
     @ObservationIgnored private var syncFeedListener: UUID?
+    /// The sync made the sound reader read further ahead than usual (see `updateSyncLookahead`).
+    @ObservationIgnored private var syncRaisedLookahead = false
     @ObservationIgnored private var autoCaptionEngine: AutoCaptionEngine?
     @ObservationIgnored private var restoreGeneratedOnForeground = false
     @ObservationIgnored private var generatedToRestore: (locale: String, translated: Bool)?
@@ -462,6 +464,25 @@ final class VideoPlayerManager {
             audioFeed?.stopListening(id)
             syncFeedListener = nil
         }
+        updateSyncLookahead(wanted ? sync?.listenUntil : nil)
+    }
+
+    /// The sound reader normally stays 45 s ahead, so the two minutes the sync listens to would only be heard as
+    /// playback reaches them (more than a minute). While they're still to be heard it reads to their end instead, as
+    /// far as the converter can hold, so the timing comes as soon as they're downloaded. Those are the minutes watched
+    /// next: watched on, nothing more is downloaded in all.
+    private func updateSyncLookahead(_ until: Double?) {
+        guard let feed = audioFeed else { return }
+        let base = HLSAudioFeed.defaultLookahead
+        guard let until, streamTimelineBase != nil else {
+            if syncRaisedLookahead { feed.lookahead = base; syncRaisedLookahead = false }
+            return
+        }
+        // Unknown bitrate (nothing made yet): stay at the usual lead until it is.
+        let cap = RemuxService.shared.playbackAffordableSeconds() ?? base
+        let lead = min(max(base, until - livePosition + 5), max(base, cap))
+        if feed.lookahead != lead { feed.lookahead = lead }
+        syncRaisedLookahead = lead > base
     }
 
     private func stopSubtitleSync() {
@@ -471,6 +492,7 @@ final class VideoPlayerManager {
         subtitleSync = nil
         if let id = syncFeedListener { audioFeed?.stopListening(id) }
         syncFeedListener = nil
+        updateSyncLookahead(nil)
         externalCuesAsDownloaded = []
         captionSync = nil
     }

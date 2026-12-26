@@ -15,7 +15,8 @@ final class HLSAudioFeed {
 
     private(set) var state: State = .starting
     /// Long enough that captions are always transcribed before they play.
-    var lookahead: Double = 45
+    nonisolated static let defaultLookahead: Double = 45
+    var lookahead: Double = HLSAudioFeed.defaultLookahead
 
     private let reader: HLSStreamReader
     private let playbackTime: () -> Double

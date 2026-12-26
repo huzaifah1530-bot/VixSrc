@@ -667,6 +667,23 @@ final class RemuxSession: @unchecked Sendable {
         cond.unlock()
         return n > 0 ? max(t, segments[n - 1].end) : t
     }
+    /// Seconds of video that fit in most of the budget for what is still to be read, at the bitrate of the segments
+    /// made so far: how far ahead a reader can go without the session having to drop segments nobody has read (which
+    /// would be downloaded again). Nil until a segment has been made.
+    func affordableSeconds() -> Double? {
+        let segments = plan.segments
+        cond.lock()
+        var bytes = 0
+        var seconds = 0.0
+        for (n, data) in ready where segments.indices.contains(n) {
+            bytes += data.count
+            seconds += segments[n].end - segments[n].start
+        }
+        let budget = budgetBytes
+        cond.unlock()
+        guard bytes > 0, seconds > 1 else { return nil }
+        return Double(budget) * 0.8 / (Double(bytes) / seconds)
+    }
 
     /// HEVC: the init segment, available once the first segment has been made.
     func initSegment(completion: @escaping @Sendable (Data?) -> Void) {
