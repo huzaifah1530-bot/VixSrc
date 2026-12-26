@@ -73,7 +73,9 @@ struct PlayerSheet: View {
         }
         .task(id: viewModel.isOnTorrentio) {
             guard viewModel.isOnTorrentio, RealDebrid.token() != nil else { downloadAllowed = false; return }
-            downloadAllowed = !RealDebrid.isTunnel || ((try? await VelaTunnel.info())?.allowDownloads ?? true)
+            guard RealDebrid.isTunnel else { downloadAllowed = true; return }
+            let info = try? await VelaTunnel.info()
+            downloadAllowed = info?.allowDownloads ?? true
         }
         // Link prompts must come from the front-most presentation.
         .deviceLinkPrompts()
