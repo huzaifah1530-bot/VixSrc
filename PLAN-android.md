@@ -243,12 +243,29 @@ Two ways to get them:
 
 Two things can't be copied exactly:
 
-- **SF Pro and SF Symbols.** Apple's licences allow them only on Apple platforms. Use Inter (an open font close to SF Pro) and redraw the SF Symbols the iOS app uses from an open icon set in the same line weight, extending `components/Icon.tsx`.
+- **SF Pro and SF Symbols.** Apple's licences allow them only on Apple platforms. Inter is the closest open font, but left at its defaults it is also the most common "nobody picked a font" tell (see the research below). So it is set up to behave like SF Pro rather than like Inter: the optical-size axis switches to the Display cut at 20 pt and above, as SF Pro does; letter spacing follows Apple's size-by-size tracking table instead of Inter's; and times and progress use tabular figures, as iOS does. The SF Symbols the iOS app uses are redrawn from an open icon set in the same line weight, extending `components/Icon.tsx`.
 - **iOS's rubber-band scrolling.** The WebView has Android's stretch at the ends of a scroll. Keep it: faking rubber-banding in JavaScript costs frames and feels worse than either.
 
-### What makes a WebView app look cheap, and how the port avoids it
+### Research: what makes the port look vibecoded, cheap, flat or lifeless
 
-`DESIGN.md` covers what makes the UI itself look generated. A WebView app has a second set of tells that come from the platform layer: a grey flash on every tap, hover states that stick after a tap, a long press that selects a button's label, a white flash at launch, content under the status bar or bars that jump when insets arrive late, the system back gesture leaving the app from a sheet, the page stretching behind a sheet, and a font that isn't the one the design was made with ([Emil Kowalski, mobile-native](https://github.com/emilkowalski/skills/blob/main/skills/mobile-native/SKILL.md)). Each has a fix in this plan:
+`AGENTS.md` asks for this research before UI work. It was done for this plan in December 2026, on top of what `DESIGN.md` already cites. The port can look cheap in three separate ways, and each needs its own defence.
+
+**1. The UI looks generated.** The tells people name most often are: stock component defaults left untouched, purple or indigo accents, gradients (worst on text), decorative glow on dark backgrounds, emoji standing in for icons, one large radius and pill buttons on everything, a default font (Inter, Geist and Roboto now, plus Instrument Serif or Fraunces for the "tasteful" look), motion on every element, everything boxed in cards inside cards, and loose layout: text running out of its box, spacing with no system, edges that nearly line up ([vibecoded-design-tells](https://github.com/JCarterJohnson/vibecoded-design-tells/blob/main/skill/references/tells.md), from about 3.2 million Reddit posts; [Fountain Institute](https://www.thefountaininstitute.com/blog/signs-vibe-coded-ui)). The screens people forget to design also give it away: blank empty states, a spinner instead of the shape of what's coming, buttons that change between screens, and taps that show no response ([Wednesday](https://www.wednesday.is/articles/what-makes-an-app-look-vibe-coded/)).
+
+For Vela, `DESIGN.md` already bans most of these. The port adds three rules:
+
+- **Inter has to be chosen, not defaulted to.** It is the SF Pro stand-in only because it is the closest open font, and it is set up as SF Pro is (see "Two things can't be copied exactly"). Roboto, the WebView's fallback, must never show.
+- **Pill shapes come only from iOS.** `DESIGN.md` bans pill buttons. iOS 26 draws its own tab bar and glass buttons as capsules, so the phone layout uses capsules exactly where the iPhone app gets them from the system (14 `Capsule()` uses in `ios/…/Views`) and nowhere else.
+- **Every state is designed.** Each phone screen copies the iOS view's loading, empty and error states along with its normal one, and the desktop layout keeps its skeletons. A screen isn't done until all its states have a side-by-side screenshot.
+
+**2. It looks flat or lifeless.** Taking out the decoration can leave grey boxes on black, which is its own tell (`DESIGN.md`, "Depth and life"). The phone layout gets its life where the iOS app does. Each page takes its tint from its picture (`AmbientWash`). The banner runs under the large title and blurs there. Surfaces are tonal layers with a lit edge. A sheet shrinks and dims the page behind it, which gives a sense of depth that a plain dimmed backdrop doesn't ([gameanimation.info](https://gameanimation.info/en/archives/5470)). Presses respond with movement and haptics. None of this is extra decoration: each piece is copied from a named iOS file.
+
+**3. It looks like a website, or like a fake iPhone.** A WebView app has tells from the platform layer: a grey flash on every tap, hover states that stick, a long press that selects a button's label, a white flash at launch, bars that jump when insets arrive late, and back leaving the app from a sheet ([Emil Kowalski, mobile-native](https://github.com/emilkowalski/skills/blob/main/skills/mobile-native/SKILL.md)). An iOS look on Android adds an uncanny-valley risk. Copying the look without the behaviour gives an app that looks native but whose details are slightly off. People notice the details: touch momentum, how fast a sheet follows the finger, dialogs, the keyboard ([lobste.rs discussion](https://lobste.rs/~ssokolow/threads)). So:
+
+- **Copy behaviour as well as pictures.** Durations, spring curves, the drag distance and speed that close a sheet, where the large title starts to shrink and the delay before a long-press menu are measured from iOS simulator recordings, frame by frame, and written into the phone tokens. They are not guessed.
+- **Android keeps what Android owns.** The system back gesture, the keyboard, the share sheet, permission prompts, notifications, the splash screen and the scroll stretch stay Android's. Faking those is the uncanny part, and Android users' hands expect them.
+
+The platform tells and their fixes:
 
 | Tell | Fix |
 | --- | --- |
@@ -260,7 +277,7 @@ Two things can't be copied exactly:
 | Pull-to-refresh or the page moving behind a sheet | `overscroll-behavior: none` on the root, `contain` on sheets and lists |
 | Back gesture closes the app from a sheet | Back closes the top layer first (see "Back") |
 | Animating `top`/`height`, dropped frames | Only `transform` and `opacity` animate; posters use the TMDB size they're shown at (`w342` on phones) |
-| Wrong font | Selawik in the desktop layout, Inter in the phone layout, both bundled |
+| Wrong font, or Roboto showing through | Selawik in the desktop layout, Inter set up as SF Pro in the phone layout, both bundled, so the fallback is never reached |
 | Emulator-only testing | Every phase ends with a check on real phones, including the low-end one |
 
 ### Back
@@ -332,7 +349,9 @@ Each phase ends with something that can be installed and checked on a real devic
 ## Testing
 
 - **Desktop look must not change.** A Playwright harness (the renderer plus a mocked `window.vela`, like the uncommitted one in `C:\VixScr\.artifacts\uitest`) takes screenshots at 1920 × 1080 and 1280 × 800 before the first renderer change. Every later commit is compared against them pixel by pixel, in both the Electron build and the Android build at those sizes (where only the font may differ).
-- **Phone look.** The same harness at 390 × 844 and 844 × 390, next to iOS simulator screenshots of the same screens with the same mocked data.
+- **Phone look.** The same harness at 390 × 844 and 844 × 390, next to iOS simulator screenshots of the same screens with the same mocked data, in every state (loading, empty, error, normal).
+- **Real content lengths.** The mocked data includes the long cases: a 60-character show name, a long episode title, a title with no logo or backdrop, non-Latin names, and 200% font size. Text must wrap or truncate where iOS does, never run out of its box.
+- **Motion.** Screen recordings of the same gestures (push, pop, sheet open and drag-to-close, large title collapse, long-press menu) on the iOS simulator and the Android build, compared frame by frame for duration and curve.
 - **Touch.** Playwright with `hasTouch` and `isMobile` for taps, long presses and swipes, then a pass on real hardware each phase, since hover, tap delay, insets and the keyboard don't behave the same in emulation.
 - **Host contract.** The Android host is typed as `VelaApi`, so a missing call fails `tsc`. A small test calls every method against fake plugins.
 - **Core logic.** The existing `desktop/scripts/*-test.ts` run against `desktop/src/core`, in both CI workflows.
