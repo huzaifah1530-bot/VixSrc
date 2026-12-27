@@ -63,12 +63,12 @@ final class AnimeViewModel {
 
     var displayedRows: [MediaRow] {
         if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-            return [MediaRow(title: "Search results", subtitle: "From \(store.animeServers.first?.name ?? "anime server")", items: searchItems)]
+            return [MediaRow(title: "Search results", subtitle: "", items: searchItems)]
         }
         var rows = homeRows
         let recents = store.animeRecents
         if !recents.isEmpty {
-            rows.insert(MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents), at: 0)
+            rows.insert(MediaRow(title: "Continue watching", subtitle: "", items: recents), at: 0)
         }
         return rows.filter { !$0.items.isEmpty }
     }
@@ -89,14 +89,14 @@ final class AnimeViewModel {
         let (v, u, t, a) = await (viewed, updated, top, added)
 
         homeRows = [
-            MediaRow(title: "Most viewed", subtitle: "Popular on \(store.animeServers.first?.name ?? "AnimeKai")", items: (v ?? []).map { MediaItem.anime($0) }),
-            MediaRow(title: "New episodes", subtitle: "Latest updated", items: (u ?? []).map { MediaItem.anime($0) }),
-            MediaRow(title: "Top rated", subtitle: "Highest scores", items: (t ?? []).map { MediaItem.anime($0) }),
-            MediaRow(title: "Newly added", subtitle: "Just arrived", items: (a ?? []).map { MediaItem.anime($0) }),
+            MediaRow(title: "Most viewed", subtitle: "", items: (v ?? []).map { MediaItem.anime($0) }),
+            MediaRow(title: "New episodes", subtitle: "", items: (u ?? []).map { MediaItem.anime($0) }),
+            MediaRow(title: "Top rated", subtitle: "", items: (t ?? []).map { MediaItem.anime($0) }),
+            MediaRow(title: "Newly added", subtitle: "", items: (a ?? []).map { MediaItem.anime($0) }),
         ].filter { !$0.items.isEmpty }
 
         if homeRows.isEmpty {
-            homeErrorMessage = "Couldn't reach \(store.animeServers.first?.name ?? "the anime server"). Check your connection or try another anime server in Settings."
+            homeErrorMessage = "Couldn’t reach \(store.animeServers.first?.name ?? "the anime server"). Check your connection or try another anime server in Settings."
         } else {
             homeLoaded = true
             if hero == nil, let first = homeRows.first?.items.first {
@@ -231,11 +231,11 @@ final class AnimeViewModel {
                 }
                 if confirmFallback, exact == nil, let resumeEpisode {
                     let proceed = await PartySession.shared.confirmLeave(
-                        "\(server.name) doesn't have episode \(resumeEpisode). Playing episode \(target.number)",
+                        "\(server.name) doesn’t have episode \(resumeEpisode). Playing episode \(target.number)",
                         mediaKey: self.partyKey(for: target))
                     guard !Task.isCancelled, self.currentServerIndex == index else { return }
                     guard proceed else {
-                        self.statusMessage = "Episode \(resumeEpisode) isn't on \(server.name)"
+                        self.statusMessage = "Episode \(resumeEpisode) isn’t on \(server.name)"
                         return
                     }
                 }
@@ -343,7 +343,7 @@ final class AnimeViewModel {
             guard let self, !Task.isCancelled, self.currentServerIndex == index else { return }
             guard let slug else {
                 self.isLoadingDetails = false
-                self.detailsErrorMessage = "Couldn't find this title on \(server.name)"
+                self.detailsErrorMessage = "Couldn’t find this title on \(server.name)"
                 self.statusMessage = self.detailsErrorMessage
                 return
             }
@@ -518,6 +518,11 @@ final class AnimeViewModel {
         if let episode = selectedEpisode { selectEpisode(episode) } else { loadDetails(resumeEpisode: nil) }
     }
 
+    /// Try Again on an error: the same episode again, asking a watch party viewer first like any other pick.
+    func retry() {
+        if let episode = selectedEpisode { chooseEpisode(episode, action: "Trying again") } else { loadDetails(resumeEpisode: nil) }
+    }
+
     private func resetPlayback() {
         resolutionTask?.cancel()
         rejectedURLs.removeAll()
@@ -668,7 +673,7 @@ final class AnimeViewModel {
 
     private var nowPlayingSubtitle: String? {
         guard let episode = selectedEpisode else { return nil }
-        return episode.title == "Episode \(episode.number)" ? "Episode \(episode.number)" : "E\(episode.number) — \(episode.title)"
+        return episode.title == "Episode \(episode.number)" ? "Episode \(episode.number)" : "Episode \(episode.number) · \(episode.title)"
     }
 
     // MARK: - Misc

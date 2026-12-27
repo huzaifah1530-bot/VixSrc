@@ -228,9 +228,10 @@ final class DeviceLink {
             return "Vela needs Local Network access. Turn it on in Settings › Privacy & Security › Local Network."
         }
         if case .dns(let code) = error, code == -65555 /* kDNSServiceErr_NoAuth */ {
-            return "Automatic discovery isn't available in this install (common when running inside LiveContainer). Scan the code on your computer instead."
+            return "Vela can’t look for computers in this install. Scan the code on your computer instead."
         }
-        return "Couldn't search the network: \(error.localizedDescription)"
+        // The sentence first; the system's own words after it go in Copy Details (see LinkMessage).
+        return "Couldn’t search your network. Choose Scan Code instead.\n\(error.localizedDescription)"
     }
 
     private func updateDiscovered(_ results: Set<NWBrowser.Result>) {
@@ -295,7 +296,7 @@ final class DeviceLink {
 
     private func open(desk: PairedDesktop, auto: Bool, code: Data?) {
         guard let endpoint = endpoint(for: desk) else {
-            fail("Couldn't find \(desk.name) on this network. Make sure Vela is open on it and both devices are on the same Wi-Fi.")
+            fail("Couldn’t find \(desk.name). Check that Vela is open on it and both are on the same Wi-Fi.")
             return
         }
         start(endpoint: endpoint, mode: .hello(desk: desk, auto: auto, code: code))
@@ -344,7 +345,7 @@ final class DeviceLink {
         connectTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard let self, !Task.isCancelled, self.generation == gen, !self.isConnected else { return }
-            self.closed(reason: "Connection timed out. Guest Wi-Fi may block devices from reaching each other.")
+            self.closed(reason: "Connection timed out (guest Wi-Fi can keep devices apart)")
         }
     }
 
@@ -402,7 +403,7 @@ final class DeviceLink {
     private func received(_ data: Data) {
         lastReceived = Date()
         let frames: [Data]
-        do { frames = try reader.push(data) } catch { closed(reason: "Bad data from the computer"); return }
+        do { frames = try reader.push(data) } catch { closed(reason: "Unreadable data from the computer"); return }
         for frame in frames {
             do {
                 if cipher != nil {
@@ -451,15 +452,15 @@ final class DeviceLink {
             case "unpaired":
                 if code == nil && paired.contains(where: { $0.deskId == desk.deskId }) {
                     removePair(desk.deskId)
-                    fail("\(desk.name) no longer recognises this iPhone. Scan its code to pair again.")
+                    fail("\(desk.name) no longer knows this iPhone. Scan its code to pair again.")
                 } else {
-                    fail("Show the pairing code on \(desk.name) first (Connect iPhone), then scan it.")
+                    fail("Choose Connect an iPhone on \(desk.name), then scan the code.")
                 }
-            case "bad-proof": fail("That code didn't match. Show a new code on \(desk.name) and scan it again.")
+            case "bad-proof": fail("That code didn’t match. Show a new code on \(desk.name) and scan it again.")
             case "code-expired": fail("That code has expired. Show a new code on \(desk.name).")
             case "auto-disabled": phase = .idle
             case "wrong-desktop": fail("A different computer answered. Try again.")
-            default: fail("\(desk.name) refused the connection (\(reason)).")
+            default: fail("\(desk.name) didn’t accept the connection. Try again.\n\(reason)")
             }
         default:
             closed(reason: "Unexpected reply from the computer")
@@ -484,7 +485,8 @@ final class DeviceLink {
         case "ack":
             if let id = msg["id"] as? String { pending[id] = nil; pendingCount = pending.count }
             if msg["ok"] as? Bool == false, let error = msg["error"] as? String, error != "duplicate" {
-                showToast(error == "stale" ? "That was for something that's no longer playing" : error)
+                // The computer's reason is technical ("invalid item", "missing episode"): the toast says what happened.
+                showToast(error == "stale" ? "That’s no longer playing" : "\(connectedDesktop?.name ?? "The computer") couldn’t do that")
             }
         case "pong": break
         case "clock":
@@ -577,7 +579,7 @@ final class DeviceLink {
     private func receivedDoc(_ msg: [String: Any]) {
         guard let id = connectedDeskId, let sync else { return }
         guard let valid = SyncDoc.validated(msg["doc"]) else {
-            showToast("Ignored invalid data from \(connectedDesktop?.name ?? "the computer")")
+            showToast("Couldn’t read the data from \(connectedDesktop?.name ?? "the computer")")
             return
         }
         // Convert the computer's timestamps to this iPhone's clock.
@@ -697,13 +699,13 @@ final class DeviceLink {
                     send(p.msg)
                 } else {
                     pending[id] = nil
-                    showToast("\(playbackTarget?.name ?? "Your computer") didn't receive that. Reconnecting…")
+                    showToast("\(playbackTarget?.name ?? "Your computer") didn’t get that. Reconnecting…")
                     // The connection is likely dead even if TCP hasn't noticed.
                     if let desk = connectedDeskId { closed(reason: nil); connect(desk, auto: false) }
                 }
             } else if p.received && age > 10 {
                 pending[id] = nil
-                showToast("\(playbackTarget?.name ?? "Your computer") got that but didn't confirm it worked")
+                showToast("\(playbackTarget?.name ?? "Your computer") got that but didn’t confirm it worked")
             }
         }
         pendingCount = pending.count
@@ -940,11 +942,14 @@ final class DeviceLink {
             return
         }
         if case .pairRequest? = attempt {
-            fail(reason.map { "Couldn't reach the computer: \($0)" } ?? "Couldn't reach the computer")
+            // The sentence first; the reason after it goes in Copy Details (see LinkMessage).
+            fail("Couldn’t reach the computer. Check that Vela is open on it and both are on the same Wi-Fi."
+                 + (reason.map { "\n" + $0 } ?? ""))
             return
         }
         if case .connecting = phase {
-            fail(reason.map { "Couldn't connect: \($0)" } ?? "Couldn't connect")
+            fail("Couldn’t connect to the computer. Check that Vela is open on it and both are on the same Wi-Fi."
+                 + (reason.map { "\n" + $0 } ?? ""))
         }
     }
 

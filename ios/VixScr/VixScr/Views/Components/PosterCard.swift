@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Mirrors `createPosterCard()` — a poster thumbnail with type badge,
-/// favourite badge, resume ribbon, and a title/year caption gradient.
+/// A poster in a row or grid: the artwork, the title and one line under it ("Movie · 2024", or on something being
+/// watched "S1 · E2 · 45m left"), a heart when it's a favourite, and how much has been watched. It presses down a
+/// little and settles back, and stands on the page with a soft shadow (DESIGN.md, Depth and life). No rating badge:
+/// cards being watched show progress instead.
 struct PosterCard: View {
     let item: MediaItem
     var isFavorite: Bool
@@ -13,8 +15,12 @@ struct PosterCard: View {
     var onRemoveFromHistory: (() -> Void)?
     var canRemoveFromHistory: Bool
 
+    @State private var confirmingRemove = false
+
     private var width: CGFloat { widthOverride ?? (compact ? 124 : 154) }
-    private var cornerRadius: CGFloat { compact ? 18 : 22 }
+    private var cornerRadius: CGFloat { VixTheme.Radius.medium }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) }
+    private var line: String { CardText.line(item, progress: watchProgress, compact: compact) }
 
     var body: some View {
         Button(action: onTap) {
@@ -25,6 +31,7 @@ struct PosterCard: View {
                     .frame(width: width, height: width * 1.5)
                     .clipped()
 
+                // Keeps the title readable on any poster.
                 LinearGradient(colors: [.black.opacity(0.9), .black.opacity(0.4), .clear], startPoint: .bottom, endPoint: .top)
                     .frame(height: 110)
 
@@ -32,62 +39,40 @@ struct PosterCard: View {
                     Text(item.title)
                         .font(.footnote.weight(.semibold))
                         .lineLimit(2)
-                        .foregroundStyle(.white)
-                    Text(item.year.isEmpty ? "TMDB" : item.year)
+                        .foregroundStyle(VixTheme.primaryText)
+                    Text(line)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.56))
-                    if let season = item.resumeSeason, let episode = item.resumeEpisode {
-                        Text(item.isAnimeCatalog ? "RESUME E\(episode)" : "RESUME S\(season) E\(episode)")
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .background(.black.opacity(0.56), in: Capsule())
-                            .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .foregroundStyle(VixTheme.secondaryText)
+                    if let watchProgress, watchProgress.progress > 0 {
+                        ProgressOverlay(progress: watchProgress.progress)
+                            .frame(height: 3)
+                            .padding(.top, 6)
                     }
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(item.typeLabel.uppercased())
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.45), in: Capsule())
-                            .foregroundStyle(.white.opacity(0.85))
-                        Spacer()
-                        if isFavorite {
-                            Image(systemName: "heart.fill")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.blue)
-                                .padding(6)
-                                .vixGlass(.regular, cornerRadius: 999)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                // Clear of the card's rounded corner so badges sit evenly inset.
-                .padding(12)
-
-                if let watchProgress {
-                    VStack {
-                        Spacer()
-                        ProgressOverlay(progress: watchProgress.progress)
-                            .frame(height: 4)
-                    }
+                if isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(VixTheme.primaryText)
+                        .frame(width: 24, height: 24)
+                        .background(VixTheme.scrim, in: Circle())
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .accessibilityHidden(true)
                 }
             }
             .frame(width: width, height: width * 1.5)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.white.opacity(0.2), lineWidth: 1)
-            )
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(VixTheme.ring, lineWidth: 1) }
+            // The shadow is cast by a plain shape behind the card, which is much cheaper than shadowing the artwork.
+            .background { shape.fill(VixTheme.surfaceRaised).vixShadow(.small) }
+            .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel(Text(accessibilityText))
         .contextMenu {
             Button(action: onTap) {
                 Label(item.resumeSeason != nil || watchProgress != nil ? "Resume" : "Play", systemImage: "play.fill")
@@ -98,11 +83,19 @@ struct PosterCard: View {
                           systemImage: isFavorite ? "heart.slash" : "heart")
                 }
             }
-            if canRemoveFromHistory, let onRemoveFromHistory {
-                Button(role: .destructive, action: onRemoveFromHistory) {
-                    Label("Remove from History", systemImage: "clock.arrow.circlepath")
+            if canRemoveFromHistory, onRemoveFromHistory != nil {
+                Button(role: .destructive) {
+                    confirmingRemove = true
+                } label: {
+                    Label("Remove from Continue Watching", systemImage: "clock.arrow.circlepath")
                 }
             }
+        }
+        .confirmationDialog("Remove from Continue Watching?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+            Button("Remove from Continue Watching", role: .destructive) { onRemoveFromHistory?() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Vela forgets where you stopped in \u{201c}\(item.title)\u{201d}.")
         }
     }
 
@@ -118,12 +111,21 @@ struct PosterCard: View {
         self.canRemoveFromHistory = canRemoveFromHistory
     }
 
+    private var accessibilityText: String {
+        var parts = [item.title, line]
+        if isFavorite { parts.append("Favourite") }
+        if let watchProgress, watchProgress.progress > 0 {
+            parts.append("\(Int((watchProgress.progress * 100).rounded()))% watched")
+        }
+        return parts.joined(separator: ", ")
+    }
+
     @ViewBuilder
     private var posterImage: some View {
         if let url = item.posterURL {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.3))) { phase in
+            AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: VixTheme.Motion.slow))) { phase in
                 if let image = phase.image {
-                    image.resizable().scaledToFill()
+                    image.resizable().scaledToFill().transition(.opacity)
                 } else {
                     placeholder
                 }
@@ -135,11 +137,11 @@ struct PosterCard: View {
 
     private var placeholder: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.08))
+            .fill(VixTheme.surfaceRaised)
             .overlay(
                 Image(systemName: "photo")
                     .font(.title3)
-                    .foregroundStyle(.white.opacity(0.35))
+                    .foregroundStyle(VixTheme.tertiaryText)
             )
     }
 }

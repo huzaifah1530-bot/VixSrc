@@ -82,10 +82,9 @@ struct TitleSetupFlow: View {
                 finish(record: false)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
-                    .frame(width: 32, height: 32)
-                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .font(.subheadline.weight(.bold))
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Close setup")
         }
@@ -100,7 +99,7 @@ struct TitleSetupFlow: View {
                     .font(.headline)
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(Color.white, in: Capsule())
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
             }
             .buttonStyle(.plain)
             if let skip = skipTitle {
@@ -124,7 +123,7 @@ struct TitleSetupFlow: View {
         case .audio: return "Use \(shortTitle(audioChoice.title))"
         case .skipping:
             switch skipChoice {
-            case .online: return "Use Found Timestamps"
+            case .online: return "Use Skips Found Online"
             case .record: return "Record a Segment"
             case nil: return "Choose an Option"
             }
@@ -158,24 +157,24 @@ struct TitleSetupFlow: View {
     }
 
     private var welcomePage: some View {
-        SetupPage(symbol: "slider.horizontal.3", tint: .blue,
+        SetupPage(symbol: "slider.horizontal.3",
                   title: kind.settingsTitle,
-                  message: "Choose how \(context.title) plays: its captions, \(kind == .anime ? "sub or dub" : "audio"), and what to skip. Each choice applies to \(kind.scopePhrase), and you can skip any of them.") {
+                  message: "Choose captions, \(kind == .anime ? "sub or dub" : "audio") and skips for \(kind.scopePhrase). You can skip any step.") {
             VStack(alignment: .leading, spacing: 18) {
                 featureRow("captions.bubble.fill", "Default Captions", "The same captions every time, in the language you want.")
-                featureRow("clock.arrow.2.circlepath", "Caption Timing", "Move captions earlier or later when they're out of sync.")
+                featureRow("clock.arrow.2.circlepath", "Caption Timing", "Move captions earlier or later when they’re out of sync.")
                 featureRow(kind == .anime ? "person.wave.2.fill" : "speaker.wave.2.fill",
                            kind == .anime ? "Sub or Dub" : "Default Audio",
-                           kind == .anime ? "Always open the version you watch." : "Pick the audio language when there's a choice.")
+                           kind == .anime ? "Always open the version you watch." : "Pick the audio language when there’s a choice.")
                 featureRow("forward.end.fill", "Your Own Skip Buttons",
-                           "Mark an intro or outro once and Vela finds it in every episode, by picture or sound.")
+                           "Mark an intro or credits once, and Vela finds it in every episode.")
             }
             .padding(.top, 6)
         }
     }
 
     private var captionsPage: some View {
-        SetupPage(symbol: "captions.bubble.fill", tint: .orange, title: "Default Captions",
+        SetupPage(symbol: "captions.bubble.fill", title: "Default Captions",
                   message: "Turned on whenever you play \(kind.scopePhrase).") {
             let sections = TitleChoices.captions(for: context)
             VStack(spacing: 18) {
@@ -191,16 +190,16 @@ struct TitleSetupFlow: View {
     }
 
     private var timingPage: some View {
-        SetupPage(symbol: "clock.arrow.2.circlepath", tint: .teal, title: "Caption Timing",
-                  message: "If captions show before or after the lines are spoken, move them here. You can change this while watching from \(kind.settingsTitle).") {
+        SetupPage(symbol: "clock.arrow.2.circlepath", title: "Caption Timing",
+                  message: "Move captions if they show before or after the lines are spoken.") {
             CaptionOffsetControl(offset: $offset)
                 .padding(16)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
         }
     }
 
     private var audioPage: some View {
-        SetupPage(symbol: kind == .anime ? "person.wave.2.fill" : "speaker.wave.2.fill", tint: .pink,
+        SetupPage(symbol: kind == .anime ? "person.wave.2.fill" : "speaker.wave.2.fill",
                   title: kind == .anime ? "Sub or Dub" : "Default Audio",
                   message: kind == .anime
                     ? "Which version opens when you play an episode."
@@ -214,16 +213,16 @@ struct TitleSetupFlow: View {
     }
 
     private var skippingPage: some View {
-        SetupPage(symbol: "forward.end.fill", tint: .green, title: "Skipping",
+        SetupPage(symbol: "forward.end.fill", title: "Skipping",
                   message: "Choose where Skip buttons come from for \(kind.scopePhrase).") {
             VStack(spacing: 12) {
                 optionCard(selected: skipChoice == .online, symbol: "globe", title: "Found Online",
-                           detail: "Use intro and credits timestamps from SkipDB, TheIntroDB and AniSkip when they have this title.") {
+                           detail: "Intros, recaps and credits other viewers have marked.") {
                     skipChoice = .online
                 }
                 optionCard(selected: skipChoice == .record, symbol: "waveform.and.magnifyingglass", title: "Record My Own",
                            detail: kind.hasEpisodes
-                            ? "Pick an episode and mark the part to skip. Vela recognises it in every other episode by its picture or sound, even when it moves."
+                            ? "Mark the part once. Vela finds it in every episode by its picture or sound."
                             : "Mark the part to skip and give its button a name.") {
                     skipChoice = .record
                 }
@@ -232,10 +231,10 @@ struct TitleSetupFlow: View {
     }
 
     private var donePage: some View {
-        SetupPage(symbol: "checkmark.circle.fill", tint: .green, title: "All Set",
+        SetupPage(symbol: "checkmark.circle.fill", title: "All Set",
                   message: skipChoice == .record
                     ? "Next, pick \(kind.hasEpisodes ? "an episode and " : "")the part to skip."
-                    : "Change any of this later in \(kind.settingsTitle), under the player.") {
+                    : "Change any of this later in \(kind.settingsTitle), below the player.") {
             VStack(alignment: .leading, spacing: 12) {
                 summaryRow("Captions", settings.caption.enabled ? settings.caption.choice.title : nil)
                 summaryRow("Caption Timing", settings.captionTiming.enabled ? CaptionTiming.describe(settings.captionTiming.offset) : nil)
@@ -244,7 +243,7 @@ struct TitleSetupFlow: View {
                            ? (settings.skipping.source == .recorded ? "My segments" : "Found online") : nil)
             }
             .padding(16)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
         }
     }
 
@@ -259,9 +258,9 @@ struct TitleSetupFlow: View {
                                               title: KeyPath<Value, String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !section.title.isEmpty {
-                Text(section.title.uppercased())
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                Text(section.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(VixTheme.secondaryText)
                     .padding(.leading, 4)
             }
             VStack(spacing: 0) {
@@ -275,7 +274,7 @@ struct TitleSetupFlow: View {
                             Text(option[keyPath: title]).foregroundStyle(.primary)
                             Spacer()
                             Image(systemName: selection.wrappedValue == option ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selection.wrappedValue == option ? Color.accentColor : Color.secondary)
+                                .foregroundStyle(selection.wrappedValue == option ? Color.white : VixTheme.tertiaryText)
                                 .font(.title3)
                         }
                         .padding(.horizontal, 16)
@@ -286,7 +285,7 @@ struct TitleSetupFlow: View {
                     .accessibilityAddTraits(selection.wrappedValue == option ? .isSelected : [])
                 }
             }
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         }
     }
 
@@ -294,7 +293,7 @@ struct TitleSetupFlow: View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
                 .font(.title2)
-                .foregroundStyle(.tint)
+                .foregroundStyle(VixTheme.primaryText)
                 .frame(width: 36)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -314,22 +313,22 @@ struct TitleSetupFlow: View {
                 Image(systemName: symbol)
                     .font(.title2)
                     .frame(width: 34)
-                    .foregroundStyle(selected ? Color.accentColor : .white)
+                    .foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.headline).foregroundStyle(.primary)
-                    Text(detail).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    Text(title).font(.headline).foregroundStyle(VixTheme.primaryText)
+                    Text(detail).font(.subheadline).foregroundStyle(VixTheme.secondaryText).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(selected ? Color.white : VixTheme.tertiaryText)
             }
             .padding(16)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.white.opacity(selected ? 0.12 : 0.06))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2))
+                RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
+                    .fill(selected ? VixTheme.surfaceRaised : VixTheme.surface)
+                    .overlay(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
+                        .stroke(selected ? Color.white : Color.clear, lineWidth: 2))
             )
             .contentShape(Rectangle())
         }
@@ -407,7 +406,6 @@ struct TitleSetupFlow: View {
 /// scrolling when it doesn't fit (small phones, large text).
 private struct SetupPage<Content: View>: View {
     let symbol: String
-    let tint: Color
     let title: String
     let message: String
     @ViewBuilder var content: Content
@@ -416,10 +414,11 @@ private struct SetupPage<Content: View>: View {
         ScrollView {
             VStack(spacing: 22) {
                 Image(systemName: symbol)
-                    .font(.system(size: 40, weight: .semibold))
+                    .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 84, height: 84)
-                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .background(VixTheme.surfaceRaised, in: RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous).stroke(VixTheme.edge, lineWidth: 1))
                     .padding(.top, 18)
                     .accessibilityHidden(true)
                 VStack(spacing: 10) {
@@ -428,7 +427,7 @@ private struct SetupPage<Content: View>: View {
                         .multilineTextAlignment(.center)
                     Text(message)
                         .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VixTheme.secondaryText)
                         .multilineTextAlignment(.center)
                 }
                 content

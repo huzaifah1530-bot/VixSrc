@@ -158,7 +158,7 @@ enum RealDebrid {
 
     /// Real-Debrid won't download this torrent (HTTP 451, "infringing_file").
     struct Blocked: LocalizedError, Sendable {
-        var errorDescription: String? { "Real-Debrid blocks this file, so it can’t be downloaded. Pick another one." }
+        var errorDescription: String? { "This source can’t be downloaded. Pick another one." }
     }
 
     // MARK: Torrents (downloads)

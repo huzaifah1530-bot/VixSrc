@@ -86,7 +86,7 @@ final class PartySession {
         }
         // Starting a new room leaves this one (host too): ask first.
         Task { @MainActor [weak self] in
-            guard let self, await self.ask("Starting a new watch party will make you leave this one. Continue?") else { return }
+            guard let self, await self.ask("Starting a new watch party takes you out of this one.") else { return }
             self.attach(host)
             self.begin(.new(), creating: true)
         }
@@ -94,12 +94,12 @@ final class PartySession {
 
     @discardableResult
     func join(_ text: String) -> Bool {
-        guard let invite = PartyConnection.Invite(text: text) else { show("That isn't a Vela watch party link"); return false }
+        guard let invite = PartyConnection.Invite(text: text) else { show("That isn’t a Vela watch party link"); return false }
         // Joining another room leaves this one (host too): ask first.
         // The same link just rejoins, as before.
         if active, invite.link != link {
             Task { @MainActor [weak self] in
-                guard let self, await self.ask("Joining another watch party will make you leave this one. Continue?") else { return }
+                guard let self, await self.ask("Joining another watch party takes you out of this one.") else { return }
                 self.begin(invite, creating: false)
             }
             return true
@@ -127,7 +127,7 @@ final class PartySession {
                 self.creating = false
                 let pm = self.host?.playerManager
                 self.core?.create(media: self.host?.currentPartyMedia(), pos: pm?.currentTime ?? 0, playing: pm?.isPlaying ?? false)
-                self.show("Watch party started — share the link")
+                self.show("Watch party started. Share the link to invite people.")
             }
             self.refresh()
         }
@@ -222,12 +222,12 @@ final class PartySession {
     /// otherwise asks "<action> will make you leave the party. Continue?".
     func confirmLeave(_ action: String, mediaKey: String?) async -> Bool {
         guard wouldLeave(mediaKey: mediaKey) else { return true }
-        return await ask("\(action) will make you leave the party. Continue?")
+        return await ask("\(action) takes you out of the watch party.")
     }
 
     func confirmLeave(_ action: String, closing host: PartyPlayerHost) async -> Bool {
         guard wouldLeave(closing: host) else { return true }
-        return await ask("\(action) will make you leave the party. Continue?")
+        return await ask("\(action) takes you out of the watch party.")
     }
 
     func answerLeave(_ proceed: Bool) {
@@ -272,8 +272,8 @@ final class PartySession {
         var title: String?
         if let media {
             if case .string(let t)? = media.item["title"] { title = t }
-            if let s = media.season, let e = media.tmdbEpisode { title = (title ?? "") + " · S\(s)E\(e)" }
-            if let e = media.animeEpisode { title = (title ?? "") + " · E\(e)" }
+            if let s = media.season, let e = media.tmdbEpisode { title = (title ?? "") + " · S\(s) · E\(e)" }
+            if let e = media.animeEpisode { title = (title ?? "") + " · Episode \(e)" }
         }
         sheetOpen = false   // the question is shown by an alert, which can't appear over the party sheet
         prompt = FollowPrompt(media: media, title: title ?? (media == nil ? nil : "something new"))
@@ -416,7 +416,7 @@ final class PartySession {
     private func struggling() {
         if let label = host?.stepDownQuality() {
             personalReload()
-            show("Your connection is struggling to keep up — switched to \(label)")
+            show("Switched to \(label) to keep up with your connection")
         } else {
             show("Your connection is struggling to keep up with the party")
         }

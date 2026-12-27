@@ -16,9 +16,9 @@ final class AutoCaptionEngine {
 
         var errorDescription: String? {
             switch self {
-            case .permission: "Allow Speech Recognition in Settings to generate captions."
-            case .unavailable: "On-device speech recognition is unavailable for this language."
-            case .audioFormat: "This video does not provide audio for generated captions."
+            case .permission: "Allow Speech Recognition for Vela in Settings to use auto-generated captions."
+            case .unavailable: "Auto-generated captions aren’t available for this language."
+            case .audioFormat: "This video’s sound can’t be used for auto-generated captions."
             }
         }
     }
@@ -99,7 +99,7 @@ final class AutoCaptionEngine {
                     modern.stop()
                     self.modern = nil
                     if self.recognizers.isEmpty {
-                        self.onStatus("On-device speech recognition isn't available for this language.")
+                        self.onStatus("Auto-generated captions aren’t available for this language.")
                     }
                 }
             }
@@ -118,7 +118,7 @@ final class AutoCaptionEngine {
         self.playbackTime = playbackTime
         resultCount = 0
         windowsDone = 0
-        onStatus("Loading the episode's sound…")
+        onStatus("Getting the sound ready…")
         ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -132,7 +132,7 @@ final class AutoCaptionEngine {
             self?.receive(chunk)
         }, state: { [weak self] state in
             guard let self else { return }
-            if case .failed(let message) = state { self.onStatus("Captions can't read this stream's sound: \(message)") }
+            if case .failed = state { self.onStatus("Captions can’t hear this video’s sound.") }
         })
     }
 
@@ -358,10 +358,10 @@ final class AutoCaptionEngine {
         case .words(let words):
             accept(words.filter { window.keep.contains($0.start) }, from: window.keep.lowerBound, to: window.keep.upperBound)
             if resultCount == 0, windowsDone >= 4 {
-                onStatus("Sound is coming in, but no speech has been recognised yet.")
+                onStatus("Listening… no speech heard yet.")
             }
-        case .failed(let message):
-            if resultCount == 0 { onStatus("Speech recognition error: \(message)") }
+        case .failed:
+            if resultCount == 0 { onStatus("Couldn’t make captions for this video.") }
         }
     }
 

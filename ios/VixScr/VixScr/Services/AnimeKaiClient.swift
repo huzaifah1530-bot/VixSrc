@@ -53,8 +53,8 @@ struct AnimeKaiClient {
 
         var errorDescription: String? {
             switch self {
-            case .notFound: return "Couldn't find this title"
-            case .episodeMissing: return "This episode isn't available on this server"
+            case .notFound: return "Couldn’t find this title"
+            case .episodeMissing: return "This episode isn’t available on this server"
             case .noStreams: return "No playable streams found"
             }
         }

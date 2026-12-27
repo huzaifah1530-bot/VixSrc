@@ -408,7 +408,7 @@ struct ZoomBadge: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .vixGlass(.strong, cornerRadius: 999)
+                .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
                 .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
                 .accessibilityLabel("Zoom \(badge)")
         }

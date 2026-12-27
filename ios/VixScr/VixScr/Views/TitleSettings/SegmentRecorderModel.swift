@@ -38,6 +38,8 @@ final class SegmentRecorderModel {
     @ObservationIgnored private var reader: HLSStreamReader?
     /// Why reading the stream directly failed, for the fallback message.
     private(set) var directFailure: String?
+    /// The technical side of the last `.failed` stage, for Copy Details.
+    private(set) var failureDetails: [String] = []
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -62,6 +64,7 @@ final class SegmentRecorderModel {
         initialPosition = max(0, position)
         stage = .loading("Opening \(episode.label)…")
         sourceNote = nil
+        failureDetails = []
         loadTask = Task { @MainActor [weak self] in
             let recording: RecordingStream?
             if let openRecording = context.openRecording {
@@ -74,7 +77,8 @@ final class SegmentRecorderModel {
                 return
             }
             guard let recording else {
-                self.stage = .failed("Couldn't open \(episode.label). Try another episode, or switch server in the player.")
+                self.failureDetails = ["No stream found for \(episode.label)"]
+                self.stage = .failed("Try another episode, or switch server in the player.")
                 return
             }
             self.closeStream = recording.close
@@ -143,7 +147,9 @@ final class SegmentRecorderModel {
             }
             let underlying = (item.error as NSError?).map { "\($0.domain) \($0.code)" } ?? "no error"
             RemuxLog.shared.add("recorder couldn’t play \(episode?.label ?? "the episode"): \(underlying)\(detail)")
-            stage = .failed((item.error?.localizedDescription ?? "This stream wouldn't play. Try another episode.") + detail)
+            // The raw words go to Copy Details; the screen says what to do.
+            failureDetails = (item.error.map { ErrorReport.describe($0) } ?? [underlying]) + (detail.isEmpty ? [] : [detail.trimmingCharacters(in: .whitespaces)])
+            stage = .failed("Try another episode, or switch server in the player.")
         default:
             break
         }

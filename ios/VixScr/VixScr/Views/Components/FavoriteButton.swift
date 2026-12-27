@@ -1,43 +1,59 @@
 import SwiftUI
 
-/// A circular Liquid Glass favourite toggle.
-///
-/// On iOS 26 uses `.glassEffect(.regular.interactive())` — identical to how
-/// Apple's own toolbar circle buttons (e.g. the share circle in Photos) work.
-/// Blue tint when favourited, neutral when not. Spring heart-pop on every tap.
-/// Pre-iOS 26 falls back to a material circle with matching tint.
+/// The favourite toggle beside a Play button: a square glass button, white heart, filled when the title is a
+/// favourite. A light tap of haptics on every toggle (DESIGN.md, Haptics).
 struct FavoriteButton: View {
     var isFavorite: Bool
     var action: () -> Void
 
     @Environment(\.glassFidelity) private var fidelity
-    @State private var bouncing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pressedHeart = false
+    @State private var taps = 0
 
     var body: some View {
         Button(action: handleTap) {
             Image(systemName: isFavorite ? "heart.fill" : "heart")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(isFavorite ? Color.blue : Color.white)
-                .scaleEffect(bouncing ? 1.3 : 1.0)
-                .animation(.spring(response: 0.28, dampingFraction: 0.48), value: bouncing)
+                .font(.headline)
+                .foregroundStyle(VixTheme.primaryText)
+                .scaleEffect(pressedHeart ? 1.15 : 1.0)
                 .frame(width: 50, height: 50)
+                .contentShape(RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         }
-        .buttonStyle(CircleGlassButtonStyle(isActive: isFavorite, fidelity: fidelity))
-        .accessibilityLabel(isFavorite ? "Remove from favourites" : "Add to favourites")
+        .buttonStyle(IconGlassButtonStyle(isActive: isFavorite, fidelity: fidelity))
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .accessibilityLabel(isFavorite ? "Remove from Favourites" : "Add to Favourites")
     }
 
     private func handleTap() {
-        bouncing = true
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 160_000_000)
-            bouncing = false
-        }
+        taps += 1
         action()
+        guard !reduceMotion, fidelity != .opaque else { return }
+        withAnimation(VixTheme.Motion.press) { pressedHeart = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(140))
+            withAnimation(VixTheme.Motion.press) { pressedHeart = false }
+        }
     }
 }
 
-// MARK: - Shared circle glass button style (reused by close button etc.)
+// MARK: - Shared glass button styles
 
+/// A square glass icon button (rounded corners, not a circle: DESIGN.md keeps fully round for switches, avatars,
+/// progress, dots and the round play button).
+struct IconGlassButtonStyle: ButtonStyle {
+    var isActive: Bool = false
+    var fidelity: GlassFidelity = .full
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background { GlassButtonBackground(isActive: isActive, fidelity: fidelity, cornerRadius: VixTheme.Radius.medium) }
+            .opacity(configuration.isPressed ? 0.7 : 1.0)
+            .animation(.easeOut(duration: VixTheme.Motion.fast), value: configuration.isPressed)
+    }
+}
+
+/// A circular glass button. Kept for any caller that wants a round control (the round play button).
 struct CircleGlassButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var fidelity: GlassFidelity = .full
@@ -46,7 +62,7 @@ struct CircleGlassButtonStyle: ButtonStyle {
         configuration.label
             .background { background }
             .opacity(configuration.isPressed ? 0.7 : 1.0)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(.easeOut(duration: VixTheme.Motion.fast), value: configuration.isPressed)
     }
 
     @ViewBuilder
@@ -56,7 +72,7 @@ struct CircleGlassButtonStyle: ButtonStyle {
             Circle()
                 .glassEffect(
                     isActive
-                        ? .regular.tint(Color.blue.opacity(0.5)).interactive()
+                        ? .regular.tint(Color.white.opacity(0.28)).interactive()
                         : .regular.tint(Color.white.opacity(0.08)).interactive(),
                     in: .circle
                 )
@@ -70,13 +86,13 @@ struct CircleGlassButtonStyle: ButtonStyle {
 
     private var fallback: some View {
         Circle()
-            .fill(isActive ? Color.blue.opacity(0.25) : Color.white.opacity(0.14))
-            .overlay(Circle().stroke(isActive ? Color.blue.opacity(0.5) : Color.white.opacity(0.2), lineWidth: 1))
+            .fill(isActive ? Color.white.opacity(0.24) : Color.white.opacity(0.14))
+            .overlay(Circle().strokeBorder(isActive ? Color.white.opacity(0.32) : VixTheme.hairline, lineWidth: 1))
     }
 }
 
-// MARK: - Shared capsule glass button style (for player action row)
-
+/// The player's and Downloads' action buttons (Favourite, Download, Watch Together…). The name is kept for its
+/// callers; the shape is a rounded rectangle, not a capsule.
 struct CapsuleGlassButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var fidelity: GlassFidelity = .full
@@ -84,25 +100,38 @@ struct CapsuleGlassButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isActive ? Color.blue : Color.white)
+            .foregroundStyle(VixTheme.primaryText)
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
-            .background { background }
+            .frame(minHeight: 44)
+            .background { GlassButtonBackground(isActive: isActive, fidelity: fidelity, cornerRadius: VixTheme.Radius.medium) }
+            .contentShape(RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
             .opacity(configuration.isPressed ? 0.7 : 1.0)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(.easeOut(duration: VixTheme.Motion.fast), value: configuration.isPressed)
+    }
+}
+
+/// Glass behind a rounded-rectangle button. Selected is a brighter white tint, never blue.
+private struct GlassButtonBackground: View {
+    var isActive: Bool
+    var fidelity: GlassFidelity
+    var cornerRadius: CGFloat
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
-    @ViewBuilder
-    private var background: some View {
+    var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), fidelity == .full {
-            Capsule()
+            shape
+                .fill(.clear)
                 .glassEffect(
                     isActive
-                        ? .regular.tint(Color.blue.opacity(0.45)).interactive()
+                        ? .regular.tint(Color.white.opacity(0.28)).interactive()
                         : .regular.tint(Color.white.opacity(0.07)).interactive(),
-                    in: .capsule
+                    in: .rect(cornerRadius: cornerRadius)
                 )
         } else {
             fallback
@@ -112,9 +141,17 @@ struct CapsuleGlassButtonStyle: ButtonStyle {
         #endif
     }
 
+    @ViewBuilder
     private var fallback: some View {
-        Capsule()
-            .fill(isActive ? Color.blue.opacity(0.2) : Color.white.opacity(0.1))
-            .overlay(Capsule().stroke(isActive ? Color.blue.opacity(0.4) : Color.white.opacity(0.18), lineWidth: 1))
+        switch fidelity {
+        case .opaque:
+            shape
+                .fill(isActive ? VixTheme.surfaceRaised : VixTheme.surface)
+                .overlay(shape.strokeBorder(isActive ? Color.white.opacity(0.32) : VixTheme.hairline, lineWidth: 1))
+        default:
+            shape
+                .fill(isActive ? Color.white.opacity(0.22) : Color.white.opacity(0.1))
+                .overlay(shape.strokeBorder(isActive ? Color.white.opacity(0.32) : Color.white.opacity(0.18), lineWidth: 1))
+        }
     }
 }

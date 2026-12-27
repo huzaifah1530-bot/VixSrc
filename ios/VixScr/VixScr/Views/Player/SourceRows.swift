@@ -177,12 +177,12 @@ struct SourceBadges: View {
             .padding(.vertical, 2)
             .padding(.leading, 6)
             .padding(.trailing, 8)
-            .background((onDark ? Color.white : Color.primary).opacity(0.1), in: Capsule())
+            .background((onDark ? Color.white : Color.primary).opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 
-/// One file in the source list: the resolution in bold, the description in grey with the bitrate after a divider, the
-/// indicators underneath, and an info button at the right.
+/// One source in the list: the resolution in bold, its size in grey (and "Several languages" when it has them), the
+/// indicators underneath, and an info button at the right. Codecs and bitrate are on the source's own page.
 struct SourceListRow: View {
     let entry: SourceMenuEntry
     let selected: Bool
@@ -200,7 +200,7 @@ struct SourceListRow: View {
                 HStack(spacing: 12) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(onDark ? Color.white : Color.blue)
+                        .foregroundStyle(primary)
                         .opacity(selected ? 1 : 0)
                         .frame(width: 20)
                     VStack(alignment: .leading, spacing: 3) {
@@ -208,17 +208,11 @@ struct SourceListRow: View {
                             .font(.headline.weight(.bold))
                             .foregroundStyle(primary)
                             .lineLimit(1)
-                        HStack(spacing: 8) {
-                            MarqueeText(text: entry.detail.isEmpty ? "No other details" : entry.detail, font: .footnote)
+                        if !entry.detail.isEmpty {
+                            Text(entry.detail)
+                                .font(.footnote)
                                 .foregroundStyle(secondary)
-                            if let mbps = entry.mbpsText {
-                                Rectangle().fill(secondary.opacity(0.6)).frame(width: 1, height: 11)
-                                Text(mbps)
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(secondary)
-                                    .lineLimit(1)
-                                    .fixedSize()
-                            }
+                                .lineLimit(1)
                         }
                         SourceBadges(quality: entry.quality, qualityEstimated: entry.qualityEstimated, speed: entry.speed,
                                      segments: entry.segments, onDark: onDark)
@@ -237,7 +231,7 @@ struct SourceListRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("About this file")
+            .accessibilityLabel("About this source")
         }
         .opacity(entry.unavailable ? 0.45 : 1)
         .accessibilityAddTraits(selected ? .isSelected : [])

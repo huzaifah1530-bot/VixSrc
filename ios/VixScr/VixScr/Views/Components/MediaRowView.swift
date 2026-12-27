@@ -1,23 +1,19 @@
 import SwiftUI
 
-/// Mirrors the row rendering inside `renderRows()` — a titled horizontal
-/// shelf of poster cards.
+/// A titled horizontal row of posters.
 struct MediaRowView: View {
     let row: MediaRow
     let store: AppStore
     let onSelect: (MediaItem) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                Text(row.subtitle)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: 6) {
+            // The row's title says what it is; its subtitle isn't shown (as on desktop).
+            Text(row.title)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(VixTheme.primaryText)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
@@ -35,6 +31,8 @@ struct MediaRowView: View {
                     }
                 }
                 .padding(.horizontal, 20)
+                // Room for the cards' shadows, which the scroll view would otherwise cut off.
+                .padding(.vertical, 8)
             }
         }
     }

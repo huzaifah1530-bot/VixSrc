@@ -22,7 +22,7 @@ struct SpeakerModelSettingsView: View {
                             }
                             Spacer()
                             if option == choice {
-                                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+                                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
                             }
                         }
                         .contentShape(Rectangle())
@@ -30,7 +30,7 @@ struct SpeakerModelSettingsView: View {
                     .accessibilityAddTraits(option == choice ? .isSelected : [])
                 }
             } footer: {
-                Text("Starts a new auto-caption line when someone else talks, with an em dash for each speaker in a quick exchange. The model hears that voices differ, not who they are. Takes effect the next time auto captions start.")
+                Text("Starts a new auto-caption line when someone else speaks, from the next time auto captions start.")
             }
 
             if choice != .off {
@@ -51,9 +51,9 @@ struct SpeakerModelSettingsView: View {
 
     private var precisionFooter: String {
         if choice == .highContext && precision == "full" && !SpeakerModelChoice.deviceFitsFullHighContext {
-            return "Full-precision High Context needs about 2.4 GB of memory, more than this device has, so Vela uses the compressed version."
+            return "This iPhone doesn’t have enough memory for Full, so Vela uses Compressed."
         }
-        return "Compressed is smaller to download and uses less memory, and is very slightly less accurate. Each model downloads once; delete ones you don't use in Settings › Models."
+        return "Compressed is smaller and uses less memory, and is very slightly less accurate."
     }
 }
 
@@ -61,12 +61,14 @@ struct SpeakerModelSettingsView: View {
 struct ModelsSettingsView: View {
     @State private var entries: [ModelStore.Entry] = []
     @State private var pendingDelete: ModelStore.Entry?
+    /// Bumped on every delete, for its haptic.
+    @State private var deletions = 0
 
     var body: some View {
         Form {
             Section {
                 if entries.isEmpty {
-                    Text("No models downloaded.").foregroundStyle(.secondary)
+                    Text("No models downloaded").foregroundStyle(.secondary)
                 }
                 ForEach(entries) { entry in
                     HStack {
@@ -95,7 +97,7 @@ struct ModelsSettingsView: View {
             } header: {
                 Text("Downloaded")
             } footer: {
-                Text("Swipe to delete. A deleted model downloads again the next time it's needed. Apple's speech recognition languages are managed by iOS and don't appear here.")
+                Text("A deleted model downloads again the next time it’s needed.")
             }
             if !entries.isEmpty {
                 Section {
@@ -106,17 +108,19 @@ struct ModelsSettingsView: View {
         .navigationTitle("Models")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { entries = ModelStore.entries() }
-        .confirmationDialog("Delete \(pendingDelete?.title ?? "model")?",
+        .sensoryFeedback(.impact(weight: .medium), trigger: deletions)
+        .confirmationDialog("Delete \(pendingDelete?.title ?? "this model")?",
                             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                             titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
+            Button("Delete Model", role: .destructive) {
                 if let entry = pendingDelete { ModelStore.delete(entry) }
                 pendingDelete = nil
                 entries = ModelStore.entries()
+                deletions += 1
             }
         } message: {
             Text(pendingDelete?.inUse == true
-                 ? "It's the model Split by Speaker uses, so it downloads again the next time auto captions start."
+                 ? "Split by Speaker uses it, so it downloads again the next time auto captions start."
                  : "Frees \(ByteCountFormatter.string(fromByteCount: pendingDelete?.bytes ?? 0, countStyle: .file)).")
         }
     }

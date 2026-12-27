@@ -50,7 +50,7 @@ enum TitleChoices {
         sections.append(ChoiceSection(title: inVideo.isEmpty ? "Languages" : "Other Languages",
                                       footer: "Used whenever an episode has captions in that language.", options: languages))
         if !generated.isEmpty {
-            sections.append(ChoiceSection(title: "Auto-generated", footer: "Made on this iPhone from the video's sound.", options: generated))
+            sections.append(ChoiceSection(title: "Auto-generated", footer: "Made on this iPhone from the video’s sound.", options: generated))
         }
         return sections
     }
@@ -58,7 +58,7 @@ enum TitleChoices {
     /// Audio choices: Sub / Dub for anime, track languages for the rest.
     static func audio(for context: TitleContext) -> [ChoiceSection<AudioChoice>] {
         if context.kind == .anime {
-            return [ChoiceSection(title: "", footer: "Used when an episode has it; otherwise Vela plays what's available.",
+            return [ChoiceSection(title: "", footer: "Used when an episode has it; otherwise Vela plays what’s available.",
                                   options: [.animeTrack("Sub"), .animeTrack("Dub")])]
         }
         var inVideo: [AudioChoice] = []
@@ -101,7 +101,7 @@ struct ChoiceList<Value: Hashable>: View {
                             Text(title(option)).foregroundStyle(.primary)
                             Spacer()
                             if option == selection {
-                                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+                                Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
                             }
                         }
                         .contentShape(Rectangle())
@@ -141,21 +141,21 @@ struct CaptionOffsetControl: View {
                     .multilineTextAlignment(.center)
                     .font(.body.monospacedDigit())
                     .focused($typing)
-                    .frame(width: 96, height: 36)
-                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .frame(width: 96, height: 44)
+                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
                     .onSubmit(commitText)
                     .accessibilityLabel("Caption timing in seconds")
-                Text("seconds").font(.subheadline).foregroundStyle(.secondary)
+                Text("seconds").font(.subheadline).foregroundStyle(VixTheme.secondaryText)
             }
             .onAppear { text = Self.format(offset) }
             .onChange(of: offset) { _, value in if !typing { text = Self.format(value) } }
             .onChange(of: typing) { _, isTyping in if !isTyping { commitText() } }
 
             HStack(spacing: 8) {
-                step("−1 s", by: -1)
-                step("−0.1", by: -0.1)
-                step("+0.1", by: 0.1)
-                step("+1 s", by: 1)
+                step("−1s", by: -1)
+                step("−0.1s", by: -0.1)
+                step("+0.1s", by: 0.1)
+                step("+1s", by: 1)
             }
 
             Slider(value: Binding(get: { offset }, set: { offset = (($0 * 10).rounded()) / 10 }),
@@ -168,9 +168,15 @@ struct CaptionOffsetControl: View {
             }
             .accessibilityValue(CaptionTiming.describe(offset))
 
+            Text("Negative shows captions earlier, positive later.")
+                .font(.caption)
+                .foregroundStyle(VixTheme.secondaryText)
+                .frame(maxWidth: .infinity)
+
             if offset != 0 {
                 Button("Reset to In Sync") { offset = 0 }
                     .font(.subheadline.weight(.semibold))
+                    .tint(.white)
             }
         }
         .padding(.vertical, 6)
@@ -198,11 +204,12 @@ struct CaptionOffsetControl: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .background(Color.white.opacity(0.1), in: Capsule())
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(amount < 0 ? "Earlier by \(abs(amount)) seconds" : "Later by \(amount) seconds")
+        .accessibilityLabel("\(amount < 0 ? "Earlier" : "Later") by \(abs(amount) == 1 ? "1 second" : "\(Self.format(abs(amount))) seconds")")
     }
 }
 
@@ -226,8 +233,8 @@ struct MatchConfidenceControl: View {
 
     private var detail: String {
         switch value {
-        case ..<0.45: "Finds the part even when it's re-cut, re-coloured or louder. May skip something that only looks or sounds alike."
-        case ..<0.6: "The default. Finds the same footage or music in every episode."
+        case ..<0.45: "Finds re-cut versions, but may skip something that only looks or sounds alike."
+        case ..<0.6: "Finds the same footage or music in every episode."
         default: "Only near-identical footage or sound. Use this if Vela skips the wrong thing."
         }
     }
@@ -237,7 +244,7 @@ struct MatchConfidenceControl: View {
             HStack {
                 Text("Match Confidence").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(label).font(.subheadline).foregroundStyle(.secondary)
+                Text(label).font(.subheadline).foregroundStyle(VixTheme.secondaryText)
             }
             Slider(value: $value, in: 0...1) {
                 Text("Match confidence")
@@ -258,29 +265,38 @@ struct MatchConfidenceControl: View {
 struct CaptionConfidenceControl: View {
     @Binding var value: Double
 
+    private var label: String {
+        switch value {
+        case ..<0.3: "Loose"
+        case ..<0.8: "Balanced"
+        default: "Strict"
+        }
+    }
+
     private var detail: String {
         switch value {
-        case ..<0.3: "Any track in the language, including forced or signs-only tracks."
-        case ..<0.8: "Any full track in the language. Prefers names like the one you picked (English CC, English [SDH])."
-        default: "Only the track you picked, by name. Captions stay off in episodes that don't have it."
+        case ..<0.3: "Takes any track in the language, including forced or signs-only tracks."
+        case ..<0.8: "Skips forced and signs-only tracks, and prefers names like the one you picked."
+        default: "Only the track you picked. Captions stay off in episodes that don’t have it."
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Match Confidence").font(.subheadline.weight(.semibold))
+                Text("Match Strictness").font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("\(Int((value * 100).rounded()))%").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                Text(label).font(.subheadline).foregroundStyle(VixTheme.secondaryText)
             }
             Slider(value: $value, in: 0...1, step: 0.05) {
-                Text("Caption match confidence")
+                Text("Caption match strictness")
             } minimumValueLabel: {
                 Text("Any").font(.caption2)
             } maximumValueLabel: {
                 Text("Exact").font(.caption2)
             }
-            Text(detail).font(.caption).foregroundStyle(.secondary)
+            .accessibilityValue(label)
+            Text(detail).font(.caption).foregroundStyle(VixTheme.secondaryText)
         }
         .padding(.vertical, 4)
     }
@@ -307,20 +323,22 @@ struct TitleSettingsCard: View {
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+                    .accessibilityHidden(true)
                 Text(kind.settingsTitle)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(VixTheme.primaryText)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(VixTheme.tertiaryText)
+                    .accessibilityHidden(true)
             }
             .padding(14)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -346,9 +364,9 @@ func preciseClockString(_ seconds: Double) -> String {
     return "\(base).\(tenths % 10)"
 }
 
-/// "1 min 32 s".
+/// "1m 32s", "45s", "2m".
 func durationString(_ seconds: Double) -> String {
     let s = max(0, Int(seconds.rounded()))
-    if s < 60 { return "\(s) s" }
-    return s % 60 == 0 ? "\(s / 60) min" : "\(s / 60) min \(s % 60) s"
+    if s < 60 { return "\(s)s" }
+    return s % 60 == 0 ? "\(s / 60)m" : "\(s / 60)m \(s % 60)s"
 }

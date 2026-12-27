@@ -99,7 +99,7 @@ final class RemuxLog: @unchecked Sendable {
     var text: String {
         lock.lock()
         defer { lock.unlock() }
-        return lines.isEmpty ? "Nothing yet. Play a Torrentio file with the Apple player turned on." : lines.joined(separator: "\n")
+        return lines.isEmpty ? "Nothing yet. Play a Real-Debrid source with Apple’s player turned on." : lines.joined(separator: "\n")
     }
 
     func clear() {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Toolbar button in both player sheets. Opens the party sheet (or starts a
+/// Toolbar button in both player sheets. Opens the watch party sheet (or starts a
 /// party). When playback is routed to a computer, the computer is the one
 /// in the party and this iPhone just controls it.
 struct PartyButton<Host: PartyPlayerHost>: View {
@@ -22,12 +22,13 @@ struct PartyButton<Host: PartyPlayerHost>: View {
             }
         } label: {
             Image(systemName: party.active || link.remote?.party != nil ? "person.2.fill" : "person.2")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(party.active ? Color.blue : .white)
-                .frame(width: 34, height: 34)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(party.active ? "Watch party, \(party.peers.count + 1) watching" : "Watch Together")
+        .accessibilityLabel(party.active ? "Watch Party, \(party.peers.count + 1) watching" : "Watch Together")
         .sheet(isPresented: $party.sheetOpen) { PartySheet() }
         .sheet(isPresented: $confirming, onDismiss: {
             // Start once the confirmation has fully gone, so the invite sheet can appear.
@@ -38,7 +39,7 @@ struct PartyButton<Host: PartyPlayerHost>: View {
     }
 }
 
-/// Explains Watch Together before anything is created.
+/// Explains a watch party before anything is created; it is only created on Start Party.
 struct StartPartySheet: View {
     let onContinue: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -47,23 +48,26 @@ struct StartPartySheet: View {
         NavigationStack {
             VStack(spacing: 20) {
                 Image(systemName: "person.2.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.blue)
+                    .font(.largeTitle)
+                    .foregroundStyle(VixTheme.primaryText)
                     .accessibilityHidden(true)
-                Text("Watch Together")
+                Text("Start a Watch Party?")
                     .font(.title2.bold())
-                Text("Watch this with friends in sync. Playback, pausing and seeking stay in step for everyone, and the room waits if someone is buffering.\n\nContinuing creates a room and gives you an invite link. Anyone with the link can join, and everything in the room is end-to-end encrypted.")
+                Text("Everyone watches in step: play, pause and skip happen for all. You’ll get a link to invite people. The party is end-to-end encrypted.")
                     .font(.body)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(VixTheme.secondaryText)
                     .multilineTextAlignment(.center)
                 Spacer(minLength: 0)
                 Button {
                     onContinue()
                     dismiss()
                 } label: {
-                    Text("Continue").frame(maxWidth: .infinity)
+                    Text("Start Party").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.roundedRectangle(radius: VixTheme.Radius.medium))
+                .tint(.white)
+                .foregroundStyle(.black)
                 .controlSize(.large)
             }
             .padding(24)
@@ -87,6 +91,7 @@ struct PartySheet: View {
                 if link.routesPlayback {
                     computerSection
                 } else if party.active {
+                    if party.status == .reconnecting { connectionSection }
                     inviteSection
                     peopleSection
                     if party.canConfigure { hostSection }
@@ -96,7 +101,7 @@ struct PartySheet: View {
                     joinSection
                 }
             }
-            .navigationTitle("Watch Together")
+            .navigationTitle(party.active || link.routesPlayback ? "Watch Party" : "Join a Watch Party")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -115,10 +120,29 @@ struct PartySheet: View {
         }
     }
 
+    /// The connection dropped and Vela is trying again by itself.
+    private var connectionSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Can’t reach the watch party").font(.headline)
+                Text("Vela keeps trying. Check your connection.").font(.subheadline).foregroundStyle(VixTheme.secondaryText)
+            }
+            .padding(.vertical, 2)
+            Button("Try Again") { party.appBecameActive() }
+            CopyDetailsButton(report: ErrorReport(
+                title: "Can’t reach the watch party", message: "Vela keeps trying. Check your connection.",
+                location: "Watch Party", doing: "Reconnecting to the party",
+                details: ["Status: \(party.status.rawValue)", "People: \(party.peers.count + 1)"]))
+        }
+        .tint(.white)
+    }
+
     private var inviteSection: some View {
         Section {
-            ShareLink(item: URL(string: party.link)!, message: Text("Watch with me on Vela")) {
-                Label("Share Invite Link", systemImage: "square.and.arrow.up")
+            if let url = URL(string: party.link) {
+                ShareLink(item: url, message: Text("Watch with me on Vela")) {
+                    Label("Share Invite Link", systemImage: "square.and.arrow.up")
+                }
             }
             Button {
                 UIPasteboard.general.string = party.link
@@ -127,8 +151,9 @@ struct PartySheet: View {
         } header: {
             Text(statusText)
         } footer: {
-            Text("Anyone with the link can join. Everything in the room is end-to-end encrypted with a key that only lives in the link.")
+            Text("Anyone with the link can join.")
         }
+        .tint(.white)
     }
 
     private var peopleSection: some View {
@@ -146,74 +171,97 @@ struct PartySheet: View {
 
     private func personRow(id: String, name: String, buffering: Bool, error: String?, gap: Double? = nil) -> some View {
         HStack {
-            Circle().fill(error != nil ? .red : buffering ? .yellow : .green).frame(width: 8, height: 8)
+            Circle().fill(error != nil ? VixTheme.danger : buffering ? VixTheme.warning : VixTheme.success).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(name)
-                    if id == party.hostId { badge("HOST") } else if id == party.leader { badge("ACTING HOST") }
+                    if id == party.hostId { badge("Host") } else if id == party.leader { badge("Standing In for the Host") }
                 }
-                Text(error ?? (buffering ? "Buffering…" : (party.peerCanControl(id) ? "Can control" : "Watching") + gapText(gap)))
-                    .font(.caption).foregroundStyle(.secondary)
+                // A peer's own error text stays off the screen.
+                Text(error != nil ? "Having trouble playing" : buffering ? "Loading…" : (party.peerCanControl(id) ? "Can control playback" : "Watching") + gapText(gap))
+                    .font(.caption).foregroundStyle(VixTheme.secondaryText)
             }
             Spacer()
             if party.canConfigure && party.mode == "select" && id != party.me {
-                Button(party.allowed.contains(id) ? "Can Control" : "Allow") { party.toggleAllowed(id) }
-                    .buttonStyle(.bordered)
-                    .tint(party.allowed.contains(id) ? .blue : .gray)
+                let allowed = party.allowed.contains(id)
+                Button { party.toggleAllowed(id) } label: {
+                    if allowed { Label("Can Control", systemImage: "checkmark") } else { Text("Allow") }
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.roundedRectangle(radius: VixTheme.Radius.small))
+                .tint(.white)
+                .accessibilityValue(allowed ? "Can control playback" : "Can’t control playback")
             }
         }
     }
 
     private func badge(_ text: String) -> some View {
-        Text(text).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+        Text(text).font(.caption2.weight(.semibold)).foregroundStyle(VixTheme.secondaryText)
             .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Color.white.opacity(0.1), in: Capsule())
+            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 
     private var hostSection: some View {
         Section {
-            Picker("Who Can Control", selection: Binding(get: { party.mode }, set: { party.setMode($0) })) {
+            Picker("Who Can Control Playback", selection: Binding(get: { party.mode }, set: { party.setMode($0) })) {
                 Text("Everyone").tag("everyone")
                 Text("Only Me").tag("host")
-                Text("People I Pick").tag("select")
+                Text("People I Choose").tag("select")
             }
-            Toggle("Wait for Anyone Buffering", isOn: Binding(get: { party.waitForAll }, set: { party.setWaitForAll($0) }))
+            Toggle("Pause for Anyone Loading", isOn: Binding(get: { party.waitForAll }, set: { party.setWaitForAll($0) }))
         } header: {
             Text("Host")
         } footer: {
-            Text("Waiting pauses the room for up to 15 seconds while someone buffers; after that the room carries on and they catch up. If you leave, the person who's been here longest takes over until you're back.")
+            Text("Pauses for up to 15s while someone loads. If you leave, whoever has been here longest stands in.")
         }
+        .tint(.white)
+    }
+
+    /// "+0.5s", "−1s", "0s": the real minus sign.
+    private func signedSeconds(_ value: Double) -> String {
+        guard abs(value) >= 0.05 else { return "0s" }
+        let magnitude = abs(value)
+        let text = magnitude.rounded() == magnitude ? String(Int(magnitude)) : String(format: "%.1f", magnitude)
+        return (value > 0 ? "+" : "−") + text + "s"
     }
 
     private var nudgeSection: some View {
         Section {
             HStack {
-                Button("−0.5s") { party.nudge(-0.5) }.buttonStyle(.bordered)
+                Button("−0.5s") { party.nudge(-0.5) }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Half a second earlier")
                 Spacer()
-                Text(String(format: "%+.1fs", party.offset)).monospacedDigit().font(.headline)
+                Text(signedSeconds(party.offset)).monospacedDigit().font(.headline)
                 Spacer()
-                Button("+0.5s") { party.nudge(0.5) }.buttonStyle(.bordered)
+                Button("+0.5s") { party.nudge(0.5) }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Half a second later")
             }
+            .buttonBorderShape(.roundedRectangle(radius: VixTheme.Radius.small))
+            .tint(.white)
         } header: {
-            Text("Your Sync")
+            Text("Your Timing")
         } footer: {
-            Text("Only shifts your own player — useful if your dub runs slightly ahead or behind. Captions, Sub/Dub and quality are always your own choice.")
+            Text("Moves only your player, for a dub that runs a little long.")
         }
     }
 
     private var joinSection: some View {
         Section {
-            TextField("Paste an invite link", text: $joinText)
+            TextField("Invite Link", text: $joinText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("Join Party") { if party.join(joinText) { dismiss() } }
+            Button("Join") { if party.join(joinText) { dismiss() } }
                 .disabled(joinText.isEmpty)
         } footer: {
-            Text("Or start one from the player's Watch Together button.")
+            Text("Paste the invite link someone sent you.")
         }
+        .tint(.white)
     }
 
-    // Phone is a remote for the computer: the computer is in the party.
+    // This iPhone is a remote for the computer: the computer is in the party.
     @ViewBuilder private var computerSection: some View {
         let pc = link.playbackTarget?.name ?? "your computer"
         if let p = link.remote?.party {
@@ -223,27 +271,30 @@ struct PartySheet: View {
                 }
                 Button("Leave Party on \(pc)", role: .destructive) { link.command("party-leave") }
             } header: {
-                Text("\(p.count) watching · on \(pc)")
+                Text("\(p.count) watching on \(pc)")
             } footer: {
-                Text("\(pc) is in the party; this iPhone controls it.")
+                Text("\(pc) is in the watch party. This iPhone controls it.")
             }
+            .tint(.white)
         } else {
             Section {
                 Button { link.command("party-start") } label: { Label("Start Party on \(pc)", systemImage: "person.2") }
             } footer: {
-                Text("Playback is on \(pc), so it joins the party and this iPhone stays the remote.")
+                Text("Playback is on \(pc), so it joins the watch party and this iPhone stays the remote.")
             }
-            Section("Join") {
-                TextField("Paste an invite link", text: $joinText)
+            .tint(.white)
+            Section("Join a Watch Party") {
+                TextField("Invite Link", text: $joinText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("Join on \(pc)") { link.command("party-join", ["link": joinText]) }.disabled(joinText.isEmpty)
             }
+            .tint(.white)
         }
     }
 }
 
-/// Floating party pill while browsing (the player has its own button).
+/// Floating watch party bar while browsing (the player has its own button).
 struct PartyDock: View {
     @State private var party = PartySession.shared
     var body: some View {
@@ -251,19 +302,20 @@ struct PartyDock: View {
             Button { party.sheetOpen = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "person.2.fill")
-                    Text(party.status == .reconnecting ? "Reconnecting…" : "\(party.peers.count + 1) in party")
+                    Text(party.status == .reconnecting ? "Reconnecting…" : "Watch Party · \(party.peers.count + 1)")
                         .font(.subheadline.weight(.semibold))
-                    Text(party.canConfigure ? "· pick something" : "· waiting for host")
+                    Text(party.canConfigure ? "Choose something to watch" : "Waiting for the host")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VixTheme.secondaryText)
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 16).padding(.vertical, 10)
+                .frame(minHeight: 44)
                 // Non-interactive glass: the interactive (.strong) kind swallowed
                 // the taps, so the dock could not be opened.
-                .vixGlass(.regular, cornerRadius: 22)
-                .contentShape(RoundedRectangle(cornerRadius: 22))
-                // The mini player sits above the pill (it grows with Dynamic Type).
+                .vixGlass(.regular, cornerRadius: VixTheme.Radius.medium)
+                .contentShape(RoundedRectangle(cornerRadius: VixTheme.Radius.medium))
+                // The mini player sits above the bar (it grows with Dynamic Type).
                 .background {
                     GeometryReader { g in
                         Color.clear
@@ -276,7 +328,7 @@ struct PartyDock: View {
             .padding(.bottom, 84)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .sheet(isPresented: $party.sheetOpen) { PartySheet() }
-            .accessibilityLabel("Watch party, \(party.peers.count + 1) people")
+            .accessibilityLabel("Watch Party, \(party.peers.count + 1) watching")
         }
     }
 }
@@ -301,6 +353,7 @@ struct PartyPasteBanner: View {
             if show && bannerEnabled && !party.active {
                 HStack(spacing: 10) {
                     Image(systemName: "person.2.fill")
+                        .accessibilityHidden(true)
                     Text("Got a watch party link?").font(.subheadline.weight(.semibold))
                     PasteButton(payloadType: String.self) { strings in
                         Task { @MainActor in
@@ -309,21 +362,21 @@ struct PartyPasteBanner: View {
                         }
                     }
                     .labelStyle(.titleOnly)
-                    .buttonBorderShape(.capsule)
+                    .buttonBorderShape(.roundedRectangle(radius: VixTheme.Radius.small))
                     Button { dismiss() } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.bold))
-                            .frame(width: 32, height: 32) // a real tap target
+                            .frame(width: 44, height: 44) // a real tap target
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss")
                 }
                 .foregroundStyle(.white)
-                .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 4)
+                .padding(.leading, 14).padding(.trailing, 2).padding(.vertical, 2)
                 // Non-interactive glass: the interactive kind swallowed the
                 // taps meant for the buttons, so the banner couldn't be closed.
-                .vixGlass(.regular, cornerRadius: 22)
+                .vixGlass(.regular, cornerRadius: VixTheme.Radius.medium)
                 // Swipe it away too.
                 .gesture(DragGesture(minimumDistance: 10).onEnded { if $0.translation.height < -10 { dismiss() } })
                 .padding(.top, 6)
@@ -387,7 +440,7 @@ struct PartyPrompts: ViewModifier {
     var root = false
     func body(content: Content) -> some View {
         content.alert(
-            party.prompt?.title != nil ? "The host started something new" : "The host went back to browsing",
+            party.prompt?.title != nil ? "The Host Started Something New" : "The Host Went Back to Browsing",
             // Both buttons answer; dismissing must never count as "leave".
             isPresented: Binding(get: { party.prompt != nil && !(root && party.playerAttached && !mini.isActive) }, set: { _ in }),
             presenting: party.prompt
@@ -395,7 +448,7 @@ struct PartyPrompts: ViewModifier {
             Button("Follow Host") { party.answerFollow(true) }
             Button("Leave Party", role: .destructive) { party.answerFollow(false) }
         } message: { p in
-            Text((p.title.map { "They're now watching \($0). " } ?? "They're picking what to watch next. ") + "Follow them for the rest of the party, or leave.")
+            Text((p.title.map { "They’re now watching \($0). " } ?? "They’re choosing what to watch next. ") + "Follow them for the rest of the party, or leave.")
         }
     }
 }
@@ -419,7 +472,7 @@ enum PartyPresenterLevel: Int {
     case partySheet = 3
 }
 
-/// Cancel / Continue before a viewer's own action takes them out of the
+/// Cancel / Leave Party before a viewer's own action takes them out of the
 /// party (closing the player, another episode or title, another party).
 struct PartyLeaveConfirmation: ViewModifier {
     let level: PartyPresenterLevel
@@ -439,7 +492,7 @@ struct PartyLeaveConfirmation: ViewModifier {
                 presenting: party.pendingLeave
             ) { _ in
                 Button("Cancel", role: .cancel) { party.answerLeave(false) }
-                Button("Continue", role: .destructive) { party.answerLeave(true) }
+                Button("Leave Party", role: .destructive) { party.answerLeave(true) }
             } message: { request in
                 Text(request.message)
             }
@@ -452,24 +505,25 @@ struct PartyBanner: View {
     var body: some View {
         Group {
             if party.active && party.status == .reconnecting {
-                pill("Reconnecting to the party…")
+                banner("Reconnecting to the watch party…")
             } else if !party.waitingOn.isEmpty {
-                pill("Waiting for \(party.waitingOn.prefix(3).joined(separator: ", "))\(party.waitingOn.count > 3 ? " +\(party.waitingOn.count - 3)" : "")…")
+                banner("Waiting for \(party.waitingOn.prefix(3).joined(separator: ", "))\(party.waitingOn.count > 3 ? " +\(party.waitingOn.count - 3)" : "")…")
             } else if let toast = party.toast {
-                pill(toast)
+                banner(toast)
             }
         }
         .animation(.easeOut(duration: 0.2), value: party.toast)
         .animation(.easeOut(duration: 0.2), value: party.waitingOn)
     }
 
-    private func pill(_ text: String) -> some View {
+    private func banner(_ text: String) -> some View {
         Text(text)
             .font(.caption.weight(.semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .vixGlass(.strong, cornerRadius: 18)
+            .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }

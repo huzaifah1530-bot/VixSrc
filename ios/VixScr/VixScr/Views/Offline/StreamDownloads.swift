@@ -34,9 +34,10 @@ extension CatalogViewModel {
         do {
             try OfflineStore.shared.startStream(title: title, episode: episode, recipe: .web(server: currentServerLabel, page: page, name: source.name),
                                                 name: source.name, subtitles: source.subtitles, caption: nil)
-            showToast("Downloading \(item.title)\(episode.map { " · S\($0.season) E\($0.episode)" } ?? "")")
+            showToast("Downloading \(item.title)\(episode.map { " · S\($0.season) · E\($0.episode)" } ?? "")")
         } catch {
-            showToast(error.localizedDescription)
+            // In the viewer's words; the raw text isn't shown.
+            showToast(DownloadProblem.of(state: .failed, error: error.localizedDescription).title)
         }
     }
 }
@@ -67,7 +68,8 @@ extension AnimeViewModel {
                 name: source.name, subtitles: source.subtitles, caption: nil)
             showToast("Downloading \(item.title) · Episode \(episode.number)")
         } catch {
-            showToast(error.localizedDescription)
+            // In the viewer's words; the raw text isn't shown.
+            showToast(DownloadProblem.of(state: .failed, error: error.localizedDescription).title)
         }
     }
 }
@@ -81,22 +83,47 @@ struct StreamDownloadButton: View {
     @State private var detail: String?
 
     var body: some View {
-        let d = id.flatMap { OfflineStore.shared.download($0) }
+        let d: OfflineDownload? = id.flatMap { OfflineStore.shared.download($0) }
+        let unavailable = !enabled && d == nil
+        let startKey = StartKey(id: id, created: d?.createdAt)
         Button {
             if let d, d.state != .failed { detail = d.id } else { start() }
         } label: {
-            if let d, d.state == .done {
-                Label("Downloaded", systemImage: "checkmark.circle.fill")
-            } else if let d, d.state != .failed {
-                Label("Downloading · \(Int((OfflineStore.shared.shownFraction(d) * 100).rounded()))%", systemImage: "arrow.down.circle")
-            } else {
-                Label("Download", systemImage: "arrow.down.circle")
-            }
+            label(for: d)
         }
         .buttonStyle(CapsuleGlassButtonStyle(isActive: d?.state == .done, fidelity: fidelity))
-        .disabled(!enabled && d == nil)
-        .opacity(!enabled && d == nil ? 0.5 : 1)
-        .sheet(item: Binding(get: { detail.map { StreamSheetID(id: $0) } }, set: { detail = $0?.id })) { DownloadDetailSheet(id: $0.id) }
+        .disabled(unavailable)
+        .opacity(unavailable ? 0.5 : 1)
+        // A new download of what's on screen has started.
+        .sensoryFeedback(.success, trigger: startKey, condition: StartKey.started)
+        .sheet(item: sheetItem) { DownloadDetailSheet(id: $0.id) }
+    }
+
+    @ViewBuilder
+    private func label(for d: OfflineDownload?) -> some View {
+        if let d, d.state == .done {
+            Label("Downloaded", systemImage: "checkmark.circle.fill")
+        } else if let d, d.state != .failed {
+            let percent = Int((OfflineStore.shared.shownFraction(d) * 100).rounded())
+            Label("Downloading · \(percent)%", systemImage: "arrow.down.circle")
+        } else {
+            Label("Download", systemImage: "arrow.down.circle")
+        }
+    }
+
+    private var sheetItem: Binding<StreamSheetID?> {
+        Binding(get: { detail.map { StreamSheetID(id: $0) } }, set: { detail = $0?.id })
+    }
+
+    private struct StartKey: Equatable {
+        let id: String?
+        let created: Date?
+
+        /// The same title's download now exists and is a new one.
+        static func started(_ old: StartKey, _ new: StartKey) -> Bool {
+            guard old.id == new.id, let created = new.created else { return false }
+            return old.created != created
+        }
     }
 }
 

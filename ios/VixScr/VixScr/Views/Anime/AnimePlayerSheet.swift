@@ -12,7 +12,8 @@ struct AnimePlayerSheet: View {
                 VStack(alignment: .leading, spacing: 20) {
                     playerFrame
                     if let next = viewModel.nextEpisode {
-                        NextEpisodeButton(label: "E\(next.number) · \(next.title)") {
+                        NextEpisodeButton(label: next.title.isEmpty || next.title == "Episode \(next.number)"
+                                          ? "Episode \(next.number)" : "Episode \(next.number) · \(next.title)") {
                             viewModel.chooseEpisode(next, action: "Playing the next episode")
                         }
                     }
@@ -60,9 +61,10 @@ struct AnimePlayerSheet: View {
                         viewModel.leavePlayer()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.body.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close")
@@ -98,7 +100,32 @@ struct AnimePlayerSheet: View {
 
     // MARK: - Player
 
+    /// Nothing to play, or the episode wouldn't play: the error, not held to 16:9 so its buttons always fit.
+    private var showsPlaybackError: Bool {
+        !DeviceLink.shared.routesPlayback && viewModel.currentNativeVideoURL == nil && !viewModel.playerManager.wantsFullscreen
+            && viewModel.playbackErrorReport != nil
+    }
+
+    @ViewBuilder
     private var playerFrame: some View {
+        if showsPlaybackError, let report = viewModel.playbackErrorReport {
+            ZStack {
+                Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                ErrorStateView(report: report, retry: { viewModel.retry() })
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
+                    .stroke(Color.white.opacity(0.2), lineWidth: 1)
+            )
+        } else {
+            playerArea
+        }
+    }
+
+    private var playerArea: some View {
         ZStack {
             if DeviceLink.shared.routesPlayback {
                 RemotePlayerView(poster: viewModel.selected?.posterURL) { viewModel.replayOnCurrentTarget() }
@@ -108,20 +135,28 @@ struct AnimePlayerSheet: View {
                     onPlaybackFailure: { viewModel.rejectCurrentSource() },
                     options: playerOptions
                 )
+            } else if !viewModel.isLoadingDetails, let report = viewModel.detailsErrorReport {
+                // The episode list says what went wrong and how to fix it; the picture area just names it.
+                Color.black
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.title2)
+                        .foregroundStyle(VixTheme.secondaryText)
+                        .accessibilityHidden(true)
+                    Text(report.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(VixTheme.primaryText)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
             } else {
                 Color.black
                 VStack(spacing: 10) {
-                    if viewModel.isResolvingStream || viewModel.isLoadingDetails || viewModel.statusMessage == nil {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.yellow)
-                    }
+                    ProgressView().tint(.white)
                     if let status = viewModel.statusMessage {
                         Text(status)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(VixTheme.secondaryText)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                     }
@@ -129,9 +164,9 @@ struct AnimePlayerSheet: View {
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
                 .stroke(Color.white.opacity(0.2), lineWidth: 1)
         )
     }
@@ -139,7 +174,7 @@ struct AnimePlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.nativeSources.enumerated().map {
-            PlayerOptions.Choice(id: String($0.offset), index: $0.offset, title: $0.element.quality ?? $0.element.name,
+            PlayerOptions.Choice(id: String($0.offset), index: $0.offset, title: $0.element.quality ?? SourceMenu.shownName($0.element.name),
                                  section: $0.element.audio == "Dub" ? "Dubbed" : "Subtitled")
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
@@ -156,6 +191,15 @@ struct AnimePlayerSheet: View {
     }
 
     // MARK: - Quality (Sub / Dub)
+
+    /// "1080p · Sub", or the stream's name when it has no quality ("Stream 1").
+    private var selectedQualityTitle: String {
+        let sources = viewModel.nativeSources
+        guard sources.indices.contains(viewModel.selectedNativeSourceIndex) else { return "Choose" }
+        let source = sources[viewModel.selectedNativeSourceIndex]
+        guard let quality = source.quality else { return SourceMenu.shownName(source.name) }
+        return [quality, source.audio].compactMap { $0 }.joined(separator: " · ")
+    }
 
     @ViewBuilder private var qualitySelector: some View {
         if !viewModel.nativeSources.isEmpty {
@@ -176,9 +220,9 @@ struct AnimePlayerSheet: View {
                                         viewModel.switchSource(to: index)
                                     } label: {
                                         if index == viewModel.selectedNativeSourceIndex {
-                                            Label(source.quality ?? source.name, systemImage: "checkmark")
+                                            Label(source.quality ?? SourceMenu.shownName(source.name), systemImage: "checkmark")
                                         } else {
-                                            Text(source.quality ?? source.name)
+                                            Text(source.quality ?? SourceMenu.shownName(source.name))
                                         }
                                     }
                                 }
@@ -186,21 +230,22 @@ struct AnimePlayerSheet: View {
                         }
                     }
                 } label: {
-                    Label(viewModel.nativeSources.indices.contains(viewModel.selectedNativeSourceIndex)
-                          ? viewModel.nativeSources[viewModel.selectedNativeSourceIndex].name : "Select",
-                          systemImage: "chevron.up.chevron.down")
+                    Label(selectedQualityTitle, systemImage: "chevron.up.chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(VixTheme.primaryText)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
-            .padding(14)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         }
     }
 
     // MARK: - Actions + meta
 
-    /// Reload and Save, and a full-width Download under them (the episode's stream is saved).
+    /// Reload and Favourites, and a full-width Download under them (the episode's stream is saved).
     private var actionRow: some View {
         VStack(spacing: 10) {
             reloadAndSave
@@ -219,34 +264,31 @@ struct AnimePlayerSheet: View {
             .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
 
             Button { viewModel.toggleFavoriteOnSelected() } label: {
-                Label(isFav ? "Saved" : "Save", systemImage: isFav ? "heart.fill" : "heart")
+                Label(isFav ? "In Favourites" : "Add to Favourites", systemImage: isFav ? "heart.fill" : "heart")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity))
+            .accessibilityAddTraits(isFav ? .isSelected : [])
+            .sensoryFeedback(.selection, trigger: isFav)
         }
     }
 
+    /// "Anime · TV · 24 episodes · Sub 24 · Dub 12".
     @ViewBuilder private var metaLine: some View {
         if let details = viewModel.details {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    chip("Anime")
-                    if !details.show.kind.isEmpty { chip(details.show.kind) }
-                    chip("\(details.episodes.count) episodes")
-                    if let sub = details.show.subCount, sub > 0 { chip("Sub \(sub)") }
-                    if let dub = details.show.dubCount, dub > 0 { chip("Dub \(dub)") }
-                }
-            }
+            let count = details.episodes.count
+            let parts: [String?] = [
+                "Anime",
+                details.show.kind.isEmpty ? nil : details.show.kind,
+                count == 1 ? "1 episode" : "\(count) episodes",
+                details.show.subCount.flatMap { $0 > 0 ? "Sub \($0)" : nil },
+                details.show.dubCount.flatMap { $0 > 0 ? "Dub \($0)" : nil }
+            ]
+            Text(parts.compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VixTheme.secondaryText)
         }
-    }
-
-    private func chip(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
     }
 
     // MARK: - Episodes
@@ -258,21 +300,33 @@ struct AnimePlayerSheet: View {
 
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Find episode by number or title", text: $viewModel.episodeQuery)
+                TextField("Find an Episode", text: $viewModel.episodeQuery)
                     .font(.subheadline)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
 
             if viewModel.isLoadingDetails {
-                HStack { Spacer(); ProgressView("Loading episodes").tint(.white); Spacer() }
+                HStack { Spacer(); ProgressView("Loading episodes…").tint(.white); Spacer() }
                     .padding(.vertical, 20)
-            } else if let error = viewModel.detailsErrorMessage {
-                ContentUnavailableView("Couldn't load episodes", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
+            } else if let report = viewModel.detailsErrorReport {
+                HStack {
+                    Spacer(minLength: 0)
+                    // Not on this server: trying again finds nothing new, so only another server helps.
+                    if viewModel.detailsErrorMessage?.range(of: "find this title on", options: .caseInsensitive) != nil {
+                        ErrorStateView(report: report)
+                    } else {
+                        ErrorStateView(report: report, retry: { viewModel.retry() })
+                    }
+                    Spacer(minLength: 0)
+                }
             } else if viewModel.filteredEpisodes.isEmpty {
-                ContentUnavailableView.search
+                if viewModel.episodeQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                    ContentUnavailableView("No Episodes Yet", systemImage: "tv")
+                } else {
+                    ContentUnavailableView.search(text: viewModel.episodeQuery)
+                }
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(viewModel.filteredEpisodes) { episode in
@@ -306,7 +360,7 @@ private struct AnimeEpisodeRow: View {
                     .foregroundStyle(isActive ? .black : .primary)
                     .frame(width: 52, height: 52)
                     .background(isActive ? Color.black.opacity(0.08) : Color.white.opacity(0.1),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 5) {
                     Text(episode.title)
@@ -314,11 +368,11 @@ private struct AnimeEpisodeRow: View {
                         .foregroundStyle(isActive ? .black : .primary)
                         .lineLimit(1)
                     HStack(spacing: 6) {
-                        if episode.hasSub { tag("SUB") }
-                        if episode.hasDub { tag("DUB") }
+                        if episode.hasSub { tag("Sub") }
+                        if episode.hasDub { tag("Dub") }
                     }
                     if let progress, progress > 0 {
-                        ProgressOverlay(progress: progress)
+                        ProgressOverlay(progress: progress, tint: isActive ? .black : VixTheme.primaryText)
                             .frame(height: 3)
                             .clipShape(Capsule())
                     }
@@ -328,10 +382,11 @@ private struct AnimeEpisodeRow: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .background(isActive ? Color.white : Color.white.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Episode \(episode.number), \(episode.title)")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private func tag(_ text: String) -> some View {
@@ -340,6 +395,7 @@ private struct AnimeEpisodeRow: View {
             .foregroundStyle(isActive ? Color.black.opacity(0.6) : .secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(isActive ? Color.black.opacity(0.08) : Color.white.opacity(0.1), in: Capsule())
+            .background(isActive ? Color.black.opacity(0.08) : Color.white.opacity(0.1),
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }

@@ -98,6 +98,46 @@ struct LiquidGlassBackground: ViewModifier {
     }
 }
 
+// MARK: - Elevation
+
+/// How far a surface floats above the page (DESIGN.md, Depth and life). Darker is further away; nearer things
+/// also cast a soft black shadow.
+enum VixElevation {
+    /// Cards in a row (posters, small cards).
+    case small
+    /// Floating panels (toasts, popovers).
+    case medium
+    /// Large artwork standing on the page (the anime banner's poster).
+    case large
+}
+
+struct VixShadow: ViewModifier {
+    var elevation: VixElevation
+    @Environment(\.glassFidelity) private var fidelity
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if fidelity == .opaque {
+            content
+        } else {
+            switch elevation {
+            case .small:
+                content
+                    .shadow(color: .black.opacity(0.35), radius: 1, y: 1)
+                    .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+            case .medium:
+                content
+                    .shadow(color: .black.opacity(0.3), radius: 3, y: 2)
+                    .shadow(color: .black.opacity(0.4), radius: 16, y: 12)
+            case .large:
+                content
+                    .shadow(color: .black.opacity(0.35), radius: 6, y: 4)
+                    .shadow(color: .black.opacity(0.55), radius: 32, y: 28)
+            }
+        }
+    }
+}
+
 // MARK: - Environment plumbing
 
 private struct GlassFidelityKey: EnvironmentKey {
@@ -129,6 +169,23 @@ extension View {
     /// Applies the glass surface used for cards, nav bars, sheets, chips.
     func vixGlass(_ strength: GlassStrength = .regular, cornerRadius: CGFloat = 24) -> some View {
         modifier(LiquidGlassBackground(strength: strength, cornerRadius: cornerRadius))
+    }
+
+    /// A soft two-layer black shadow for raised and floating surfaces. Never coloured; off in Ultra performance mode.
+    func vixShadow(_ elevation: VixElevation = .small) -> some View {
+        modifier(VixShadow(elevation: elevation))
+    }
+
+    /// The lit top edge of a raised surface: a 1pt highlight that fades down the sides.
+    func vixEdge(cornerRadius: CGFloat) -> some View {
+        overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(colors: [VixTheme.edge, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.3)),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+        }
     }
 
     /// Sets the app-wide glass fidelity from the persisted display settings.
@@ -173,6 +230,53 @@ enum VixTheme {
     static let primaryText = Color.white
     static let secondaryText = Color.white.opacity(0.6)
     static let tertiaryText = Color.white.opacity(0.45)
+
+    // Elevation is tonal (DESIGN.md, Depth): darker is further away.
+    /// Cards and panels on the black background.
+    static let surface = Color(white: 0.08)
+    /// Menus, sheets and anything that sits on a surface.
+    static let surfaceRaised = Color(white: 0.12)
+    /// A 1pt highlight along the top of raised surfaces.
+    static let edge = Color.white.opacity(0.07)
+    /// Panels that sit on the ambient wash. The wash is already blurred, so they need no blur of their own.
+    static let surfaceVeil = Color(red: 18 / 255, green: 18 / 255, blue: 22 / 255).opacity(0.66)
+    /// The faint 1pt ring around artwork (posters, thumbnails).
+    static let ring = Color.white.opacity(0.10)
+    /// The empty part of a progress bar.
+    static let track = Color.white.opacity(0.28)
+    /// Darkens a picture behind text or the status bar.
+    static let scrim = Color.black.opacity(0.6)
+
+    /// Durations and curves (DESIGN.md, Depth and life). Arrivals decelerate; only things that move into place spring.
+    enum Motion {
+        /// State changes.
+        static let fast: Double = 0.14
+        /// Movement.
+        static let base: Double = 0.24
+        /// Entrances.
+        static let slow: Double = 0.42
+        /// Crossfades of whole pictures.
+        static let scene: Double = 0.9
+        /// Decelerating curve (`--ease` on desktop).
+        static func ease(_ duration: Double) -> Animation {
+            .timingCurve(0.22, 1, 0.36, 1, duration: duration)
+        }
+        /// A press that settles back with a hair of overshoot.
+        static var press: Animation { .spring(response: 0.3, dampingFraction: 0.72) }
+    }
+
+    // State only, never decoration.
+    static let danger = Color(red: 1.0, green: 0.36, blue: 0.36)
+    static let success = Color(red: 0.36, green: 0.84, blue: 0.52)
+    static let warning = Color(red: 1.0, green: 0.76, blue: 0.3)
+
+    enum Radius {
+        /// Tags and small badges.
+        static let tag: CGFloat = 4
+        static let small: CGFloat = 8
+        static let medium: CGFloat = 12
+        static let large: CGFloat = 18
+    }
 
     static let backgroundGradient = LinearGradient(
         colors: [Color(white: 0.02), .black, Color(white: 0.02)],

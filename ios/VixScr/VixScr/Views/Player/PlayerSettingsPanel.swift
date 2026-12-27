@@ -91,6 +91,8 @@ struct PlayerSettingsPanel: View {
                         .font(.system(size: 13, weight: .bold))
                         .frame(width: 30, height: 30)
                         .background(Circle().fill(.white.opacity(0.14)))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PlayerButtonStyle())
                 .accessibilityLabel("Close settings")
@@ -174,16 +176,16 @@ struct PlayerSettingsPanel: View {
             .frame(minHeight: 48)
 
             navRow("Rotate Direction", systemImage: rotateClockwise ? "rotate.right" : "rotate.left",
-                   value: rotateClockwise ? "Clockwise" : "Counterclockwise", to: .rotate)
+                   value: rotateClockwise ? "Clockwise" : "Anticlockwise", to: .rotate)
         }
         .padding(.horizontal, 6)
     }
 
-    /// What the Source row shows as its value: "Recommended", or the playing file's label.
+    /// What the Source row shows as its value: "Recommended", or the playing source's resolution (or name).
     private var sourceSummary: String? {
         if options.recommendedSelected { return "Recommended" }
         guard let playing = options.sources.first(where: { $0.index == options.selectedSource }) else { return nil }
-        return playing.entry?.name ?? playing.title
+        return playing.entry?.title ?? playing.title
     }
 
     /// The Recommended row is selected when the title is on it; otherwise the rows of the playing file are.
@@ -209,7 +211,7 @@ struct PlayerSettingsPanel: View {
         .alert("Unavailable", isPresented: $showUnavailable) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(options.unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+            Text(options.unavailableMessage ?? "This source is above your Vela Tunnel password\u{2019}s streaming limit.")
         }
     }
 
@@ -256,7 +258,7 @@ struct PlayerSettingsPanel: View {
                 onClose()
             }
 
-            sectionHeader("Auto-generated")
+            sectionHeader("Auto-Generated")
             if playerManager.canGenerateCaptions {
                 if playerManager.spokenAudioLanguage != "ja" {
                     choiceRow("English", selected: playerManager.generatedCaptionLocale == "en-US") {
@@ -277,30 +279,43 @@ struct PlayerSettingsPanel: View {
                     }
                 }
             } else {
-                Text(playerManager.generatedCaptionsUnavailableReason ?? "Auto-generated captions are unavailable on this device.")
+                Text(playerManager.generatedCaptionsUnavailableReason ?? "Auto-generated captions aren\u{2019}t available on this device.")
                     .font(.footnote)
                     .foregroundStyle(.white.opacity(0.55))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
             }
 
-            if !playerManager.embeddedSubtitleNames.isEmpty {
-                sectionHeader("This Video")
+            // The video's own tracks (and side-loaded ones that came with it, such as a download's), then the ones
+            // from subtitle sites, as on the desktop.
+            let external = Array(playerManager.externalSubtitles.enumerated())
+            let ownExternal = external.filter { !$0.element.thirdParty }
+            let webExternal = external.filter { $0.element.thirdParty }
+            if !playerManager.embeddedSubtitleNames.isEmpty || !ownExternal.isEmpty {
+                sectionHeader("In the Video")
                 ForEach(Array(playerManager.embeddedSubtitleNames.enumerated()), id: \.offset) { index, name in
                     choiceRow(name, selected: playerManager.selectedSubtitleIndex == index) {
                         playerManager.selectSubtitle(at: index)
                         onClose()
                     }
                 }
-            }
-            if !playerManager.externalSubtitles.isEmpty {
-                sectionHeader("Side-loaded")
-                ForEach(Array(playerManager.externalSubtitles.enumerated()), id: \.offset) { index, track in
+                ForEach(ownExternal, id: \.offset) { index, track in
                     choiceRow(track.label, selected: playerManager.selectedExternalSubtitleIndex == index) {
                         playerManager.selectExternalSubtitle(at: index)
                         onClose()
                     }
                 }
+            }
+            if !webExternal.isEmpty {
+                sectionHeader("From the Web")
+                ForEach(webExternal, id: \.offset) { index, track in
+                    choiceRow(track.label, selected: playerManager.selectedExternalSubtitleIndex == index) {
+                        playerManager.selectExternalSubtitle(at: index)
+                        onClose()
+                    }
+                }
+            }
+            if !playerManager.externalSubtitles.isEmpty {
                 if let sync = playerManager.captionSync {
                     Text(Self.syncNote(sync))
                         .font(.footnote)
@@ -320,7 +335,7 @@ struct PlayerSettingsPanel: View {
                 rotateClockwise = true
                 go(.root, forward: false)
             }
-            choiceRow("Counterclockwise", selected: !rotateClockwise) {
+            choiceRow("Anticlockwise", selected: !rotateClockwise) {
                 rotateClockwise = false
                 go(.root, forward: false)
             }
@@ -402,20 +417,21 @@ struct PlayerSettingsPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// What caption timing did to the selected side-loaded track. Show / Movie Settings timing is added on top.
+    /// What caption timing did to the selected track from the web, in the desktop's words. Show / Movie Settings
+    /// timing is added on top.
     static func syncNote(_ status: SubtitleSync.Status) -> String {
         switch status {
         case .listening:
-            return "Vela is lining these captions up with the dialogue as you watch. This takes a couple of minutes."
+            return "Lining these captions up with the dialogue…"
         case .unsure:
-            return "Vela couldn’t line these captions up with the dialogue here, so they play as downloaded. It tries again as you watch; another track may fit better."
+            return "Couldn’t line these captions up, so they play as downloaded. Another track may fit better."
         case .synced(let shift, let speed, let via, let count):
             var parts: [String] = []
             if abs(shift) >= 0.05 { parts.append("moved \(CaptionTiming.describe(shift).lowercased())") }
-            if let speed { parts.append("sped up or slowed down (\(speed))") }
-            let what = parts.isEmpty ? ", and they were already in time" : ": " + parts.joined(separator: ", ")
-            let cut = count > 1 ? " They seem to be made for a different cut, so parts of the episode are timed separately." : ""
-            return "Vela lined these captions up with \(via == .subtitles ? "the video’s own subtitles" : "the dialogue")\(what).\(cut)"
+            if speed != nil { parts.append("speed adjusted") }
+            let cut = count > 1 ? " They’re timed in parts, for a different cut of the video." : ""
+            guard !parts.isEmpty else { return "Already in time with the dialogue.\(cut)" }
+            return "Lined up with \(via == .subtitles ? "the video’s own captions" : "the dialogue") (\(parts.joined(separator: ", "))).\(cut)"
         }
     }
 

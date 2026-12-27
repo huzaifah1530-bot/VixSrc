@@ -21,7 +21,7 @@ struct SegmentRecorderView: View {
     @State private var autoSkip = false
     @State private var matchConfidence = 0.5
     @State private var isSaving = false
-    @State private var saveError: String?
+    @State private var saveError: ErrorReport?
     @FocusState private var nameFocused: Bool
 
     private var existing: RecordedSegment? {
@@ -54,11 +54,28 @@ struct SegmentRecorderView: View {
         .interactiveDismissDisabled(isSaving)
         .onAppear(perform: begin)
         .onDisappear { model.teardown() }
-        .alert("Couldn't Save Segment", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+        .alert(saveError?.title ?? "Couldn’t Save the Segment", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } }),
+               presenting: saveError) { report in
+            Button("Copy Details") { report.copy() }
             Button("OK", role: .cancel) {}
-        } message: {
-            Text(saveError ?? "")
+        } message: { report in
+            Text(report.message ?? "")
         }
+    }
+
+    /// An error while saving, with what Copy Details needs.
+    private func saveProblem(_ title: String, _ message: String, details: [String]) -> ErrorReport {
+        ErrorReport(title: title, message: message, location: "\(context.kind.settingsTitle) › Record Segment",
+                    doing: "Saving a segment", item: [context.title, model.episode?.label].compactMap { $0 }.joined(separator: " · "),
+                    details: details)
+    }
+
+    /// The report for an episode the recorder couldn't open.
+    private var openReport: ErrorReport {
+        ErrorReport(title: "Couldn’t open this episode", message: "Try another episode, or switch server in the player.",
+                    location: "\(context.kind.settingsTitle) › Record Segment", doing: "Opening an episode to record from",
+                    item: [context.title, model.episode?.label].compactMap { $0 }.joined(separator: " · "),
+                    details: model.failureDetails)
     }
 
     private var navigationTitle: String {
@@ -80,17 +97,21 @@ struct SegmentRecorderView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             ContentUnavailableView {
-                Label("Couldn't Open", systemImage: "exclamationmark.triangle")
+                Label("Couldn’t Open This Episode", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
             } actions: {
                 if let episode = model.episode {
-                    Button("Try Again") { open(episode) }.buttonStyle(.borderedProminent)
+                    Button("Try Again") { open(episode) }
+                        .buttonStyle(.borderedProminent)
+                        .foregroundStyle(.black)
                 }
                 if context.kind.hasEpisodes {
                     Button("Choose Another Episode") { model.stage = .choosing }
                 }
+                CopyDetailsButton(report: openReport)
             }
+            .tint(.white)
         case .marking:
             markingView
         }
@@ -131,7 +152,7 @@ struct SegmentRecorderView: View {
             }
             Button { model.togglePlay() } label: {
                 Image(systemName: model.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 46))
+                    .font(.largeTitle)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(maxWidth: .infinity)
             }
@@ -171,11 +192,11 @@ struct SegmentRecorderView: View {
                 Label(title, systemImage: symbol).font(.subheadline.weight(.semibold))
                 Text(value.map(preciseClockString) ?? "Not set")
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(value == nil ? .secondary : .primary)
+                    .foregroundStyle(value == nil ? VixTheme.secondaryText : VixTheme.primaryText)
             }
             .frame(maxWidth: .infinity, minHeight: 58)
-            .background(value == nil ? Color.white.opacity(0.08) : Color.accentColor.opacity(0.28),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(value == nil ? Color.white.opacity(0.08) : Color.white.opacity(0.2),
+                        in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityValue(value.map(preciseClockString) ?? "Not set")
@@ -219,13 +240,14 @@ struct SegmentRecorderView: View {
                     nudge(amount)
                     UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
-                    Text(amount < 0 ? (amount == -1 ? "−1 s" : "−0.1") : (amount == 1 ? "+1 s" : "+0.1"))
+                    Text(amount < 0 ? (amount == -1 ? "−1s" : "−0.1s") : (amount == 1 ? "+1s" : "+0.1s"))
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                        .background(Color.white.opacity(0.1), in: Capsule())
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(title) \(amount < 0 ? "earlier" : "later") by \(abs(amount)) seconds")
+                .accessibilityLabel("\(title) \(amount < 0 ? "earlier" : "later") by \(abs(amount) == 1 ? "1 second" : "a tenth of a second")")
             }
         }
     }
@@ -243,7 +265,7 @@ struct SegmentRecorderView: View {
                     .padding(.vertical, 8)
                     .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            Text("For example Opening, Recap or Credits. Shown on the button while this part plays.")
+            Text("For example Opening, Recap or Credits.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -270,7 +292,7 @@ struct SegmentRecorderView: View {
 
     private var detectionNote: String {
         if detection.usesAudio && !model.audioPossible {
-            return "Vela couldn't read this stream's sound (\(model.directFailure ?? "unknown format")), so this segment will be found by picture."
+            return "Vela couldn’t read this stream’s sound, so this segment will be found by picture."
         }
         if detection.usesAudio && context.kind == .anime {
             return detection.detail + " Sound depends on the audio, so record from the Sub or Dub you watch."
@@ -287,7 +309,7 @@ struct SegmentRecorderView: View {
                     captureLine("Sound", done: capture.sound, wanted: detection.usesAudio)
                 }
                 if !model.isCaptured(for: detection) {
-                    Text("Saving reads the marked part straight from the stream. It takes a few seconds; nothing plays.")
+                    Text("Saving reads the marked part in a few seconds. Nothing plays.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -301,7 +323,7 @@ struct SegmentRecorderView: View {
     private func captureLine(_ title: String, done: Bool, wanted: Bool) -> some View {
         HStack(spacing: 8) {
             Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(done ? .green : .secondary)
+                .foregroundStyle(done ? VixTheme.success : VixTheme.secondaryText)
             Text(done ? "\(title) recorded" : (wanted ? "\(title) not recorded yet" : "\(title) not needed"))
                 .font(.subheadline)
                 .foregroundStyle(wanted || done ? .primary : .secondary)
@@ -328,7 +350,7 @@ struct SegmentRecorderView: View {
                 .font(.headline)
                 .foregroundStyle(.black)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .background(Color.white, in: Capsule())
+                .background(Color.white, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(model.markProblem != nil || isSaving)
@@ -336,6 +358,7 @@ struct SegmentRecorderView: View {
             if model.isRecording {
                 Button("Stop") { model.cancelRecording() }
                     .font(.subheadline.weight(.semibold))
+                    .tint(.white)
             }
         }
         .padding(.horizontal, 16)
@@ -345,7 +368,7 @@ struct SegmentRecorderView: View {
     }
 
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06))
+        RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous).fill(VixTheme.surface)
     }
 
     // MARK: Actions
@@ -411,7 +434,8 @@ struct SegmentRecorderView: View {
                 let finished = await model.record()
                 guard finished else {
                     if model.player != nil {
-                        saveError = "Recording stopped before the end of the part. Save again to record it."
+                        saveError = saveProblem("Recording stopped early", "Save again to record the whole part.",
+                                                details: ["Recording ended before the marked end"])
                     }
                     return
                 }
@@ -419,14 +443,17 @@ struct SegmentRecorderView: View {
         }
         guard let print = model.makePrint() else { return }
         guard print.hasVisual || print.hasAudio else {
-            saveError = "Vela couldn't recognise this part: the picture is too plain and no sound was recorded. Try marking a longer part."
+            saveError = saveProblem("Vela couldn’t recognise this part",
+                                    "The picture is too plain and no sound was recorded. Try marking a longer part.",
+                                    details: ["No visual or audio fingerprint", "Sound: \(model.directFailure ?? "read")"])
             return
         }
         let id = replacing ?? UUID()
         do {
             try SegmentLibrary.save(print, id: id)
         } catch {
-            saveError = error.localizedDescription
+            saveError = saveProblem("Couldn’t save the segment", "Free some space on this iPhone, then try again.",
+                                    details: ErrorReport.describe(error))
             return
         }
         var segment = RecordedSegment(
@@ -467,7 +494,7 @@ private struct RecorderVideo: View {
             if let progress = model.recordingProgress {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        Circle().fill(.red).frame(width: 10, height: 10)
+                        Circle().fill(VixTheme.danger).frame(width: 10, height: 10).accessibilityHidden(true)
                         Text("Reading the part").font(.subheadline.weight(.semibold))
                     }
                     ProgressView(value: progress)
@@ -535,7 +562,7 @@ private struct RecorderTimeline: View {
                         let right = min(width, x(end))
                         if right > left {
                             Rectangle()
-                                .fill(Color.accentColor)
+                                .fill(Color.white.opacity(0.55))
                                 .frame(width: max(2, right - left), height: 14)
                                 .offset(x: left)
                         }
@@ -618,7 +645,7 @@ private struct RecorderTimeline: View {
     private func flag(at position: CGFloat, edge: Edge, view: (start: Double, length: Double), width: CGFloat) -> some View {
         VStack(spacing: 0) {
             Image(systemName: edge == .start ? "flag.fill" : "flag.checkered")
-                .font(.system(size: 11, weight: .bold))
+                .font(.caption2.weight(.bold))
                 .foregroundStyle(.black)
                 .frame(width: 22, height: 18)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -669,7 +696,7 @@ private struct RecorderEpisodePicker: View {
     var body: some View {
         List {
             Section {
-                Text("Pick an episode where the part you want to skip appears. You'll mark its start and end next.")
+                Text("Pick an episode with the part you want to skip. You’ll mark its start and end next.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if let current = context.currentEpisode, preferredSeason == nil || current.season == preferredSeason {
@@ -717,10 +744,11 @@ private struct RecorderEpisodePicker: View {
             Spacer()
             if let badge {
                 Text(badge)
-                    .font(.caption2.weight(.bold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.3), in: Capsule())
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(VixTheme.secondaryText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }

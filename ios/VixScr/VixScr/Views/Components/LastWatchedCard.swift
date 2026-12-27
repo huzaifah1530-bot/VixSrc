@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// A compact "Continue watching" nudge card placed just below the hero.
-/// Shows the most recently watched title with its poster, resume position,
-/// and a one-tap Continue button. Smaller than the hero — feels like the
-/// "Up Next" strip Apple uses in the TV app above the main content rows.
+/// A compact "Continue watching" card just below the banner: the most recently watched title with its poster,
+/// where the viewer stopped, and a one-tap resume. It sits on the page's ambient wash as a veil (DESIGN.md, Depth
+/// and life), with a lit top edge and a soft shadow.
 struct LastWatchedCard: View {
     let item: MediaItem
     let isFavorite: Bool
@@ -13,127 +12,100 @@ struct LastWatchedCard: View {
 
     @Environment(\.glassFidelity) private var fidelity
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
+    }
+
+    private var detail: String { CardText.line(item, progress: watchProgress) }
+
     var body: some View {
         Button(action: onContinue) {
             HStack(spacing: 14) {
-                // Poster thumbnail
                 posterThumb
 
-                // Text stack
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("CONTINUE WATCHING")
-                        .font(.caption2.weight(.bold))
-                        .tracking(0.5)
-                        .foregroundStyle(.white.opacity(0.5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Continue watching")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(VixTheme.tertiaryText)
 
                     Text(item.title)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(VixTheme.primaryText)
                         .lineLimit(1)
 
-                    if let season = item.resumeSeason, let episode = item.resumeEpisode {
-                        Text((item.isAnimeCatalog ? "E\(episode)" : "S\(season) · E\(episode)") + (item.resumeTitle.map { " · \($0)" } ?? ""))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(1)
-                    } else {
-                        Text(item.typeLabel + (item.year.isEmpty ? "" : " · \(item.year)"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.55))
+                    Text(detail)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(VixTheme.secondaryText)
+                        .lineLimit(1)
+
+                    if let watchProgress, watchProgress.progress > 0 {
+                        ProgressOverlay(progress: watchProgress.progress)
+                            .frame(height: 3)
+                            .padding(.top, 5)
                     }
                 }
 
                 Spacer(minLength: 0)
 
-                // Play chevron
                 Image(systemName: "play.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.trailing, 4)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(VixTheme.primaryText.opacity(0.8))
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 12)
+            .padding(.trailing, 6)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
             .background { cardBackground }
-            .overlay(alignment: .bottom) {
-                if let watchProgress {
-                    ProgressOverlay(progress: watchProgress.progress)
-                        .frame(height: 4)
-                        .clipShape(Capsule())
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 4)
-                }
-            }
+            .contentShape(shape)
         }
-        // Apple-style press feedback: scale down slightly on press, spring
-        // back on release. Matches the feel of cells in Apple TV, App Store,
-        // and Springboard. .plain keeps the default tap highlight suppressed
-        // so only the scale effect shows.
-        .buttonStyle(SpringPressButtonStyle())
+        .buttonStyle(CardPressStyle())
+        .accessibilityLabel(Text("Continue watching \(item.title), \(detail)"))
     }
 
     // MARK: - Poster thumbnail
 
-    @ViewBuilder
     private var posterThumb: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(Color.white.opacity(0.08))
+        RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous)
+            .fill(VixTheme.surfaceRaised)
             .frame(width: 52, height: 78)
             .overlay {
                 if let url = item.posterURL {
-                    AsyncImage(url: url) { phase in
+                    AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: VixTheme.Motion.slow))) { phase in
                         if let image = phase.image {
-                            image.resizable()
-                                .scaledToFill()
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            image.resizable().scaledToFill().transition(.opacity)
                         }
                     }
                 } else {
                     Image(systemName: "photo")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(VixTheme.tertiaryText)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous)
+                    .strokeBorder(VixTheme.ring, lineWidth: 1)
+            )
+            .accessibilityHidden(true)
     }
 
     // MARK: - Background
 
-    @ViewBuilder
+    /// A veil over the wash (the wash is already blurred, so no glass is needed); solid in Ultra performance mode.
     private var cardBackground: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), fidelity == .full {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .glassEffect(
-                    .regular.tint(Color.white.opacity(0.06)).interactive(),
-                    in: .rect(cornerRadius: 16)
-                )
-        } else {
-            fallbackBackground
-        }
-        #else
-        fallbackBackground
-        #endif
-    }
-
-    private var fallbackBackground: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(Color.white.opacity(0.08))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
-            )
+        shape
+            .fill(fidelity == .opaque ? VixTheme.surface : VixTheme.surfaceVeil)
+            .vixEdge(cornerRadius: VixTheme.Radius.large)
+            .vixShadow(.small)
     }
 }
 
 // MARK: - Reusable press style
 
-/// Scales down to 96% on press and springs back on release — the same
-/// tactile feedback Apple uses on App Store cards, Apple TV rows, and
-/// Springboard app icons. Feels immediate without being jarring.
+/// Kept for existing callers: the same press as `CardPressStyle` (down to 97%, settling back with a spring).
 struct SpringPressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: configuration.isPressed)
+        CardPressBody(configuration: configuration)
     }
 }

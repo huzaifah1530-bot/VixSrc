@@ -26,11 +26,13 @@ enum QuickResume {
     }
 }
 
-/// Settings › Playback › Quick Resume › Saved Videos: the total, then every saved copy.
+/// Settings › Playback › Quick Resume › Quick Resume Videos: the total, then every saved copy.
 struct QuickResumeView: View {
     @State private var copies: [SavedCopy] = []
     @State private var loaded = false
     @State private var confirming = false
+    /// Bumped on every delete, for its haptic.
+    @State private var deletions = 0
 
     private var total: Int64 { copies.reduce(0) { $0 + $1.bytes } }
 
@@ -42,7 +44,7 @@ struct QuickResumeView: View {
                         Text(QuickResume.size(total))
                             .font(.title2.weight(.bold))
                             .monospacedDigit()
-                        Text(copies.count == 1 ? "1 saved video" : "\(copies.count) saved videos")
+                        Text(copies.count == 1 ? "1 video" : "\(copies.count) videos")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -54,7 +56,7 @@ struct QuickResumeView: View {
             }
             if copies.isEmpty {
                 if loaded {
-                    Text("Nothing saved yet. What you leave part-way through shows up here.")
+                    Text("Nothing here yet. Titles you stop part-way through appear here.")
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -63,16 +65,20 @@ struct QuickResumeView: View {
                 }
             }
         }
-        .navigationTitle("Saved Videos")
+        .navigationTitle("Quick Resume Videos")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Delete every saved video?", isPresented: $confirming, titleVisibility: .visible) {
+        .confirmationDialog("Delete all Quick Resume videos?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete All", role: .destructive) {
                 Task {
                     await QuickResume.deleteAll()
+                    deletions += 1
                     await reload()
                 }
             }
+        } message: {
+            Text("These titles load from the server again next time, instead of starting at once.")
         }
+        .sensoryFeedback(.impact(weight: .medium), trigger: deletions)
         .task { await reload() }
         .refreshable { await reload() }
     }
@@ -84,17 +90,17 @@ struct QuickResumeView: View {
                     image.resizable().scaledToFill()
                 } else {
                     ZStack {
-                        Color.secondary.opacity(0.18)
+                        VixTheme.surfaceRaised
                         Image(systemName: "film").foregroundStyle(.secondary)
                     }
                 }
             }
             .frame(width: 44, height: 66)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(copy.title.isEmpty ? "Unknown title" : copy.title)
+                Text(copy.title.isEmpty ? "Untitled" : copy.title)
                     .font(.body.weight(.bold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -112,13 +118,16 @@ struct QuickResumeView: View {
                 Task {
                     let key = copy.key
                     await QuickResume.delete(matching: { $0 == key })
+                    deletions += 1
                     await reload()
                 }
             } label: {
                 Image(systemName: "trash")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Delete \(copy.title.isEmpty ? "saved video" : copy.title)")
+            .accessibilityLabel("Delete \(copy.title.isEmpty ? "this video" : copy.title)")
         }
     }
 
@@ -144,13 +153,13 @@ struct QuickResumeSection: View {
             NavigationLink {
                 QuickResumeView()
             } label: {
-                LabeledContent("Saved Videos", value: enabled ? QuickResume.size(total) : "")
+                LabeledContent("Quick Resume Videos", value: enabled ? QuickResume.size(total) : "")
             }
             .disabled(!enabled)
         } header: {
             Text("Quick Resume")
         } footer: {
-            Text("Keeps what had downloaded but not yet played when you leave a movie, episode or anime, so it starts at once next time while the stream starts behind it. Nothing extra is downloaded, and subtitles aren't kept. A copy is replaced when you watch it again, and deleted when the title is removed from your history or three days pass without watching it. Turning this off deletes every copy.")
+            Text("Keeps what’s already loaded when you stop watching, so the title starts at once next time.")
         }
         .task {
             guard enabled else { return }

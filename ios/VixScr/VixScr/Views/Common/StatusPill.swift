@@ -42,6 +42,13 @@ final class StatusPillCenter {
         scheduleHide(id, after: success ? 1.4 : 3)
     }
 
+    /// Hides a busy pill at once, for a caller that shows its outcome another way (an alert with Copy Details).
+    func dismiss(_ id: UUID) {
+        guard pill?.id == id else { return }
+        hideTask?.cancel()
+        pill = nil
+    }
+
     private func scheduleHide(_ id: UUID, after seconds: Double) {
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
@@ -95,16 +102,15 @@ private struct StatusPillView: View {
                 } else {
                     Image(systemName: pill.phase == .success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.footnote.weight(.bold))
-                        .foregroundStyle(pill.phase == .success ? Color.green : Color.yellow)
+                        .foregroundStyle(pill.phase == .success ? VixTheme.success : VixTheme.warning)
                         .contentTransition(.symbolEffect(.replace))
-                        .symbolEffect(.bounce, value: pill.phase)
                         .transition(.scale(scale: 0.5).combined(with: .opacity))
                 }
             }
             .frame(width: 18, height: 18)
 
             Text(pill.text)
-                .font(.subheadline.weight(.bold))
+                .font(.subheadline.weight(.semibold))
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .contentTransition(.opacity)
@@ -112,7 +118,8 @@ private struct StatusPillView: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .vixGlass(.strong, cornerRadius: 999)
+        // A rounded rectangle, not a capsule: fully round is kept for switches, dots and progress (DESIGN.md).
+        .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
     }

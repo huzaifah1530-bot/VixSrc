@@ -30,9 +30,10 @@ struct PlayerSheet: View {
                         viewModel.leavePlayer()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.body.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close")
@@ -61,15 +62,15 @@ struct PlayerSheet: View {
         .alert(viewModel.offlinePrompt?.offline == true ? "You’re offline" : "You’re on mobile data",
                isPresented: Binding(get: { viewModel.offlinePrompt != nil }, set: { if !$0 { viewModel.offlinePrompt = nil } }),
                presenting: viewModel.offlinePrompt) { prompt in
-            Button("Play download") { Task { await viewModel.answerOfflinePrompt(playDownload: true) } }
+            Button("Play Download") { Task { await viewModel.answerOfflinePrompt(playDownload: true) } }
             if !prompt.offline {
-                Button("Stream anyway") { Task { await viewModel.answerOfflinePrompt(playDownload: false) } }
+                Button("Stream Anyway") { Task { await viewModel.answerOfflinePrompt(playDownload: false) } }
             }
             Button("Cancel", role: .cancel) {}
         } message: { prompt in
             Text(prompt.offline
-                 ? "There’s no connection, but this is downloaded. Play it from this phone?"
-                 : "Streaming uses your data. This is downloaded, so it can play from this phone instead.")
+                 ? "This is downloaded, so you can still watch it."
+                 : "Streaming uses your data. This is downloaded, so it can play from this iPhone instead.")
         }
         .task(id: viewModel.isOnTorrentio) {
             guard viewModel.isOnTorrentio, RealDebrid.token() != nil else { downloadAllowed = false; return }
@@ -105,8 +106,8 @@ struct PlayerSheet: View {
         }
     }
 
-    /// A download playing from the phone: no server, source or cast. Reload, Save and Movie / Show Settings move up
-    /// where the server and source were, then Manage download, the description and the downloaded episodes.
+    /// A download playing from the iPhone: no server, source or cast. Reload, Favourites and Movie / Show Settings move
+    /// up where the server and source were, then Manage Download, the description and the downloaded episodes.
     private var offlineLayout: some View {
         VStack(alignment: .leading, spacing: 20) {
             playerFrame
@@ -120,7 +121,7 @@ struct PlayerSheet: View {
             Button {
                 managing = viewModel.offlineDownload?.titleKey
             } label: {
-                Label("Manage download", systemImage: "arrow.down.circle")
+                Label("Manage Download", systemImage: "arrow.down.circle")
             }
             .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
             .padding(.horizontal, 20)
@@ -154,6 +155,8 @@ struct PlayerSheet: View {
                     .padding(.horizontal, 20)
                 metaLine
                     .padding(.horizontal, 20)
+                creditsView
+                    .padding(.horizontal, 20)
                 // CastRow manages its own horizontal padding internally
                 // so it can scroll edge-to-edge without being clipped.
                 castSection
@@ -177,9 +180,20 @@ struct PlayerSheet: View {
         }
     }
 
+    /// The playing source as the Source row shows it: "1080p · 3.7 GB" for a Real-Debrid file, "Stream 1" for a site's.
+    private var selectedSourceTitle: String {
+        let sources = viewModel.nativeSources
+        guard sources.indices.contains(viewModel.selectedNativeSourceIndex) else { return "Choose" }
+        let source = sources[viewModel.selectedNativeSourceIndex]
+        // Only Real-Debrid's files say whether Apple's player takes them (see `SourceMenu.entries`).
+        guard sources.contains(where: { $0.appleCompatible != nil }) else { return SourceMenu.shownName(source.name) }
+        let facts = SourceRating.parse(source.name)
+        return [facts.resolution, SourceMenu.sizeText(facts.size)].compactMap { $0 }.joined(separator: " · ")
+    }
+
     // A sheet with a list, not a `Menu`: a Menu is rebuilt every time the
     // player redraws (several times a second while playing), which jumps a
-    // long list (Torrentio's 25 files) back to the top mid-scroll.
+    // long list (Real-Debrid's 25 files) back to the top mid-scroll.
     @ViewBuilder private var nativeSourceSelectorView: some View {
         if viewModel.nativeSources.count > 1 {
             HStack {
@@ -190,17 +204,19 @@ struct PlayerSheet: View {
                 Button {
                     showSourcePicker = true
                 } label: {
-                    Label(viewModel.nativeSources.indices.contains(viewModel.selectedNativeSourceIndex)
-                          ? viewModel.nativeSources[viewModel.selectedNativeSourceIndex].name : "Select",
+                    Label(viewModel.recommendedMode ? "Recommended" : selectedSourceTitle,
                           systemImage: "chevron.up.chevron.down")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(VixTheme.primaryText)
                         .lineLimit(1)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(14)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
             .sheet(isPresented: $showSourcePicker) {
                 SourcePickerSheet(
                     entries: viewModel.sourceMenuEntries,
@@ -237,8 +253,56 @@ struct PlayerSheet: View {
 
     // MARK: - Player frame
 
+    /// Nothing would play: what happened, Try Again and Copy Details, and on a network that swaps the server's
+    /// certificate, Connect Anyway. Not held to 16:9, so the message and buttons always fit.
+    private var showsStreamError: Bool {
+        !DeviceLink.shared.routesPlayback && viewModel.currentNativeVideoURL == nil && !viewModel.playerManager.wantsFullscreen
+            && viewModel.streamErrorReport != nil
+    }
+
     @ViewBuilder
     private var playerFrame: some View {
+        if showsStreamError, let report = viewModel.streamErrorReport {
+            ZStack {
+                Color.clear.aspectRatio(16.0 / 9.0, contentMode: .fit)
+                streamErrorView(report)
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
+                    .stroke(Color.white.opacity(0.2), lineWidth: 1)
+            )
+        } else {
+            playerArea
+        }
+    }
+
+    @ViewBuilder
+    private func streamErrorView(_ report: ErrorReport) -> some View {
+        VStack(spacing: 0) {
+            if viewModel.streamErrorIsCertificate {
+                // Trying again fails the same way on this network, so Connect Anyway takes its place.
+                ErrorStateView(report: report, retry: nil) {
+                    Button("Connect Anyway") { viewModel.connectToTorrentioAnyway() }
+                }
+                Text("Connecting anyway lets this network see your Real-Debrid key until you close Vela.")
+                    .font(.caption)
+                    .foregroundStyle(VixTheme.tertiaryText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 20)
+                    .padding(.top, -8)
+            } else {
+                ErrorStateView(report: report, retry: { viewModel.startPlaybackForCurrentSelection() })
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var playerArea: some View {
         ZStack {
             Group {
                 if DeviceLink.shared.routesPlayback {
@@ -255,37 +319,10 @@ struct PlayerSheet: View {
                         },
                         options: playerOptions
                     )
-                } else if let message = viewModel.streamErrorMessage {
-                    Color.black
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.title2)
-                        Text(message)
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                        if viewModel.streamErrorIsCertificate {
-                            Text("Connecting anyway lets whoever runs this network read what’s sent to Torrentio, including your Real-Debrid key. It only lasts until you close Vela.")
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.6))
-                                .multilineTextAlignment(.center)
-                        }
-                        HStack(spacing: 10) {
-                            Button("Dismiss") { viewModel.dismissStreamError() }
-                                .buttonStyle(.bordered)
-                            if viewModel.streamErrorIsCertificate {
-                                Button("Connect anyway") { viewModel.connectToTorrentioAnyway() }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                        }
-                        .tint(.white)
-                        .controlSize(.small)
-                    }
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(24)
                 } else if viewModel.streamErrorDismissed {
                     // The viewer closed the error: leave the picture area quiet, with a way to try again.
                     Color.black
-                    Button("Try again") { viewModel.startPlaybackForCurrentSelection() }
+                    Button("Try Again") { viewModel.startPlaybackForCurrentSelection() }
                         .buttonStyle(.bordered)
                         .tint(.white)
                 } else if viewModel.currentStreamIsProvider {
@@ -313,9 +350,9 @@ struct PlayerSheet: View {
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous)
                 .stroke(Color.white.opacity(0.2), lineWidth: 1)
         )
     }
@@ -323,7 +360,7 @@ struct PlayerSheet: View {
     private var playerOptions: PlayerOptions {
         var options = PlayerOptions()
         options.sources = viewModel.sourceMenuEntries.map {
-            PlayerOptions.Choice(id: $0.id, index: $0.index, title: $0.title, section: $0.section, trailing: $0.mbpsText,
+            PlayerOptions.Choice(id: $0.id, index: $0.index, title: $0.title, section: $0.section, trailing: nil,
                                  unavailable: $0.unavailable, entry: $0.isPlain ? nil : $0)
         }
         options.selectedSource = viewModel.selectedNativeSourceIndex
@@ -358,7 +395,7 @@ struct PlayerSheet: View {
 
     // MARK: - Action row
 
-    /// Two Liquid Glass capsule buttons — Reload and Save — and on Torrentio a full-width Download under them.
+    /// Two glass buttons, Reload and Favourites, and on Real-Debrid a full-width Download under them.
     private var actionRow: some View {
         VStack(spacing: 10) {
             reloadAndSave
@@ -413,36 +450,73 @@ struct PlayerSheet: View {
             Button {
                 viewModel.toggleFavoriteOnSelected()
             } label: {
-                Label(isFav ? "Saved" : "Save", systemImage: isFav ? "heart.fill" : "heart")
+                Label(isFav ? "In Favourites" : "Add to Favourites", systemImage: isFav ? "heart.fill" : "heart")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity))
+            .accessibilityAddTraits(isFav ? .isSelected : [])
+            .sensoryFeedback(.selection, trigger: isFav)
         }
     }
 
-    // MARK: - Meta chips
+    // MARK: - Meta and credits
 
+    /// "TV · 2022 · ★ 8.1", as on the desktop's details page.
     @ViewBuilder
     private var metaLine: some View {
         if let item = viewModel.selected {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    chip(item.typeLabel)
-                    if !item.year.isEmpty { chip(item.year) }
-                    if let r = item.rating, r > 0 { chip("★ \(String(format: "%.1f", r))") }
-                    chip("TMDB \(item.tmdbId)")
+            let parts = [item.typeLabel, item.year.isEmpty ? nil : item.year,
+                         item.rating.flatMap { $0 > 0 ? "★ \(String(format: "%.1f", $0))" : nil }]
+            Text(parts.compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VixTheme.secondaryText)
+        }
+    }
+
+    /// Who's in it, and for a show how many seasons and when it first aired (the desktop's credits).
+    private var credits: [(label: String, value: String)] {
+        guard let item = viewModel.selected else { return [] }
+        var rows: [(label: String, value: String)] = []
+        if !viewModel.cast.isEmpty {
+            rows.append(("Starring", viewModel.cast.prefix(3).map(\.name).joined(separator: ", ")))
+        }
+        if item.type == .tv, let details = viewModel.tvDetails {
+            let seasons = details.usableSeasons.count
+            if seasons > 0 { rows.append(("Seasons", String(seasons))) }
+            if let aired = details.firstAirDate.flatMap(Self.dateText) { rows.append(("First Aired", aired)) }
+        }
+        return rows
+    }
+
+    @ViewBuilder
+    private var creditsView: some View {
+        let rows = credits
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(row.label)
+                            .foregroundStyle(VixTheme.tertiaryText)
+                            .frame(minWidth: 84, alignment: .leading)
+                        Text(row.value)
+                            .foregroundStyle(VixTheme.secondaryText)
+                            .lineLimit(2)
+                    }
+                    .font(.subheadline)
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
     }
 
-    private func chip(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.white.opacity(0.08), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
+    /// TMDB's "2022-02-04" as "4 February 2022" (in the viewer's own date style).
+    private static func dateText(_ iso: String) -> String? {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: iso) else { return nil }
+        return date.formatted(date: .long, time: .omitted)
     }
 }
 
@@ -450,13 +524,13 @@ struct PlayerSheet: View {
 
 /// Prominent full-width "Next Episode" row shown above the episode list.
 /// Handles season boundary: if we're on the last episode of a season and
-/// a next season exists, it shows "Next: S2E1 …" and switches season on tap.
+/// a next season exists, it shows "S2 · E1" and switches season on tap.
 struct NextEpisodeButton: View {
     let label: String
     let onTap: () -> Void
 
     init(episode: Episode, onTap: @escaping () -> Void) {
-        self.label = "S\(episode.seasonNumber ?? 0)E\(episode.episodeNumber) · \(episode.name ?? "Next")"
+        self.label = "S\(episode.seasonNumber ?? 0) · E\(episode.episodeNumber)" + (episode.name.map { " · \($0)" } ?? "")
         self.onTap = onTap
     }
 
@@ -471,14 +545,14 @@ struct NextEpisodeButton: View {
         Button(action: onTap) {
             HStack(spacing: 14) {
                 Image(systemName: "play.circle.fill")
-                    .font(.system(size: 32))
+                    .font(.largeTitle)
                     .foregroundStyle(.white)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("NEXT EPISODE")
-                        .font(.caption2.weight(.bold))
-                        .tracking(0.6)
-                        .foregroundStyle(.white.opacity(0.55))
+                    Text("Next Episode")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(VixTheme.secondaryText)
                     Text(label)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
@@ -581,7 +655,7 @@ struct SourcePickerSheet: View {
             .alert("Unavailable", isPresented: $showUnavailable) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(unavailableMessage ?? "This file is above your password\u{2019}s streaming limit.")
+                Text(unavailableMessage ?? "This source is above your Vela Tunnel password\u{2019}s streaming limit.")
             }
             .fullScreenCover(item: $shownDetail) { model in
                 SourceDetailView(model: model, onPlayed: { dismiss() })
@@ -612,11 +686,11 @@ struct SourcePickerSheet: View {
             Button(action: tap) {
                 HStack(spacing: 12) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.blue)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(VixTheme.primaryText)
                         .opacity(isSelected(entry) ? 1 : 0)
                         .frame(width: 20)
-                    SourceRowLabel(title: entry.title, trailing: entry.mbpsText)
+                    SourceRowLabel(title: entry.title, trailing: nil)
                         .foregroundStyle(.primary)
                 }
                 .contentShape(Rectangle())
@@ -671,13 +745,16 @@ struct ServerSelector: View {
                     }
                 }
             } label: {
-                Label(names.indices.contains(selectedIndex) ? names[selectedIndex] : "Select",
+                Label(names.indices.contains(selectedIndex) ? names[selectedIndex] : "Choose",
                       systemImage: "chevron.up.chevron.down")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(VixTheme.primaryText)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
         .background { selectorBackground }
     }
 

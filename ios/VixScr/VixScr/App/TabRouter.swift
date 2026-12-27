@@ -16,7 +16,23 @@ enum AppTab: Hashable {
 /// `.velaClearSearch` — the standard Apple "re-tap to return to root" pattern.
 @Observable
 final class TabRouter {
-    @ObservationIgnored private var _selection: AppTab = .home
+    @ObservationIgnored private var _selection: AppTab = TabRouter.launchTab
+
+    /// Debug builds only: `-VelaStartTab settings` (a launch argument) opens on that tab, so screenshots of each
+    /// tab can be taken from the command line (`xcrun simctl launch … -VelaStartTab anime`).
+    private static var launchTab: AppTab {
+        #if DEBUG
+        switch UserDefaults.standard.string(forKey: "VelaStartTab") {
+        case "anime": return .anime
+        case "favorites", "favourites": return .favorites
+        case "downloads": return .downloads
+        case "settings": return .settings
+        default: return .home
+        }
+        #else
+        return .home
+        #endif
+    }
 
     var selection: AppTab {
         get {

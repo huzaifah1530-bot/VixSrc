@@ -3,8 +3,8 @@ import Observation
 
 /// Whether Real-Debrid is linked on this iPhone, and how: with an API token, or through a Vela Tunnel. Only the
 /// screens use this. The Torrentio server stays in the settings as it is (its address, its stored name, its place
-/// in the list); until something is linked it simply isn't shown, and once it is, it's shown as "Real Debrid" or
-/// "Vela Server". Settings calls `refresh()` after connecting or disconnecting, so every screen updates.
+/// in the list); until something is linked it simply isn't shown, and once it is, it's shown as "Real-Debrid" or
+/// "Vela Tunnel". Settings calls `refresh()` after connecting or disconnecting, so every screen updates.
 @MainActor
 @Observable
 final class DebridLink {
@@ -29,18 +29,19 @@ final class DebridLink {
 }
 
 extension StreamServer {
-    /// The name the viewer sees: the Torrentio server is "Real Debrid", or "Vela Server" through a tunnel.
+    /// The name the viewer sees: the Torrentio server is "Real-Debrid", or "Vela Tunnel" through a tunnel.
     @MainActor var shownName: String {
         guard isTorrentio else { return name }
-        return DebridLink.shared.viaTunnel ? "Vela Server" : "Real Debrid"
+        return DebridLink.shared.viaTunnel ? "Vela Tunnel" : "Real-Debrid"
     }
 }
 
 extension StreamServer {
-    /// The address the viewer sees: the Torrentio server shows the tunnel's address, or Real-Debrid's.
+    /// What the viewer sees under the name: a server's address, or for the Torrentio server how it's reached (the
+    /// tunnel's address carries a port, which stays off the screen).
     @MainActor var shownAddress: String {
         guard isTorrentio else { return base }
-        return DebridLink.shared.tunnelAddress ?? "https://real-debrid.com"
+        return DebridLink.shared.viaTunnel ? "Through your Vela Tunnel" : "Your Real-Debrid account"
     }
 }
 

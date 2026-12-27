@@ -10,9 +10,10 @@ struct SourceMenuEntry: Identifiable, Equatable {
     let name: String
     /// The first line of a Torrentio row: the resolution ("1080p"). For other servers' sources, the whole name.
     let title: String
-    /// The second line: release type, codec, sound and size ("BluRay · HEVC · DDP · 3.67 GB").
+    /// The second line: the size, and "Several languages" when the file has them ("3.7 GB"). Codecs, release type
+    /// and bitrate are only on the source's own page, under Technical Details.
     let detail: String
-    /// The file's bitrate ("8.4 Mbps"), after the description.
+    /// The file's bitrate ("8.4 Mbps"). Not shown in the list; kept for the source page's Technical Details.
     let mbpsText: String?
     let mbps: Double?
     let quality: Int
@@ -43,11 +44,32 @@ struct SourceMenuGroup: Identifiable {
 enum SourceMenu {
     static let plain = "Source"
     static let recommended = "Recommended"
-    static let lastUsed = "Last used"
-    static let closestMatch = "Closest match"
-    static let allFiles = "All files"
+    static let lastUsed = "Last Used"
+    static let closestMatch = "Closest Match"
+    static let allFiles = "All Sources"
     /// Files above a capped Vela Tunnel password's bandwidth. Always last.
     static let unavailable = "Unavailable"
+
+    /// A source's name as the viewer sees it: sites call their alternative streams "Server1", "Server2", which beside
+    /// the Server setting reads as a second list of servers, so they're shown as "Stream 1", "Stream 2".
+    static func shownName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("server") else { return name }
+        let number = trimmed.dropFirst("server".count).trimmingCharacters(in: .whitespaces)
+        guard !number.isEmpty, number.allSatisfy(\.isNumber) else { return name }
+        return "Stream \(number)"
+    }
+
+    /// A size with one decimal at most: "3.67 GB" becomes "3.7 GB", "12.4 GB" becomes "12 GB".
+    static func sizeText(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator: " ")
+        guard parts.count == 2, let value = Double(parts[0]), value.isFinite, value > 0 else { return raw }
+        let unit = String(parts[1])
+        if value >= 10 { return "\(Int(value.rounded())) \(unit)" }
+        let text = String(format: "%.1f", value)
+        return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + " " + unit
+    }
 
     static func bitrateText(_ mbps: Double?) -> String? {
         guard let mbps, mbps.isFinite, mbps > 0 else { return nil }
@@ -85,9 +107,9 @@ enum SourceMenu {
             let source = sources[index]
             let facts = SourceRating.parse(source.name)
             let quality = SourceRating.rateQuality(facts, mbps: source.bitrateMbps)
-            let detail = [facts.release, facts.codec, facts.audio, facts.size, facts.multiLanguage ? "Multi-language" : nil]
+            let detail = [sizeText(facts.size), facts.multiLanguage ? "Several languages" : nil]
                 .compactMap { $0 }.joined(separator: " · ")
-            return SourceMenuEntry(id: row, index: index, name: source.name, title: plain ? source.name : facts.resolution, detail: detail,
+            return SourceMenuEntry(id: row, index: index, name: source.name, title: plain ? shownName(source.name) : facts.resolution, detail: detail,
                                    mbpsText: bitrateText(source.bitrateMbps), mbps: source.bitrateMbps,
                                    quality: quality.level, qualityEstimated: quality.estimated,
                                    speed: SourceRating.rateSpeed(source.bitrateMbps, kind: connection.kind), segments: segmentsSupported(source),

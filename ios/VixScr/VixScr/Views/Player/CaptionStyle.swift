@@ -210,7 +210,10 @@ struct CaptionStyleEditor: View {
                                 .foregroundStyle(selected ? .black : .white)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.12)))
+                                .background(RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous)
+                                    .fill(selected ? Color.white : Color.white.opacity(0.12)))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -230,7 +233,7 @@ struct CaptionPreview: View {
                 .padding(.horizontal, 12)
         }
         .frame(height: 92)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         .accessibilityHidden(true)
     }
 }
@@ -268,7 +271,7 @@ struct CaptionStyleSettingsView: View {
                 }
                 Toggle("Bold", isOn: $bold)
             } footer: {
-                Text("Applies to every caption Vela shows: the video's own tracks, side-loaded subtitles and auto-generated captions.")
+                Text("Applies to every caption, including auto-generated ones.")
             }
             Section {
                 Button("Reset to Default") {

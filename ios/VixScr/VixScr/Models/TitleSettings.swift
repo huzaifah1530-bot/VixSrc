@@ -212,9 +212,9 @@ enum CaptionChoice: Codable, Hashable, Sendable {
             return name
         case .generated(let locale):
             switch locale {
-            case "ja-JP": return "Japanese (Auto-generated)"
-            case "ja-JP->en": return "Japanese → English (Auto-generated)"
-            default: return "English (Auto-generated)"
+            case "ja-JP": return "Japanese (auto-generated)"
+            case "ja-JP->en": return "Japanese → English (auto-generated)"
+            default: return "English (auto-generated)"
             }
         }
     }
@@ -232,7 +232,7 @@ struct CaptionTiming: Codable, Hashable, Sendable {
         let value = abs(offset)
         if value < 0.05 { return "In sync" }
         let amount = value.truncatingRemainder(dividingBy: 1) == 0
-            ? String(format: "%.0f s", value) : String(format: "%.1f s", value)
+            ? String(format: "%.0fs", value) : String(format: "%.1fs", value)
         return offset > 0 ? "\(amount) later" : "\(amount) earlier"
     }
 }

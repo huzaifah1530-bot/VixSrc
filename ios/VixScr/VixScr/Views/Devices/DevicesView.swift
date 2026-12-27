@@ -1,6 +1,39 @@
 import SwiftUI
 
-/// Settings › Devices: paired computers, their connection and sync status,
+/// A device link message as the screen shows it. `DeviceLink` puts the plain sentence first and any technical
+/// reason (the system's own error text) on the lines after it; only the sentence is shown, and the rest goes into
+/// Copy Details.
+enum LinkMessage {
+    static func parts(_ message: String) -> (text: String, details: [String]) {
+        let lines = message.components(separatedBy: "\n")
+        return (lines.first ?? message, Array(lines.dropFirst()))
+    }
+
+    /// The report behind Copy Details for a link failure.
+    static func report(_ message: String, doing: String, location: String = "Settings › Devices") -> ErrorReport {
+        let split = Self.parts(message)
+        return ErrorReport(title: split.text, location: location, doing: doing,
+                           details: split.details.isEmpty ? [split.text] : split.details)
+    }
+}
+
+/// A link failure: its sentence, then Copy Details.
+private struct LinkProblem: View {
+    let message: String
+    var doing = "Connecting to a computer"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(LinkMessage.parts(message).text)
+                .foregroundStyle(VixTheme.warning)
+            CopyDetailsButton(report: LinkMessage.report(message, doing: doing))
+                .buttonStyle(.borderless)
+        }
+        .font(.footnote)
+    }
+}
+
+/// Settings › Devices › Computers: paired computers, their connection and sync status,
 /// and every per-device action.
 struct DevicesView: View {
     @State private var link = DeviceLink.shared
@@ -10,7 +43,7 @@ struct DevicesView: View {
         Form {
             Section {
                 if link.paired.isEmpty {
-                    Text("No computers paired yet.")
+                    Text("No computers yet")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(link.paired) { desk in
@@ -28,7 +61,7 @@ struct DevicesView: View {
             } header: {
                 Text("Computers")
             } footer: {
-                Text("Open Vela on your Windows PC on the same Wi-Fi. Devices talk directly over your local network with end-to-end encryption; nothing goes through a server.")
+                Text("Vela finds your computer when both are on the same Wi-Fi network.")
             }
 
             Section {
@@ -42,10 +75,10 @@ struct DevicesView: View {
                     }
                 }
             } footer: {
-                Text("When a computer is selected, movies, shows and anime you start here play on it. You keep browsing and controlling from this iPhone.")
+                Text("Titles you start here play on the chosen computer, and this iPhone becomes the remote.")
             }
         }
-        .navigationTitle("Devices")
+        .navigationTitle("Computers")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showConnect) { ConnectFlowView() }
     }
@@ -59,11 +92,12 @@ private struct DeviceRow: View {
         HStack(spacing: 12) {
             Image(systemName: "desktopcomputer")
                 .font(.title3)
-                .foregroundStyle(link.isConnected(to: desk.deskId) ? .green : .secondary)
+                .foregroundStyle(link.isConnected(to: desk.deskId) ? VixTheme.success : .secondary)
                 .frame(width: 30)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(desk.name).font(.body.weight(.semibold))
-                Text(link.statusText(for: desk) + (desk.syncEnabled ? " · Sync on" : ""))
+                Text(link.statusText(for: desk) + (desk.syncEnabled ? " · Syncing" : ""))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -84,7 +118,7 @@ struct DeviceDetailView: View {
                 Section {
                     LabeledContent("Status", value: link.statusText(for: desk))
                     if case .failed(let message) = link.phase, !link.isConnected {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                        LinkProblem(message: message)
                     }
                     if link.isConnected(to: deskId) {
                         Button("Disconnect") { link.disconnect() }
@@ -95,12 +129,12 @@ struct DeviceDetailView: View {
                         get: { desk.autoReconnect },
                         set: { link.setAutoReconnect(deskId, enabled: $0) }
                     ))
-                    Toggle("Play Here From iPhone", isOn: Binding(
+                    Toggle("Play on This Computer", isOn: Binding(
                         get: { link.playbackTargetId == deskId },
                         set: { link.setPlaybackTarget($0 ? deskId : nil) }
                     ))
                 } footer: {
-                    Text("Vela reconnects when you come back to the app. Playback on the computer carries on while this iPhone is away.")
+                    Text("Playback on the computer carries on while this iPhone is away.")
                 }
 
                 Section {
@@ -114,44 +148,46 @@ struct DeviceDetailView: View {
                             .disabled(!link.isConnected(to: deskId))
                     }
                 } header: {
-                    Text("Saved Data")
+                    Text("Sync")
                 } footer: {
-                    Text("Syncs your TMDB key, servers, favourites, history, watch positions and searches. Appearance and performance settings stay on each device. Turning sync off keeps the pairing.")
+                    Text("Keeps favourites, watch history, servers and settings the same on both; appearance stays separate.")
                 }
 
                 Section {
                     Button("Copy This iPhone to \(desk.name)") { link.copyToDesktop(deskId) }
                     Button("Copy \(desk.name) to This iPhone") { confirmCopyFrom = true }
                 } header: {
-                    Text("Fresh Copy")
+                    Text("Start Over from One Side")
                 } footer: {
                     Text(link.isConnected(to: deskId)
-                         ? "Replaces the other device's saved data. The device being replaced asks to confirm first."
+                         ? "Copies everything one way, replacing the other side."
                          : "Connect to \(desk.name) first.")
                 }
                 .disabled(!link.isConnected(to: deskId))
 
                 Section {
                     Button("Forget This Computer", role: .destructive) { confirmForget = true }
-                } footer: {
-                    Text("You'll need to scan a new code to pair again. Data already copied to this iPhone stays.")
                 }
             }
             .navigationTitle(desk.name)
             .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog("Replace this iPhone's saved data with \(desk.name)'s?", isPresented: $confirmCopyFrom, titleVisibility: .visible) {
+            .confirmationDialog("Replace this iPhone’s data with \(desk.name)’s?", isPresented: $confirmCopyFrom, titleVisibility: .visible) {
                 Button("Replace", role: .destructive) { link.copyFromDesktop(deskId) }
             } message: {
-                Text("Favourites, history, watch positions, servers and your TMDB key on this iPhone will be replaced.")
+                Text("The favourites, watch history, servers and settings on this iPhone are replaced.")
             }
             .confirmationDialog("Forget \(desk.name)?", isPresented: $confirmForget, titleVisibility: .visible) {
-                Button("Forget", role: .destructive) {
+                Button("Forget Computer", role: .destructive) {
                     link.forget(deskId)
+                    // Here, not on the list's count: a computer that unpaired itself isn't the viewer's doing.
+                    Haptics.delete()
                     dismiss()
                 }
+            } message: {
+                Text("You’ll need to scan a new code to pair again. What’s already on this iPhone stays.")
             }
         } else {
-            ContentUnavailableView("Computer removed", systemImage: "desktopcomputer")
+            ContentUnavailableView("Computer Removed", systemImage: "desktopcomputer")
         }
     }
 }
@@ -238,9 +274,9 @@ struct ConnectFlowView: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let error = link.browseError { Text(error).foregroundStyle(.orange) }
-                    if case .failed(let message) = link.phase { Text(message).foregroundStyle(.orange) }
-                    Text("Open Vela on your computer. If it doesn't appear, choose Scan Code and use Connect iPhone on the computer.")
+                    if let error = link.browseError { LinkProblem(message: error, doing: "Looking for computers") }
+                    if case .failed(let message) = link.phase { LinkProblem(message: message) }
+                    Text("If your computer isn’t listed, choose Scan Code, then Connect an iPhone in Vela on the computer.")
                 }
             }
         }
@@ -250,7 +286,7 @@ struct ConnectFlowView: View {
         VStack(spacing: 16) {
             QRScannerView { value in
                 guard let invite = PairingInvite(url: value) else {
-                    scanError = "That isn't a Vela pairing code."
+                    scanError = "That isn’t a Vela pairing code."
                     return
                 }
                 if let chosen, let id = chosen.deskId, id != invite.deskId {
@@ -260,8 +296,8 @@ struct ConnectFlowView: View {
                 scanError = nil
                 link.pair(with: invite)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.2), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: VixTheme.Radius.large, style: .continuous).stroke(VixTheme.hairline, lineWidth: 1))
             .aspectRatio(1, contentMode: .fit)
             .padding(.horizontal, 24)
 
@@ -269,11 +305,11 @@ struct ConnectFlowView: View {
                 if case .connecting = link.phase {
                     HStack(spacing: 8) { ProgressView(); Text("Pairing…") }
                 } else if let scanError {
-                    Text(scanError).foregroundStyle(.orange)
+                    Text(scanError).foregroundStyle(VixTheme.warning)
                 } else if case .failed(let message) = link.phase {
-                    Text(message).foregroundStyle(.orange)
+                    LinkProblem(message: message, doing: "Pairing with a computer")
                 } else {
-                    Text(link.qrShownBy.map { "Scan the code showing on \($0)." } ?? "On your computer, click the iPhone button in Vela's toolbar, then scan the code.")
+                    Text(link.qrShownBy.map { "Scan the code showing on \($0)." } ?? "On your computer, choose Connect an iPhone in Vela’s toolbar, then scan the code.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -313,27 +349,27 @@ struct DeviceLinkPrompts: ViewModifier {
                 titleVisibility: .visible,
                 presenting: link.syncPrompt
             ) { desk in
-                Button("Sync, Starting From This iPhone") { link.answerSyncPrompt(.fromPhone) }
-                Button("Sync, Starting From \(desk.name)") {
+                Button("Sync, Starting from This iPhone") { link.answerSyncPrompt(.fromPhone) }
+                Button("Sync, Starting from \(desk.name)") {
                     confirmFromDesktop = desk
                     link.syncPrompt = nil
                 }
-                Button("Don't Sync") { link.answerSyncPrompt(.none) }
+                Button("Don’t Sync") { link.answerSyncPrompt(.none) }
             } message: { _ in
-                Text("Sync keeps your TMDB key, servers, favourites, history and watch positions the same on both. Pick which device to copy from first; after that, changes flow both ways. You can still control playback without syncing.")
+                Text("Choose which one to copy from first. After that, changes go both ways.")
             }
             .alert(
-                "Replace this iPhone's saved data?",
+                "Replace this iPhone’s data?",
                 isPresented: Binding(get: { confirmFromDesktop != nil }, set: { if !$0 { confirmFromDesktop = nil } }),
                 presenting: confirmFromDesktop
             ) { desk in
                 Button("Replace", role: .destructive) { link.copyFromDesktop(desk.deskId) }
                 Button("Cancel", role: .cancel) { link.setSync(desk.deskId, enabled: false) }
             } message: { desk in
-                Text("Favourites, history, watch positions, servers and your TMDB key on this iPhone will be replaced with \(desk.name)'s.")
+                Text("The favourites, watch history, servers and settings on this iPhone are replaced with \(desk.name)’s.")
             }
             .alert(
-                "Replace this iPhone's saved data?",
+                "Replace this iPhone’s data?",
                 isPresented: Binding(get: { link.offer != nil }, set: { if !$0 { link.resolveOffer(accept: false) } }),
                 presenting: link.offer
             ) { offer in
@@ -342,11 +378,11 @@ struct DeviceLinkPrompts: ViewModifier {
                 Button("Cancel", role: .cancel) { link.resolveOffer(accept: false) }
             } message: { offer in
                 Text(offer.doc == nil
-                     ? "The data from \(offer.name) was invalid, so nothing can be copied."
-                     : "\(offer.name) wants to copy its favourites, history, watch positions, servers and TMDB key to this iPhone.")
+                     ? "\(offer.name) sent data Vela couldn’t read, so nothing can be copied."
+                     : "\(offer.name) wants to copy its favourites, watch history, servers and settings to this iPhone.")
             }
             .alert(
-                "Different Versions",
+                "Different Versions of Vela",
                 // Waits for the sync / replace prompts so two never stack.
                 isPresented: Binding(
                     get: { link.versionMismatch != nil && link.syncPrompt == nil && link.offer == nil && confirmFromDesktop == nil },
@@ -357,7 +393,7 @@ struct DeviceLinkPrompts: ViewModifier {
                 Button("OK", role: .cancel) { link.versionMismatch = nil }
             } message: { mismatch in
                 let desk = mismatch.desktopVersion.isEmpty ? "an older version of Vela" : "Vela \(mismatch.desktopVersion)"
-                Text("\(mismatch.deskName) is running \(desk) and this iPhone is on Vela \(UpdateChecker.currentVersion). Some features may not work properly until both are on the same version.")
+                Text("\(mismatch.deskName) has \(desk) and this iPhone has Vela \(UpdateChecker.currentVersion). Update both so everything works.")
             }
             .overlay(alignment: .top) {
                 if let toast = link.toastMessage {
@@ -367,6 +403,8 @@ struct DeviceLinkPrompts: ViewModifier {
                 }
             }
             .animation(.easeOut(duration: 0.25), value: link.toastMessage)
+            // A new computer was paired.
+            .sensoryFeedback(.success, trigger: link.paired.count) { old, new in new > old }
     }
 }
 
@@ -397,10 +435,16 @@ struct PlaybackTargetMenu: View {
             Divider()
             Button { showConnect = true } label: { Label("Connect a Computer…", systemImage: "plus") }
         } label: {
+            // Playing on a computer reads as selected: black on white, not a colour.
             Image(systemName: link.routesPlayback ? "desktopcomputer" : "iphone")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(link.routesPlayback ? Color.blue : .white)
+                .foregroundStyle(link.routesPlayback ? Color.black : .white)
                 .frame(width: 34, height: 34)
+                .background {
+                    if link.routesPlayback {
+                        RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous).fill(.white)
+                    }
+                }
         }
         .accessibilityLabel(link.routesPlayback ? "Playing on \(link.playbackTarget?.name ?? "computer")" : "Playing on this iPhone")
         .sheet(isPresented: $showConnect) { ConnectFlowView() }

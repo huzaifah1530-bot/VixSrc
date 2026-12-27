@@ -353,12 +353,12 @@ final class OfflineStore {
 
     /// Through a tunnel: it must be new enough to hand out download links, and the password must be allowed to.
     static func downloadProblem() async -> String? {
-        guard RealDebrid.token() != nil else { return "Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download." }
+        guard RealDebrid.token() != nil else { return "Connect Real-Debrid or Vela Tunnel in Settings › Servers to download." }
         guard RealDebrid.isTunnel else { return nil }
         do {
             guard let info = try await VelaTunnel.info() else { return nil }
-            if !info.offlineDownloads { return "This Vela Tunnel needs an update before it can download. Install the latest tunnel on the laptop." }
-            if !info.allowDownloads { return "This tunnel password can’t download. The tunnel’s owner can allow it in the admin page." }
+            if !info.offlineDownloads { return "This Vela Tunnel needs an update before it can download. Install the latest Vela Tunnel on the computer it runs on." }
+            if !info.allowDownloads { return "This Vela Tunnel password can’t download. Ask the tunnel’s owner to allow downloads for it." }
             return nil
         } catch {
             return error.localizedDescription
@@ -387,7 +387,7 @@ final class OfflineStore {
         let id = Self.id(for: title, episode: episode)
         guard let hash = source.hash else { throw UserFacingError("This file can’t be downloaded.") }
         if let size = source.sizeBytes, let free = Self.freeBytes(), free < size + Self.spare {
-            throw UserFacingError("Not enough space: this needs \(Self.format(size)) and the phone has \(Self.format(free)) free.")
+            throw UserFacingError("Not enough space. This needs \(Self.format(size)) and this iPhone has \(Self.format(free)) free.")
         }
         try clearSlot(id)
         let ext = (source.filename as NSString).pathExtension.lowercased()
@@ -590,7 +590,7 @@ final class OfflineStore {
 
     /// Asks Torrentio for the same file again, and its link through the tunnel or from Real-Debrid.
     private func resolve(_ d: OfflineDownload) async throws -> URL {
-        guard let token = RealDebrid.token() else { throw Fatal("Connect Real-Debrid or a Vela Tunnel in Settings › Servers to download.") }
+        guard let token = RealDebrid.token() else { throw Fatal("Connect Real-Debrid or Vela Tunnel in Settings › Servers to download.") }
         if let problem = await Self.downloadProblem() {
             if RealDebrid.isTunnel, (try? await VelaTunnel.info()) != nil { throw Fatal(problem) }
             throw UserFacingError(problem)
@@ -629,7 +629,7 @@ final class OfflineStore {
                 defer { try? input.close() }
                 while let chunk = try input.read(upToCount: 2 * 1024 * 1024), !chunk.isEmpty { try out.write(contentsOf: chunk) }
             } catch {
-                set(id, .failed, error: "The phone is full, or the download couldn’t be saved. Free some space, then try again.")
+                set(id, .failed, error: "This iPhone is full, or the download couldn’t be saved. Free some space, then try again.")
                 return
             }
             try? FileManager.default.removeItem(at: piece)
@@ -764,7 +764,7 @@ final class OfflineStore {
         holdUntil[id] = max(holdUntil[id] ?? until, until)
         limit[id] = max(1, (limit[id] ?? (download(id)?.stream != nil ? Self.segmentsAtOnce : Self.piecesAtOnce)) - 1)
         guard first, download(id)?.state == .downloading else { return }
-        set(id, .waiting, error: "Server busy · resuming in \(Int(seconds)) s")
+        set(id, .waiting, error: "Server busy. Carrying on in \(Int(seconds))s.")
         Task {
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard let d = self.download(id), d.state == .waiting else { return }
@@ -1066,26 +1066,37 @@ final class OfflineStore {
         }
     }
 
+    /// Sizes with one decimal at most: "4.2 GB", "12 GB", "850 MB".
     static func format(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+        guard bytes > 0 else { return "0 MB" }
+        func shown(_ value: Double, _ unit: String) -> String {
+            if value >= 10 { return "\(Int(value.rounded())) \(unit)" }
+            let text = String(format: "%.1f", value)
+            return "\(text.hasSuffix(".0") ? String(text.dropLast(2)) : text) \(unit)"
+        }
+        let gb = Double(bytes) / 1_000_000_000
+        if gb >= 1 { return shown(gb, "GB") }
+        let mb = Double(bytes) / 1_000_000
+        // Under 0.1 MB (a slow moment's speed, a tiny caption file): kilobytes, so it doesn't read "0 MB".
+        return mb >= 0.1 ? shown(mb, "MB") : shown(max(1, Double(bytes) / 1_000), "KB")
     }
 
-    /// A rough time left: "About 12 min", "About 1 h 20 min", "Less than a minute".
+    /// Time left, as the rest of the app writes it: "1h 20m", "12m", "Under a minute".
     static func roughTime(_ seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite else { return nil }
-        if seconds < 60 { return "Less than a minute" }
+        if seconds < 60 { return "Under a minute" }
         let minutes = Int((seconds / 60).rounded())
-        return minutes >= 60 ? "About \(minutes / 60) h \(minutes % 60) min" : "About \(minutes) min"
+        guard minutes >= 60 else { return "\(minutes)m" }
+        return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
-    /// One line for a download that isn't finished: where it's at.
+    /// One line for a download that isn't finished: where it's at, in the viewer's words (`DownloadProblem`).
     func stateLine(_ d: OfflineDownload) -> String {
         let percent = Int((shownFraction(d) * 100).rounded())
         switch d.state {
-        case .queued: return d.bytes > 0 ? "Queued · \(percent)%" : "Queued"
+        case .queued: return d.bytes > 0 ? "Waiting · \(percent)%" : "Waiting"
         case .paused: return "Paused · \(percent)%"
-        case .waiting: return d.error ?? "Waiting…"
-        case .failed: return d.error ?? "Stopped"
+        case .waiting, .failed: return DownloadProblem.of(d).title
         case .done: return "Downloaded"
         case .downloading:
             if let left = Self.roughTime(eta[d.id]) { return "\(left) left" }
@@ -1161,7 +1172,7 @@ final class OfflineSessionDelegate: NSObject, URLSessionDownloadDelegate, @unche
                 let target = OfflineStore.pieceURL(id: id, start: start)
                 try? fm.removeItem(at: target)
                 do { try fm.moveItem(at: location, to: target); report(job, .saved(total: numbers[2])) } catch {
-                    report(job, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
+                    report(job, .refused("This iPhone is full, or the download couldn’t be saved. Free some space, then try again."))
                 }
             case 200 where start == 0:
                 // The whole file at once (a server that ignored the range): it is the first and only piece.
@@ -1191,7 +1202,7 @@ final class OfflineSessionDelegate: NSObject, URLSessionDownloadDelegate, @unche
                 try? fm.createDirectory(at: OfflineStore.streamFolder(id), withIntermediateDirectories: true)
                 try? fm.removeItem(at: target)
                 do { try fm.moveItem(at: location, to: target); report(job, .saved(total: 0)) } catch {
-                    report(job, .refused("The phone is full, or the download couldn’t be saved. Free some space, then try again."))
+                    report(job, .refused("This iPhone is full, or the download couldn’t be saved. Free some space, then try again."))
                 }
             case 429:
                 report(job, .limited(seconds: OfflineStore.waitFor(http)))

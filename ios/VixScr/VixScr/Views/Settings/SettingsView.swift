@@ -16,7 +16,6 @@ struct SettingsView: View {
     @State private var isTestingServer = false
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
-    @State private var showRestartAlert = false
     @State private var newAnimeServerName = ""
     @State private var newAnimeServerURL = ""
     @State private var editingAnimeIndex: Int?
@@ -25,14 +24,14 @@ struct SettingsView: View {
     @State private var exportDocument: VelaBackupDocument?
     @State private var isExporting = false
     @State private var isImporting = false
-    @State private var showImportConfirm = false
     @State private var pendingImportURL: URL?
     @AppStorage(CaptionSize.storageKey) private var captionScale = CaptionSize.medium.rawValue
     @AppStorage("vela_rotate_clockwise") private var rotateClockwise = true
     @State private var debridTokenText = ""
     @State private var debridConnected = RealDebrid.token() != nil
     @State private var debridAccount: RealDebrid.Account?
-    @State private var debridError: String?
+    /// The tunnel or Real-Debrid isn't answering: shown under its section, with Copy Details.
+    @State private var debridProblem: ErrorReport?
     @State private var debridBusy = false
     /// Real-Debrid is reached through a Vela Tunnel (a laptop at home) instead of a token.
     @State private var debridViaTunnel = RealDebrid.isTunnel
@@ -43,6 +42,12 @@ struct SettingsView: View {
     @State private var subdlKeyText = ""
     @State private var subdlConnected = SubDL.key() != nil
     @State private var subdlBusy = false
+    /// An action that failed: shown as an alert with Copy Details.
+    @State private var failure: ErrorReport?
+    /// A destructive action waiting for the viewer to confirm it.
+    @State private var confirm: PendingConfirm?
+    /// Bumped on every delete, for its haptic.
+    @State private var deletions = 0
 
     /// Top level is a short list of categories, like the Settings app; each
     /// pushes a Form built from the section properties below. The pages are
@@ -60,44 +65,44 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink { generalPage } label: {
-                        SettingsCategoryRow(title: "General", symbol: "gearshape.fill", color: .gray,
-                                            value: store.credential.isEmpty ? "Add TMDB Key" : nil)
+                        SettingsCategoryRow(title: "General", symbol: "gearshape.fill",
+                                            value: store.credential.isEmpty ? "Add Key" : nil)
                     }
                     NavigationLink { appearancePage } label: {
-                        SettingsCategoryRow(title: "Appearance", symbol: "paintbrush.fill", color: .blue)
+                        SettingsCategoryRow(title: "Appearance", symbol: "paintbrush.fill")
                     }
                     NavigationLink { playbackPage } label: {
-                        SettingsCategoryRow(title: "Playback", symbol: "play.rectangle.fill", color: .red)
+                        SettingsCategoryRow(title: "Playback", symbol: "play.rectangle.fill")
                     }
                 }
 
                 Section {
                     NavigationLink { serversPage } label: {
-                        SettingsCategoryRow(title: "Servers", symbol: "server.rack", color: .indigo,
+                        SettingsCategoryRow(title: "Servers", symbol: "server.rack",
                                             value: "\(store.servers.shownIndices.count)")
                     }
                     // Only with Real-Debrid connected: everything on it works through that account.
                     if debridConnected {
-                        NavigationLink { torrentioPage } label: {
-                            SettingsCategoryRow(title: "Torrentio", symbol: "arrow.down.circle.fill", color: .teal)
+                        NavigationLink { debridPlaybackPage } label: {
+                            SettingsCategoryRow(title: debridPlaybackTitle, symbol: "arrow.down.circle.fill")
                         }
                     }
                     NavigationLink { animePage } label: {
-                        SettingsCategoryRow(title: "Anime", symbol: "sparkles", color: .pink,
+                        SettingsCategoryRow(title: "Anime", symbol: "sparkles",
                                             value: store.animeEnabled ? "On" : "Off")
                     }
                 }
 
                 Section {
                     NavigationLink { devicesPage } label: {
-                        SettingsCategoryRow(title: "Watch Together & Devices", symbol: "person.2.fill", color: .green,
+                        SettingsCategoryRow(title: "Devices", symbol: "person.2.fill",
                                             value: DeviceLink.shared.connectedDesktop?.name)
                     }
                     NavigationLink { dataPage } label: {
-                        SettingsCategoryRow(title: "Data", symbol: "externaldrive.fill", color: .orange)
+                        SettingsCategoryRow(title: "Data", symbol: "externaldrive.fill")
                     }
                     NavigationLink { ModelsSettingsView() } label: {
-                        SettingsCategoryRow(title: "Models", symbol: "cpu.fill", color: .purple)
+                        SettingsCategoryRow(title: "Models", symbol: "cpu.fill")
                     }
                 }
             }
@@ -111,6 +116,7 @@ struct SettingsView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .sensoryFeedback(.impact(weight: .medium), trigger: deletions)
         .onAppear { credentialText = store.credential }
     }
 
@@ -122,20 +128,21 @@ struct SettingsView: View {
                 if let username = CloudAccount.shared.username {
                     Text(String(username.prefix(1)).uppercased())
                         .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .frame(width: 44, height: 44)
-                        .background(Circle().fill(Color.blue.gradient))
+                        .background(Circle().fill(.white))
                 } else {
                     Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.blue)
+                        .font(.largeTitle)
+                        .foregroundStyle(VixTheme.secondaryText)
+                        .frame(width: 44, height: 44)
                 }
             }
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(storeAccountName)
                     .font(.headline)
-                Text(CloudAccount.shared.username == nil ? "Sign in or create a Vela account" : "Vela Cloud, sync and devices")
+                Text(CloudAccount.shared.username == nil ? "Keep your library the same on every device" : "Vela Account")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
         }
@@ -152,6 +159,7 @@ struct SettingsView: View {
         }
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(SettingsPresenters(failure: $failure, confirm: $confirm))
     }
 
     private var appearancePage: some View {
@@ -161,16 +169,6 @@ struct SettingsView: View {
         }
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
-        .alert("Restart Required", isPresented: $showRestartAlert) {
-            Button("Restart Now", role: .destructive) {
-                // exit(0) is the accepted iOS pattern for forced app restart.
-                // The OS relaunches the app cleanly from scratch.
-                exit(0)
-            }
-            Button("Later", role: .cancel) {}
-        } message: {
-            Text("Performance mode changes take full effect after restarting Vela.")
-        }
     }
 
     private var playbackPage: some View {
@@ -178,6 +176,7 @@ struct SettingsView: View {
             playerSection
             QuickResumeSection()
             introSection
+            introOverridesSection
             captionsSection
             titleSettingsSection
         }
@@ -193,14 +192,19 @@ struct SettingsView: View {
         }
         .navigationTitle("Servers")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(SettingsPresenters(failure: $failure, confirm: $confirm))
     }
 
-    /// How Torrentio's files play. (Downloads are saved on the phone: the Downloads tab.)
-    private var torrentioPage: some View {
+    /// The Torrentio server under the name the viewer sees: "Real-Debrid" or "Vela Tunnel".
+    private var debridPlaybackTitle: String { "\(StreamServer.torrentio.shownName) Playback" }
+
+    /// How the Real-Debrid / Vela Tunnel server's files play. (Downloads are saved on the phone: the Downloads tab.)
+    private var debridPlaybackPage: some View {
         Form {
             torrentioPlayerSection
+            segmentSearchSection
         }
-        .navigationTitle("Torrentio")
+        .navigationTitle(debridPlaybackTitle)
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -213,13 +217,14 @@ struct SettingsView: View {
         }
         .navigationTitle("Anime")
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(SettingsPresenters(failure: $failure, confirm: $confirm))
     }
 
     private var devicesPage: some View {
         Form {
             devicesSection
         }
-        .navigationTitle("Watch Together & Devices")
+        .navigationTitle("Devices")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -238,7 +243,7 @@ struct SettingsView: View {
             contentType: .json,
             defaultFilename: "Vela Backup \(Date().formatted(.iso8601.year().month().day()))"
         ) { result in
-            if case .success = result { showToast("Vela data exported") }
+            if case .success = result { showToast("Backup exported") }
             exportDocument = nil
         }
         // UIKit picker in copy mode: works without security-scoped access,
@@ -248,16 +253,16 @@ struct SettingsView: View {
             BackupDocumentPicker { url in
                 isImporting = false
                 pendingImportURL = url
-                showImportConfirm = true
+                confirm = PendingConfirm(
+                    title: "Import this backup?",
+                    message: "It replaces the key, favourites, watch history and settings on this iPhone.",
+                    button: "Import Backup",
+                    action: { performImport() },
+                    cancel: { pendingImportURL = nil })
             }
             .ignoresSafeArea()
         }
-        .alert("Import Vela Data?", isPresented: $showImportConfirm) {
-            Button("Import", role: .destructive) { performImport() }
-            Button("Cancel", role: .cancel) { pendingImportURL = nil }
-        } message: {
-            Text("This replaces your current key, history, favourites and settings with the backup.")
-        }
+        .modifier(SettingsPresenters(failure: $failure, confirm: $confirm))
     }
 
     private func showToast(_ message: String) {
@@ -270,14 +275,19 @@ struct SettingsView: View {
         }
     }
 
+    /// The sentence under a failed connect: the viewer's connection, or the key itself.
+    private static func connectAdvice(_ error: Error, otherwise: String) -> String {
+        error is URLError ? "Check your connection, then try again." : otherwise
+    }
+
     private var credentialSection: some View {
         Section {
             HStack {
                 Group {
                     if showCredential {
-                        TextField("TMDB API key or read access token", text: $credentialText)
+                        TextField("TMDB API key", text: $credentialText)
                     } else {
-                        SecureField("TMDB API key or read access token", text: $credentialText)
+                        SecureField("TMDB API key", text: $credentialText)
                     }
                 }
                 .textInputAutocapitalization(.never)
@@ -286,23 +296,31 @@ struct SettingsView: View {
                     showCredential.toggle()
                 } label: {
                     Image(systemName: showCredential ? "eye.slash" : "eye")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(showCredential ? "Hide credential" : "Show credential")
+                .accessibilityLabel(showCredential ? "Hide Key" : "Show Key")
             }
 
             Button("Save Key") { save() }
             if !store.credential.isEmpty {
-                Button("Clear Key", role: .destructive) {
-                    credentialText = ""
-                    store.credential = ""
-                    showToast("TMDB key cleared")
+                Button("Remove Key", role: .destructive) {
+                    confirm = PendingConfirm(
+                        title: "Remove the key?",
+                        message: "Titles stop loading until you add a key again.",
+                        button: "Remove Key") {
+                            credentialText = ""
+                            store.credential = ""
+                            deletions += 1
+                            showToast("Key removed")
+                        }
                 }
             }
         } header: {
-            Text("TMDB API Key")
+            Text("Catalogue")
         } footer: {
-            Text("VixSrc is currently the only streaming API we've tested that doesn't display ads. You can add your own APIs below. The app blocks pop-ups and redirects, but this may not work with untested APIs.")
+            Text("Titles and artwork load with this key.")
         }
     }
 
@@ -313,36 +331,46 @@ struct SettingsView: View {
         Section {
             if debridConnected && debridViaTunnel {
                 // Through a tunnel the account is the tunnel owner's: only the password's own details are shown.
-                LabeledContent("Connected as", value: tunnelInfo?.nickname ?? "Connected")
+                if let nickname = tunnelInfo?.nickname {
+                    LabeledContent("Connected As", value: nickname)
+                } else {
+                    Text("Connected")
+                }
                 if let tunnelInfo {
                     if let cap = tunnelInfo.capMbps {
-                        Text(VelaTunnel.capMessage(cap)).font(.footnote).foregroundStyle(.orange)
-                    } else {
-                        Text("This password has no streaming limit.").font(.footnote).foregroundStyle(.secondary)
+                        Text(VelaTunnel.capMessage(cap)).font(.footnote).foregroundStyle(VixTheme.warning)
                     }
                     if !tunnelInfo.allowDownloads {
-                        Text("This password can’t start downloads.").font(.footnote).foregroundStyle(.secondary)
+                        Text("This password can’t download.").font(.footnote).foregroundStyle(.secondary)
                     }
                     if let problem = tunnelInfo.accountProblem {
-                        Text(problem).font(.footnote).foregroundStyle(.red)
+                        if problem == VelaTunnel.noAccountMessage {
+                            Text(problem).font(.footnote).foregroundStyle(VixTheme.warning)
+                        } else {
+                            InlineProblem(report: ErrorReport(
+                                title: "The tunnel’s Real-Debrid account isn’t working",
+                                message: "The tunnel’s Real-Debrid account isn’t working right now.",
+                                location: "Settings › Servers", doing: "Checking the Vela Tunnel",
+                                server: "Vela Tunnel", details: [problem]))
+                        }
                     }
                 }
-                if let debridError {
-                    Text(debridError).font(.footnote).foregroundStyle(.red)
+                if let debridProblem {
+                    InlineProblem(report: debridProblem)
                 }
-                Button("Disconnect", role: .destructive) { disconnectDebrid("Vela Tunnel disconnected") }
+                Button("Disconnect", role: .destructive) { confirmDisconnect("Vela Tunnel") }
             } else if debridConnected {
-                Text("Your Real-Debrid token is connected below. Disconnect it to use a Vela Tunnel instead.")
+                Text("Your own Real-Debrid account is connected below. Disconnect it to use a tunnel.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                TextField("Address (home.duckdns.org)", text: $tunnelAddressText)
+                TextField("Address, like home.duckdns.org", text: $tunnelAddressText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
-                SecureField("Tunnel password", text: $tunnelPasswordText)
+                SecureField("Password", text: $tunnelPasswordText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(debridBusy ? "Checking…" : "Connect") {
+                Button(debridBusy ? "Connecting…" : "Connect") {
                     Task { await connectTunnel() }
                 }
                 .disabled(debridBusy || tunnelAddressText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -351,7 +379,7 @@ struct SettingsView: View {
         } header: {
             Text("Vela Tunnel")
         } footer: {
-            Text("A Vela Tunnel is a program on a laptop at home. Real-Debrid traffic goes through it, so it always comes from your home network. It uses https and port 8000. Type http:// in front of the address to go without https (an IP address does). The address and password stay in this iPhone’s Keychain; they aren’t synced or backed up. The tunnel’s owner can see this iPhone’s name, model, system, memory, screen and IP address, and what you watch or download through it. The MAC address and personal files are not sent.")
+            Text("The tunnel’s owner can see what you watch through it, and this iPhone’s name, IP address and system details.")
         }
         .task(id: debridConnected) {
             guard debridConnected, RealDebrid.isTunnel else { return }
@@ -359,9 +387,12 @@ struct SettingsView: View {
                 let info = try await VelaTunnel.info(force: true)
                 tunnelInfo = info
                 debridViaTunnel = info != nil
-                debridError = nil
+                debridProblem = nil
             } catch {
-                debridError = error.localizedDescription
+                debridProblem = ErrorReport(
+                    title: "Vela Tunnel", message: "The tunnel isn’t answering right now.",
+                    location: "Settings › Servers", doing: "Checking the connection", server: "Vela Tunnel",
+                    error: error, details: tunnelInfo?.capMbps.map { [VelaTunnel.capDetail($0)] } ?? [])
             }
         }
     }
@@ -372,24 +403,24 @@ struct SettingsView: View {
             if debridConnected && !debridViaTunnel {
                 LabeledContent("Account", value: debridAccount?.username ?? "Connected")
                 if let expiration = debridAccount?.expiration {
-                    LabeledContent("Premium until", value: expiration.formatted(date: .abbreviated, time: .omitted))
+                    LabeledContent("Premium Until", value: expiration.formatted(date: .abbreviated, time: .omitted))
                 }
                 if debridAccount?.premium == false {
-                    Text("This account has no premium time, so Torrentio won’t find files.")
-                        .font(.footnote).foregroundStyle(.orange)
+                    Text("This account has no premium time left, so nothing can play.")
+                        .font(.footnote).foregroundStyle(VixTheme.warning)
                 }
-                if let debridError {
-                    Text(debridError).font(.footnote).foregroundStyle(.red)
+                if let debridProblem {
+                    InlineProblem(report: debridProblem)
                 }
-                Button("Disconnect", role: .destructive) { disconnectDebrid("Real-Debrid disconnected") }
+                Button("Disconnect", role: .destructive) { confirmDisconnect("Real-Debrid") }
             } else if debridConnected {
-                Text("Not used while your Vela Tunnel is connected.")
+                Text("Not in use while your Vela Tunnel is connected.")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
-                SecureField("Real-Debrid API token", text: $debridTokenText)
+                SecureField("API token", text: $debridTokenText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(debridBusy ? "Checking…" : "Connect") {
+                Button(debridBusy ? "Connecting…" : "Connect") {
                     Task { await connectDebrid() }
                 }
                 .disabled(debridBusy || debridTokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -400,17 +431,29 @@ struct SettingsView: View {
         } header: {
             Text("Real-Debrid")
         } footer: {
-            Text("Your own Real-Debrid account. The token stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+            Text("Use your own Real-Debrid account instead of a tunnel.")
         }
         .task(id: debridConnected) {
             guard debridConnected, !RealDebrid.isTunnel, let token = RealDebrid.token() else { return }
             do {
                 debridAccount = try await RealDebrid.account(token: token)
-                debridError = nil
+                debridProblem = nil
             } catch {
-                debridError = error.localizedDescription
+                debridProblem = ErrorReport(
+                    title: "Real-Debrid", message: "Real-Debrid isn’t answering right now.",
+                    location: "Settings › Servers", doing: "Checking the connection", server: "Real-Debrid", error: error)
             }
         }
+    }
+
+    /// Asks before forgetting the token or the tunnel.
+    private func confirmDisconnect(_ what: String) {
+        confirm = PendingConfirm(
+            title: "Disconnect \(what)?",
+            message: "Its server disappears from the list until you connect again.",
+            button: "Disconnect") {
+                disconnectDebrid("\(what) disconnected")
+            }
     }
 
     /// Forgets the token or the tunnel (there is only ever one).
@@ -422,10 +465,10 @@ struct SettingsView: View {
         debridViaTunnel = false
         debridAccount = nil
         tunnelInfo = nil
-        debridError = nil
+        debridProblem = nil
     }
 
-    // MARK: Torrentio player
+    // MARK: Real-Debrid / Vela Tunnel player
 
     @AppStorage(RemuxService.enabledKey) private var torrentioApplePlayer = RemuxService.enabledByDefault
 
@@ -433,30 +476,42 @@ struct SettingsView: View {
 
     private var torrentioPlayerSection: some View {
         Section {
-            Toggle("Use Apple’s player (experimental)", isOn: $torrentioApplePlayer)
-            Picker("Find segments in mpv", selection: $mpvSegmentSearch) {
-                Text("Wi-Fi only").tag(SegmentScanSetting.wifiOnly.rawValue)
-                Text("Always").tag(SegmentScanSetting.always.rawValue)
-                Text("Off").tag(SegmentScanSetting.off.rawValue)
-            }
-            NavigationLink("Player log") { RemuxLogView() }
+            Toggle("Use Apple’s Player (Experimental)", isOn: $torrentioApplePlayer)
+            NavigationLink("Player Log") { RemuxLogView() }
         } header: {
-            Text("Torrentio player")
+            Text("Player")
         } footer: {
-            Text("Repackages each file on this iPhone so Apple’s player can play it, which brings back segments, captions and Picture in Picture. Sound is converted to AAC, and the file’s own subtitles are read as it plays. H.264 and HEVC (including HDR10) files use it; AV1, VP9, 10-bit H.264 and Dolby Vision profile 5 still play in the built-in player. If it can’t start a file it falls back by itself.\n\nFiles the built-in player (mpv) plays can still have your recorded segments found: the file is read a second time, a couple of minutes around where each segment usually is, and that uses data. Files whose picture can’t be read (AV1, VP9, 10-bit H.264, Dolby Vision profile 5) are matched by sound only, so segments you recorded by picture alone aren’t found in them.")
+            Text("Apple’s player adds Picture in Picture to most files, and switches back by itself when one won’t play.")
         }
     }
 
-    // MARK: SubDL (Torrentio subtitles)
+    private var segmentSearchSection: some View {
+        Section {
+            Picker("Find Recorded Segments", selection: $mpvSegmentSearch) {
+                Text("Wi-Fi Only").tag(SegmentScanSetting.wifiOnly.rawValue)
+                Text("Always").tag(SegmentScanSetting.always.rawValue)
+                Text("Off").tag(SegmentScanSetting.off.rawValue)
+            }
+        } footer: {
+            Text("For files Apple’s player can’t play, this reads part of the file again, which uses data.")
+        }
+    }
+
+    // MARK: SubDL (more captions)
 
     private var subdlSection: some View {
         Section {
             if subdlConnected {
                 LabeledContent("SubDL", value: "Connected")
                 Button("Disconnect", role: .destructive) {
-                    SubDL.clearKey()
-                    subdlConnected = false
-                    showToast("SubDL disconnected")
+                    confirm = PendingConfirm(
+                        title: "Disconnect SubDL?",
+                        message: "Its captions stop appearing in the player. You’ll need the key to connect again.",
+                        button: "Disconnect") {
+                            SubDL.clearKey()
+                            subdlConnected = false
+                            showToast("SubDL disconnected")
+                        }
                 }
             } else {
                 SecureField("SubDL API key", text: $subdlKeyText)
@@ -471,9 +526,9 @@ struct SettingsView: View {
                 }
             }
         } header: {
-            Text("SubDL Subtitles")
+            Text("More Captions")
         } footer: {
-            Text("Adds subtitles from SubDL to Torrentio files, next to the file’s own tracks and OpenSubtitles. The free key allows 2,000 lookups a day. It stays in this iPhone’s Keychain; it isn’t synced or backed up.")
+            Text("Adds caption languages that some titles don’t come with.")
         }
     }
 
@@ -488,14 +543,18 @@ struct SettingsView: View {
         do {
             try await SubDL.check(key: key)
             guard SubDL.saveKey(key) else {
-                showToast("Couldn’t save the key")
+                failure = ErrorReport(title: "Couldn’t save the key", message: "Try again.",
+                                      location: "Settings › General", doing: "Connecting SubDL",
+                                      details: ["Keychain save failed"])
                 return
             }
             subdlKeyText = ""
             subdlConnected = true
             showToast("SubDL connected")
         } catch {
-            showToast(error.localizedDescription)
+            failure = ErrorReport(title: "Couldn’t connect SubDL",
+                                  message: Self.connectAdvice(error, otherwise: "That key didn’t work. Check it, then try again."),
+                                  location: "Settings › General", doing: "Connecting SubDL", error: error)
         }
     }
 
@@ -510,13 +569,15 @@ struct SettingsView: View {
         do {
             let info = try await VelaTunnel.hello(address: address, password: password)
             guard RealDebrid.saveTunnel(address: address, password: password) else {
-                showToast("Couldn\u{2019}t save the tunnel")
+                failure = ErrorReport(title: "Couldn\u{2019}t save the tunnel", message: "Try again.",
+                                      location: "Settings › Servers", doing: "Connecting a Vela Tunnel",
+                                      server: "Vela Tunnel", details: ["Keychain save failed"])
                 return
             }
             VelaTunnel.remember(info)
             tunnelInfo = info
             debridAccount = info.account
-            debridError = nil
+            debridProblem = nil
             tunnelAddressText = ""
             tunnelPasswordText = ""
             debridViaTunnel = true
@@ -525,7 +586,10 @@ struct SettingsView: View {
             // A capped password is told so straight away: some files will be unavailable.
             showToast(info.capMbps.map(VelaTunnel.capMessage) ?? "Vela Tunnel connected")
         } catch {
-            showToast(error.localizedDescription)
+            failure = ErrorReport(title: "Couldn\u{2019}t connect to the Vela Tunnel",
+                                  message: "Check the address and password, and that the tunnel\u{2019}s computer is on.",
+                                  location: "Settings › Servers", doing: "Connecting a Vela Tunnel",
+                                  server: "Vela Tunnel", error: error)
         }
     }
 
@@ -540,11 +604,13 @@ struct SettingsView: View {
         do {
             let account = try await RealDebrid.account(token: token)
             guard RealDebrid.saveToken(token) else {
-                showToast("Couldn’t save the token")
+                failure = ErrorReport(title: "Couldn’t save the token", message: "Try again.",
+                                      location: "Settings › Servers", doing: "Connecting Real-Debrid",
+                                      server: "Real-Debrid", details: ["Keychain save failed"])
                 return
             }
             debridAccount = account
-            debridError = nil
+            debridProblem = nil
             debridTokenText = ""
             debridViaTunnel = false
             tunnelInfo = nil
@@ -552,7 +618,10 @@ struct SettingsView: View {
             DebridLink.shared.refresh()
             showToast("Real-Debrid connected")
         } catch {
-            showToast(error.localizedDescription)
+            failure = ErrorReport(title: "Couldn’t connect Real-Debrid",
+                                  message: Self.connectAdvice(error, otherwise: "That token didn’t work. Copy it again from real-debrid.com, then try again."),
+                                  location: "Settings › Servers", doing: "Connecting Real-Debrid",
+                                  server: "Real-Debrid", error: error)
         }
     }
 
@@ -568,11 +637,11 @@ struct SettingsView: View {
                 }
                 .labelStyle(.titleAndIcon)
             }
-            Toggle("Suggest Pasted Party Links", isOn: $pasteBannerEnabled)
+            Toggle("Offer to Join Copied Links", isOn: $pasteBannerEnabled)
         } header: {
-            Text("Watch Together")
+            Text("Watch Party")
         } footer: {
-            Text("Copy a watch party invite link, then paste it here to join. Useful when tapping the link doesn't open Vela (for example inside LiveContainer). The toggle controls the \"Got a watch party link?\" banner that appears when a link is on your clipboard.")
+            Text("Paste a watch party link here if tapping it doesn’t open Vela.")
         }
     }
 
@@ -583,37 +652,33 @@ struct SettingsView: View {
                 DevicesView()
             } label: {
                 HStack {
-                    Label("Devices", systemImage: "desktopcomputer")
+                    Label("Computers", systemImage: "desktopcomputer")
                     Spacer()
-                    Text(DeviceLink.shared.connectedDesktop?.name ?? (DeviceLink.shared.paired.isEmpty ? "Connect" : "Not connected"))
+                    Text(DeviceLink.shared.connectedDesktop?.name ?? (DeviceLink.shared.paired.isEmpty ? "Connect" : "Not Connected"))
                         .foregroundStyle(.secondary)
                 }
             }
         } footer: {
-            Text("Pair with Vela on your computer to play there from this iPhone and keep your library in sync.")
+            Text("Play on your computer from this iPhone, and keep both in sync.")
         }
     }
 
     private var performanceSection: some View {
         Section {
+            // Applies at once through the environment; only the bars at the top and bottom (UIKit appearance) wait
+            // for the next launch, which the footer says.
             Toggle("Performance Mode", isOn: Binding(
                 get: { store.performanceMode },
-                set: { newValue in
-                    store.performanceMode = newValue
-                    showRestartAlert = true
-                }
+                set: { store.performanceMode = $0 }
             ))
-            Toggle("Ultra Performance Mode", isOn: Binding(
+            Toggle("Maximum Performance", isOn: Binding(
                 get: { store.ultraPerformanceMode },
-                set: { newValue in
-                    store.ultraPerformanceMode = newValue
-                    showRestartAlert = true
-                }
+                set: { store.ultraPerformanceMode = $0 }
             ))
         } header: {
             Text("Performance")
         } footer: {
-            Text("Performance Mode disables Liquid Glass blur and animations. Ultra Performance Mode also hides backdrop images. Use either on older hardware or to save battery.")
+            Text("For older iPhones. The top and bottom bars change the next time you open Vela.")
         }
     }
 
@@ -625,7 +690,7 @@ struct SettingsView: View {
 
     private var playerSection: some View {
         Section {
-            Picker("Double-Tap Skip", selection: Binding(
+            Picker("Skip Back and Forward By", selection: Binding(
                 get: { store.seekInterval },
                 set: { store.seekInterval = $0 }
             )) {
@@ -636,12 +701,12 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             Picker("Rotate Direction", selection: $rotateClockwise) {
                 Text("Clockwise").tag(true)
-                Text("Counterclockwise").tag(false)
+                Text("Anticlockwise").tag(false)
             }
         } header: {
             Text("Player")
         } footer: {
-            Text("Double-tap the left or right of the video to skip back or forward, and hold either edge for 2× speed. Tap the centre to play or pause. Pinch out to zoom up to 3×; it snaps to fill the screen when close. Pinch in to return to the full picture. The Rotate button turns the picture in the direction above, even with rotation lock on.")
+            Text("Double-tap either side of the video to skip back or forward by this much.")
         }
     }
 
@@ -669,42 +734,55 @@ struct SettingsView: View {
         } header: {
             Text("Captions")
         } footer: {
-            Text("Caption Style: size, colour, font, background and edge for every caption Vela shows. Split by Speaker starts a new auto-caption line when someone else talks, with an em dash for each speaker in a quick exchange. Caption Diagnostics shows how far ahead auto captions are ready, at the top of the player.")
+            Text("Caption Diagnostics shows how far ahead auto captions are ready, at the top of the player.")
         }
     }
 
     private var introSection: some View {
         Section {
-            Toggle("Automatically Skip Intros", isOn: Binding(
+            Toggle("Skip Intros Automatically", isOn: Binding(
                 get: { store.autoSkipIntro },
                 set: { store.autoSkipIntro = $0 }
             ))
-            if !store.introOverrides.isEmpty {
+        } header: {
+            Text("Skipping")
+        } footer: {
+            Text("In a watch party, only the host skips.")
+        }
+    }
+
+    /// Intro times set for a whole show in an earlier version: they still apply, so they can be removed here.
+    @ViewBuilder private var introOverridesSection: some View {
+        if !store.introOverrides.isEmpty {
+            Section {
                 ForEach(store.introOverrides.keys.sorted(), id: \.self) { key in
                     if let o = store.introOverrides[key] {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(o.title.isEmpty ? key : o.title)
-                                Text("Older custom intro \(Self.clock(o.start)) – \(Self.clock(o.end))\(o.isComplete ? "" : " (incomplete)")")
+                                Text(o.title.isEmpty ? "Untitled Show" : o.title)
+                                Text(o.isComplete ? "\(Self.clock(o.start)) to \(Self.clock(o.end))" : "Incomplete, so not used")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button(role: .destructive) {
                                 store.introOverrides[key] = nil
+                                deletions += 1
                             } label: {
                                 Image(systemName: "trash")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove custom intro for \(o.title)")
+                            .accessibilityLabel("Remove the intro time for \(o.title.isEmpty ? "this show" : o.title)")
                         }
                     }
                 }
+            } header: {
+                Text("Intro Times from an Earlier Version")
+            } footer: {
+                Text("These still skip the intro in every episode of these shows.")
             }
-        } header: {
-            Text("Intros")
-        } footer: {
-            Text("Skip actions use SkipDB data (ODbL 1.0), with TheIntroDB or AniSkip fallback; in a watch party only the host skips automatically. To skip your own parts of a show, open Show Settings under its player and record a segment.")
         }
     }
 
@@ -731,9 +809,9 @@ struct SettingsView: View {
                     }
                 }
             } header: {
-                Text("Show & Movie Settings")
+                Text("Titles with Their Own Settings")
             } footer: {
-                Text("Titles with their own captions, audio or skipping. Change them under each title's player; swipe to reset one.")
+                Text("Change these under each title’s player; swipe to reset one.")
             }
         }
     }
@@ -741,18 +819,18 @@ struct SettingsView: View {
     private func titleSettingsSummary(_ settings: TitleSettings) -> String {
         var parts: [String] = []
         if settings.caption.enabled { parts.append("Captions") }
-        if settings.captionTiming.enabled { parts.append("Timing") }
-        if settings.audio.enabled { parts.append(settings.kind == .anime ? "Sub/Dub" : "Audio") }
+        if settings.captionTiming.enabled { parts.append("Caption timing") }
+        if settings.audio.enabled { parts.append(settings.kind == .anime ? "Sub or Dub" : "Audio") }
         if settings.skipping.enabled {
             let count = settings.skipping.allSegments.count
-            parts.append(settings.skipping.source == .recorded ? (count == 1 ? "1 segment" : "\(count) segments") : "Online skips")
+            parts.append(settings.skipping.source == .recorded ? (count == 1 ? "1 segment" : "\(count) segments") : "Automatic skips")
         }
         return parts.isEmpty ? "Recorded segments kept" : parts.joined(separator: " · ")
     }
 
     private var cardSizeSection: some View {
-        Section("Poster Size") {
-            Picker("Card Density", selection: Binding(
+        Section("Posters") {
+            Picker("Poster Size", selection: Binding(
                 get: { store.cardSize },
                 set: { store.cardSize = $0 }
             )) {
@@ -764,15 +842,22 @@ struct SettingsView: View {
     }
 
     private var searchHistorySection: some View {
-        Section("Local Data") {
-            Button("Clear Recently Watched", role: .destructive) {
-                store.recents = []
-                showToast("Recently watched cleared")
+        Section("History") {
+            Button("Clear Watch History…", role: .destructive) {
+                confirm = PendingConfirm(
+                    title: "Clear watch history?",
+                    message: "Everything leaves Continue Watching on this iPhone.",
+                    button: "Clear Watch History") {
+                        store.recents = []
+                        deletions += 1
+                        showToast("Watch history cleared")
+                    }
             }
             .disabled(store.recents.isEmpty)
 
             Button("Clear Recent Searches", role: .destructive) {
                 store.clearSearchHistory()
+                deletions += 1
                 showToast("Recent searches cleared")
             }
             .disabled(store.searchHistory.isEmpty)
@@ -780,8 +865,13 @@ struct SettingsView: View {
     }
 
     private var aboutSection: some View {
-        Section("About") {
+        Section {
             LabeledContent("Version", value: Bundle.main.appVersionString)
+        } header: {
+            Text("About")
+        } footer: {
+            // The skip times' licence asks for this notice.
+            Text("Skip times come from SkipDB, under the Open Database License.")
         }
     }
 
@@ -798,6 +888,11 @@ struct SettingsView: View {
         store.servers.shownIndices.map { ServerRow(index: $0, server: store.servers[$0]) }
     }
 
+    /// An address as shown in a row: without its scheme.
+    private static func shownBase(_ base: String) -> String {
+        base.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
+    }
+
     private var serverManagementSection: some View {
         Section {
             ForEach(shownServerRows) { row in
@@ -805,14 +900,14 @@ struct SettingsView: View {
                 let server = row.server
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.shownName).font(.subheadline.weight(.semibold))
-                    Text(server.shownAddress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(server.isTorrentio ? server.shownAddress : Self.shownBase(server.shownAddress))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                // Real Debrid / Vela Server comes and goes with the account below: it isn't edited or deleted here.
+                // Real-Debrid / Vela Tunnel comes and goes with the account below: it isn't edited or deleted here.
                 .swipeActions(edge: .trailing) {
                     if !server.isTorrentio {
                         Button(role: .destructive) {
-                            store.removeServer(at: index)
-                            showToast("\(server.shownName) removed")
+                            confirmDeleteServer(server)
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
@@ -823,7 +918,7 @@ struct SettingsView: View {
                         } label: {
                             Label("Edit", systemImage: "pencil")
                         }
-                        .tint(.blue)
+                        .tint(.gray)
                     }
                 }
             }
@@ -843,7 +938,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Name", text: $newServerName)
-                TextField("https://your-api.com", text: $newServerURL)
+                TextField("Address, like https://vixsrc.to", text: $newServerURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -852,7 +947,7 @@ struct SettingsView: View {
                     if let status = serverStatus {
                         Text(status.text)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(status.isError ? .red : .green)
+                            .foregroundStyle(status.isError ? VixTheme.danger : VixTheme.success)
                     }
                     Spacer()
                     Button {
@@ -861,17 +956,19 @@ struct SettingsView: View {
                         if isTestingServer {
                             ProgressView()
                         } else {
-                            Text(editingIndex == nil ? "Add" : "Update")
+                            Text(editingIndex == nil ? "Add Server" : "Save")
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.white)
+                    .foregroundStyle(.black)
                     .disabled(isTestingServer)
                 }
             }
             .padding(.top, 4)
         } header: {
             HStack {
-                Text("Streaming Servers")
+                Text("Servers")
                 Spacer()
                 // Shows drag handles; touch-and-hold dragging works without it too.
                 EditButton()
@@ -879,20 +976,31 @@ struct SettingsView: View {
                     .textCase(nil)
             }
         } footer: {
-            Text("New titles start on the top server. Tap Edit (or touch and hold a server) to drag it into a new order. Swipe left to edit or remove one. Each is tested with movie ID 157336 before saving.")
+            Text("Titles play from the top server first; tap Edit to change the order.")
         }
+    }
+
+    private func confirmDeleteServer(_ server: StreamServer) {
+        let name = server.shownName
+        confirm = PendingConfirm(
+            title: "Delete \(name)?",
+            message: "You can add it again later with its address.",
+            button: "Delete Server") {
+                guard let index = store.servers.firstIndex(where: { $0.id == server.id }) else { return }
+                store.removeServer(at: index)
+                deletions += 1
+                showToast("\(name) deleted")
+            }
     }
 
     // MARK: - Anime servers
 
     private var animeToggleSection: some View {
         Section {
-            Toggle("Anime", isOn: Binding(
+            Toggle("Show Anime", isOn: Binding(
                 get: { store.animeEnabled },
                 set: { store.animeEnabled = $0 }
             ))
-        } footer: {
-            Text("Shows the Anime tab. Turn off to hide it and disable anime servers.")
         }
     }
 
@@ -901,12 +1009,11 @@ struct SettingsView: View {
             ForEach(Array(store.animeServers.enumerated()), id: \.offset) { index, server in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.subheadline.weight(.semibold))
-                    Text(server.base).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(Self.shownBase(server.base)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .swipeActions(edge: .trailing) {
                     Button(role: .destructive) {
-                        store.removeAnimeServer(at: index)
-                        showToast("\(server.name) removed")
+                        confirmDeleteAnimeServer(server)
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
@@ -917,13 +1024,13 @@ struct SettingsView: View {
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }
-                    .tint(.blue)
+                    .tint(.gray)
                 }
             }
 
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Name", text: $newAnimeServerName)
-                TextField("https://animekaitv.to", text: $newAnimeServerURL)
+                TextField("Address, like https://animekaitv.to", text: $newAnimeServerURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -932,7 +1039,7 @@ struct SettingsView: View {
                     if let status = animeServerStatus {
                         Text(status.text)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(status.isError ? .red : .green)
+                            .foregroundStyle(status.isError ? VixTheme.danger : VixTheme.success)
                     }
                     Spacer()
                     Button {
@@ -941,10 +1048,12 @@ struct SettingsView: View {
                         if isTestingAnimeServer {
                             ProgressView()
                         } else {
-                            Text(editingAnimeIndex == nil ? "Add" : "Update")
+                            Text(editingAnimeIndex == nil ? "Add Server" : "Save")
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(.white)
+                    .foregroundStyle(.black)
                     .disabled(isTestingAnimeServer)
                 }
             }
@@ -959,31 +1068,43 @@ struct SettingsView: View {
         } header: {
             Text("Anime Servers")
         } footer: {
-            Text("AnimeKai-compatible sites that power the Anime tab. The first server supplies the catalogue and search; the others are alternatives in the player. Each is tested with a search before saving.")
+            Text("The first server fills the Anime tab.")
         }
+    }
+
+    private func confirmDeleteAnimeServer(_ server: AnimeServer) {
+        confirm = PendingConfirm(
+            title: "Delete \(server.name)?",
+            message: "You can add it again later with its address.",
+            button: "Delete Server") {
+                guard let index = store.animeServers.firstIndex(where: { $0.id == server.id }) else { return }
+                store.removeAnimeServer(at: index)
+                deletions += 1
+                showToast("\(server.name) deleted")
+            }
     }
 
     private func addOrUpdateAnimeServer() async {
         let name = newAnimeServerName.trimmingCharacters(in: .whitespaces)
         var url = newAnimeServerURL.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !url.isEmpty else {
-            animeServerStatus = ("Enter both a name and a URL", true)
+            animeServerStatus = ("Enter a name and an address", true)
             return
         }
         if !url.hasPrefix("http://") && !url.hasPrefix("https://") { url = "https://" + url }
         if url.hasSuffix("/") { url.removeLast() }
 
         isTestingAnimeServer = true
-        animeServerStatus = ("Testing server with a search...", false)
+        animeServerStatus = ("Testing…", false)
         let reachable = await testServer(URL(string: url + "/filter?keyword=naruto"))
         isTestingAnimeServer = false
 
         guard reachable else {
-            animeServerStatus = ("That URL does not seem quite right. The server did not respond.", true)
+            animeServerStatus = ("That server didn’t respond. Check the address.", true)
             return
         }
         store.addOrUpdateAnimeServer(AnimeServer(name: name, base: url), replacing: editingAnimeIndex)
-        animeServerStatus = (editingAnimeIndex == nil ? "Anime server added" : "Anime server updated", false)
+        animeServerStatus = (editingAnimeIndex == nil ? "Server added" : "Server saved", false)
         editingAnimeIndex = nil
         newAnimeServerName = ""
         newAnimeServerURL = ""
@@ -999,20 +1120,21 @@ struct SettingsView: View {
                     exportDocument = VelaBackupDocument(data: try store.exportBackup())
                     isExporting = true
                 } catch {
-                    showToast("Couldn't create backup")
+                    failure = ErrorReport(title: "Couldn’t create the backup", message: "Try again.",
+                                          location: "Settings › Data", doing: "Exporting a backup", error: error)
                 }
             } label: {
-                Label("Export Vela Data", systemImage: "square.and.arrow.up")
+                Label("Export Backup…", systemImage: "square.and.arrow.up")
             }
             Button {
                 isImporting = true
             } label: {
-                Label("Import Vela Data", systemImage: "square.and.arrow.down")
+                Label("Import Backup…", systemImage: "square.and.arrow.down")
             }
         } header: {
             Text("Backup")
         } footer: {
-            Text("Exports your TMDB key, favourites, watch history and timings, search history, servers and preferences to a file. The file contains your API key, so keep it private. Importing replaces everything on this device.")
+            Text("A backup has your key, favourites, history, servers and settings, so keep it private.")
         }
     }
 
@@ -1024,9 +1146,10 @@ struct SettingsView: View {
         do {
             try store.importBackup(try Data(contentsOf: url))
             credentialText = store.credential
-            showToast("Vela data imported")
+            showToast("Backup imported")
         } catch {
-            showToast("That file isn't a valid Vela backup")
+            failure = ErrorReport(title: "Couldn’t import this backup", message: "Choose a backup file exported from Vela.",
+                                  location: "Settings › Data", doing: "Importing a backup", error: error)
         }
     }
 
@@ -1034,7 +1157,7 @@ struct SettingsView: View {
         let name = newServerName.trimmingCharacters(in: .whitespaces)
         var url = newServerURL.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !url.isEmpty else {
-            serverStatus = ("Enter both a name and a URL", true)
+            serverStatus = ("Enter a name and an address", true)
             return
         }
         if !url.hasPrefix("http://") && !url.hasPrefix("https://") {
@@ -1042,19 +1165,19 @@ struct SettingsView: View {
         }
 
         isTestingServer = true
-        serverStatus = ("Testing server with movie ID 157336...", false)
+        serverStatus = ("Testing…", false)
         let testURL = URL(string: url.hasSuffix("/") ? String(url.dropLast()) + "/movie/157336" : url + "/movie/157336")
         let reachable = await testServer(testURL)
         isTestingServer = false
 
         guard reachable else {
-            serverStatus = ("That URL does not seem quite right. The server did not respond.", true)
+            serverStatus = ("That server didn’t respond. Check the address.", true)
             return
         }
 
         let server = StreamServer(name: name, base: url.hasSuffix("/") ? String(url.dropLast()) : url)
         store.addOrUpdateServer(server, replacing: editingIndex)
-        serverStatus = (editingIndex == nil ? "Server added and tested successfully" : "Server updated successfully", false)
+        serverStatus = (editingIndex == nil ? "Server added" : "Server saved", false)
         editingIndex = nil
         newServerName = ""
         newServerURL = ""
@@ -1081,29 +1204,93 @@ struct SettingsView: View {
     private func save() {
         let value = credentialText.trimmingCharacters(in: .whitespaces)
         guard !value.isEmpty else {
-            showToast("Paste a TMDB key first")
+            showToast("Paste a key first")
             return
         }
         store.credential = value
-        showToast("TMDB key saved")
+        showToast("Key saved")
     }
 }
 
-/// Settings-app style category row: white glyph in a rounded colour square,
-/// a title, and an optional trailing value.
+/// A destructive action waiting for confirmation: the dialog's title, what will be lost, and a button that names it.
+private struct PendingConfirm: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let button: String
+    let action: @MainActor () -> Void
+    var cancel: (@MainActor () -> Void)? = nil
+
+    init(title: String, message: String, button: String, action: @escaping @MainActor () -> Void,
+         cancel: (@MainActor () -> Void)? = nil) {
+        self.title = title
+        self.message = message
+        self.button = button
+        self.action = action
+        self.cancel = cancel
+    }
+}
+
+/// The Settings pages' alert for a failed action (title, one sentence, Copy Details) and their confirmation dialog.
+/// Attached to each pushed page, so they show over it.
+private struct SettingsPresenters: ViewModifier {
+    @Binding var failure: ErrorReport?
+    @Binding var confirm: PendingConfirm?
+
+    func body(content: Content) -> some View {
+        content
+            .alert(failure?.title ?? "", isPresented: Binding(
+                get: { failure != nil },
+                set: { if !$0 { failure = nil } }
+            ), presenting: failure) { report in
+                Button("Copy Details") { report.copy() }
+                Button("OK", role: .cancel) {}
+            } message: { report in
+                Text(report.message ?? "")
+            }
+            .confirmationDialog(confirm?.title ?? "", isPresented: Binding(
+                get: { confirm != nil },
+                set: { if !$0 { confirm = nil } }
+            ), titleVisibility: .visible, presenting: confirm) { pending in
+                Button(pending.button, role: .destructive) { pending.action() }
+                Button("Cancel", role: .cancel) { pending.cancel?() }
+            } message: { pending in
+                Text(pending.message)
+            }
+    }
+}
+
+/// A problem shown inside a section: one sentence, then Copy Details.
+private struct InlineProblem: View {
+    let report: ErrorReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(report.message ?? report.title)
+                .font(.footnote)
+                .foregroundStyle(VixTheme.danger)
+            CopyDetailsButton(report: report)
+                .font(.footnote)
+                .buttonStyle(.borderless)
+        }
+    }
+}
+
+/// Settings-app style category row: a white glyph on a quiet rounded square,
+/// a title, and an optional trailing value. The chrome stays monochrome
+/// (DESIGN.md, Principles): artwork carries the colour.
 private struct SettingsCategoryRow: View {
     let title: String
     let symbol: String
-    let color: Color
     var value: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(VixTheme.primaryText)
                 .frame(width: 29, height: 29)
-                .background(color.gradient, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(VixTheme.cardBackground, in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
                 .accessibilityHidden(true)
             Text(title)
             Spacer(minLength: 8)

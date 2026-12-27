@@ -80,7 +80,7 @@ struct QRScannerView: UIViewControllerRepresentable {
                 // Report each distinct code once (a wrong code can be replaced).
                 guard let value, value != lastValue else { return }
                 lastValue = value
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                // No haptic here: it may be the wrong code. Pairing itself has one (DeviceLinkPrompts).
                 onCode?(value)
             }
         }

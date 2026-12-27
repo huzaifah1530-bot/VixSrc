@@ -161,10 +161,11 @@ private struct PlayerSurface: View {
         }
         .animation(spring, value: showControls)
         .animation(spring, value: playerManager.isLoading)
-        .alert("Generated captions unavailable", isPresented: $showGeneratedCaptionError) {
+        .alert("Couldn’t Make Captions", isPresented: $showGeneratedCaptionError) {
             Button("OK", role: .cancel) { }
+            Button("Copy Details") { generatedCaptionReport.copy() }
         } message: {
-            Text(playerManager.generatedCaptionError ?? "Could not generate captions for this video.")
+            Text(generatedCaptionReport.message ?? "")
         }
         .onChange(of: playerManager.generatedCaptionError) { _, error in
             if error != nil { showGeneratedCaptionError = true }
@@ -274,18 +275,11 @@ private struct PlayerSurface: View {
             }
 
             if let error = playerManager.error {
-                VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.yellow)
-                        .symbolEffect(.bounce, value: error)
-                    Text(error)
-                        .font(.subheadline)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                }
-                .transition(.opacity)
+                // The raw reason goes in the report; the view model moves on to the next source by itself.
+                ErrorStateView(report: ErrorReport(title: "Couldn’t play this source",
+                                                   message: "Choose another source or server.",
+                                                   location: "Player", doing: "Playing", details: [error]))
+                    .transition(.opacity)
             }
 
             if !playerManager.isLoading && playerManager.error == nil {
@@ -397,7 +391,9 @@ private struct PlayerSurface: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.16), in: Capsule())
+                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                     .buttonStyle(.plain)
                     Button { playAutoNextNow() } label: {
                         Image(systemName: "forward.end.fill")
@@ -413,7 +409,7 @@ private struct PlayerSurface: View {
                 .padding(.leading, 10)
                 .padding(.trailing, 8)
                 .padding(.vertical, 8)
-                .vixGlass(.strong, cornerRadius: 999)
+                .vixGlass(.strong, cornerRadius: VixTheme.Radius.large)
                 .padding(.top, isFullscreen ? 24 : 10)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Next episode in \(remaining) seconds")
@@ -572,7 +568,7 @@ private struct PlayerSurface: View {
                 Image(systemName: isLeft ? "backward.fill" : "forward.fill")
                     .font(.system(size: isFullscreen ? 30 : 22, weight: .semibold))
                     .symbolEffect(.bounce, value: ripple.pulse)
-                Text("\(ripple.seconds) seconds")
+                Text("\(ripple.seconds)s")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .contentTransition(.numericText())
             }
@@ -605,7 +601,7 @@ private struct PlayerSurface: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .vixGlass(.strong, cornerRadius: 999)
+                    .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
                     .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
                 }
                 ZoomBadge(zoom: zoom)
@@ -623,7 +619,7 @@ private struct PlayerSurface: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .vixGlass(.strong, cornerRadius: 999)
+                .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
                 .padding(.horizontal, 24)
                 .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
                 .accessibilityAddTraits(.isStaticText)
@@ -678,7 +674,7 @@ private struct PlayerSurface: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "forward.fill")
-                            Text(segment.buttonTitle).lineLimit(1)
+                            Text(Self.skipTitle(segment)).lineLimit(1)
                         }
                         .id("\(segment.kind.rawValue)|\(segment.label ?? "")")
                         .transition(.asymmetric(
@@ -689,11 +685,12 @@ private struct PlayerSurface: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, isFullscreen ? 18 : 14)
                         .padding(.vertical, isFullscreen ? 11 : 8)
-                        .background(segment.isProminent ? Color.white : Color.white.opacity(0.68), in: Capsule())
+                        .background(segment.isProminent ? Color.white : Color.white.opacity(0.68),
+                                    in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
                         .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
                     }
                     .buttonStyle(PlayerButtonStyle())
-                    .accessibilityLabel(segment.buttonTitle)
+                    .accessibilityLabel(Self.skipTitle(segment))
                 }
             }
             .padding(.horizontal, isFullscreen ? 20 : 14)
@@ -702,6 +699,34 @@ private struct PlayerSurface: View {
             .animation(.spring(response: 0.42, dampingFraction: 0.78), value: segment.buttonTitle)
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }
+    }
+
+    /// The skip button's words: what it skips (a recorded segment keeps its own name), as on the desktop.
+    static func skipTitle(_ segment: SkipSegment) -> String {
+        if let label = segment.label { return label }
+        switch segment.kind {
+        case .intro: return "Skip Intro"
+        case .recap: return "Skip Recap"
+        case .outro: return "Skip Credits"
+        case .preview: return "Skip Preview"
+        case .custom: return segment.buttonTitle
+        }
+    }
+
+    /// What went wrong with auto-generated captions: the alert's sentence, and the report behind Copy Details.
+    private var generatedCaptionReport: ErrorReport {
+        let raw = playerManager.generatedCaptionError ?? ""
+        let known = [AutoCaptionEngine.Failure.permission, .unavailable, .audioFormat].map { $0.localizedDescription }
+        let message: String
+        if known.contains(raw) {
+            message = raw
+        } else if raw.hasPrefix("Japanese translation") {
+            message = "Japanese → English isn’t available on this iPhone. Choose Japanese or other captions."
+        } else {
+            message = "Choose other captions, or try again later."
+        }
+        return ErrorReport(title: "Couldn’t make captions", message: message, location: "Player › Captions",
+                           doing: "Making auto-generated captions", details: raw.isEmpty ? [] : [raw])
     }
 
     /// In the last five minutes of an episode, a Next Episode button sits above
@@ -714,13 +739,13 @@ private struct PlayerSurface: View {
                 Button(action: action) {
                     HStack(spacing: 8) {
                         Image(systemName: "forward.end.fill")
-                        Text(label).lineLimit(1)
+                        Text("Next Episode").lineLimit(1)
                     }
                     .font((isFullscreen ? Font.subheadline : Font.footnote).weight(.semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, isFullscreen ? 18 : 14)
                     .padding(.vertical, isFullscreen ? 11 : 8)
-                    .background(.white, in: Capsule())
+                    .background(.white, in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
                     .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
                 }
                 .buttonStyle(PlayerButtonStyle())
@@ -1532,7 +1557,7 @@ struct CaptionOverlay: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(.black.opacity(0.45), in: Capsule())
+                    .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .padding(.horizontal, 24)
                     .padding(.bottom, bottomInset)
             }

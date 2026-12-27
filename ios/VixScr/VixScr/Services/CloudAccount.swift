@@ -67,7 +67,7 @@ final class CloudAccount {
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else {
-                throw CloudError.message("Could not save this device's sign-in securely.")
+                throw CloudError.message("Couldn’t save your sign-in on this iPhone. Try again.")
             }
         }
         session = value
@@ -79,7 +79,7 @@ final class CloudAccount {
         var errorDescription: String? {
             switch self {
             case .message(let text): return text
-            case .unauthorized: return "This device was signed out. Sign in again."
+            case .unauthorized: return "This iPhone was signed out. Sign in again."
             }
         }
     }
@@ -102,7 +102,7 @@ final class CloudAccount {
             req.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw CloudError.message("No response from Vela Cloud.") }
+        guard let http = response as? HTTPURLResponse else { throw CloudError.message("Your Vela account didn’t answer. Try again later.") }
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         if authenticated && http.statusCode == 401 {
             try? save(nil)
@@ -115,10 +115,11 @@ final class CloudAccount {
             case "invalid_credentials": text = "Incorrect username or PIN."
             case "username_taken": text = "That username is already taken."
             case "temporarily_locked", "rate_limited": text = "Too many attempts. Try again later."
-            case "invalid_pin": text = "Choose a 4- or 6-digit PIN that isn't a simple sequence."
-            case "conflict": text = "Cloud data changed on another device. Download it before saving again."
-            case "not_found": text = "No cloud backup is saved for this platform yet."
-            default: text = "Vela Cloud is unavailable (\(code))."
+            case "invalid_pin": text = "Choose a 4- or 6-digit PIN that isn’t a simple sequence."
+            // Keeps "changed on another device": the sync loop below looks for it.
+            case "conflict": text = "Your Vela account changed on another device. Restore from it before backing up again."
+            case "not_found": text = "Your Vela account has no backup from an iPhone yet."
+            default: text = "Your Vela account isn’t available right now (\(code)). Try again later."
             }
             throw CloudError.message(text)
         }
@@ -130,7 +131,7 @@ final class CloudAccount {
         var payload: [String: Any] = ["username": username, "pin": pin, "deviceName": UIDevice.current.name]
         if let recoveryCode { payload["recoveryCode"] = recoveryCode }
         let (_, result) = try await request(path, method: "POST", body: payload, authenticated: false)
-        guard let token = result["token"] as? String, let accountKey = result["accountKey"] as? String else { throw CloudError.message("Invalid cloud response.") }
+        guard let token = result["token"] as? String, let accountKey = result["accountKey"] as? String else { throw CloudError.message("Couldn’t read the reply from your Vela account. Try again.") }
         try save(Session(username: username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), token: token, accountKey: accountKey))
         scheduleSync(after: 1)
         return result["recoveryCode"] as? String
@@ -138,7 +139,7 @@ final class CloudAccount {
 
     func create(username: String, pin: String) async throws -> String {
         guard let code = try await authenticate("register", username: username, pin: pin) else {
-            throw CloudError.message("No recovery code was returned.")
+            throw CloudError.message("Your Vela account didn’t send a recovery code. Try again.")
         }
         if let key = revisionKey { UserDefaults.standard.set(0, forKey: key) }
         return code
@@ -146,7 +147,7 @@ final class CloudAccount {
     func signIn(username: String, pin: String) async throws { _ = try await authenticate("login", username: username, pin: pin) }
     func recover(username: String, code: String, newPin: String) async throws -> String {
         guard let replacement = try await authenticate("recover", username: username, pin: newPin, recoveryCode: code) else {
-            throw CloudError.message("No new recovery code was returned.")
+            throw CloudError.message("Your Vela account didn’t send a new recovery code. Try again.")
         }
         return replacement
     }
@@ -161,7 +162,7 @@ final class CloudAccount {
         let pill = visible ? StatusPillCenter.shared.begin("Checking your Vela account…") : nil
         do {
             let (_, result) = try await request("session")
-            guard let name = result["username"] as? String else { throw CloudError.message("Invalid cloud response.") }
+            guard let name = result["username"] as? String else { throw CloudError.message("Couldn’t read the reply from your Vela account. Try again.") }
             if name != current.username {
                 current.username = name
                 try? save(current)
@@ -173,7 +174,7 @@ final class CloudAccount {
     }
     func rename(to newName: String) async throws {
         let (_, result) = try await request("username", method: "POST", body: ["next": newName])
-        guard let name = result["username" ] as? String, var current = session else { throw CloudError.message("Invalid cloud response.") }
+        guard let name = result["username" ] as? String, var current = session else { throw CloudError.message("Couldn’t read the reply from your Vela account. Try again.") }
         current.username = name
         try save(current)
     }
@@ -198,7 +199,7 @@ final class CloudAccount {
     }
     func download(into store: AppStore) async throws {
         let (_, result) = try await request("backup/ios")
-        guard let payload = result["payload"] as? [String: Any] else { throw CloudError.message("Cloud backup is empty.") }
+        guard let payload = result["payload"] as? [String: Any] else { throw CloudError.message("The backup in your Vela account is empty.") }
         try store.importBackup(JSONSerialization.data(withJSONObject: payload))
         if let key = revisionKey { UserDefaults.standard.set(result["revision"] as? Int ?? 0, forKey: key) }
         if let key = backupHashKey, let hash = backupHash(payload) { UserDefaults.standard.set(hash, forKey: key) }
@@ -206,7 +207,7 @@ final class CloudAccount {
     func upload(from store: AppStore) async throws {
         let data = try store.exportBackup()
         guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw CloudError.message("Could not read local backup.")
+            throw CloudError.message("Couldn’t read this iPhone’s data.")
         }
         var revision = 0
         if let (_, result) = try? await request("backup/ios") { revision = result["revision"] as? Int ?? 0 }
@@ -238,7 +239,7 @@ final class CloudAccount {
         guard session != nil else { return }
         // This run covers whatever the pending debounce would have sent.
         syncTask?.cancel()
-        let pill = visible ? StatusPillCenter.shared.begin("Syncing with Vela Cloud…") : nil
+        let pill = visible ? StatusPillCenter.shared.begin("Syncing…") : nil
         Task { @MainActor [weak self] in
             guard let self else { return }
             let result = await self.runSync()
@@ -312,12 +313,12 @@ final class CloudAccount {
             let revision = status == 200 ? (response["revision"] as? Int ?? 0) : 0
             if status == 200 {
                 guard let remote = SyncDoc.validated(response["payload"]) else {
-                    return .failed("Cloud data couldn't be read.")
+                    return .failed("Couldn’t read the data in your Vela account.")
                 }
                 engine.mergeRemote(remote)
             }
             guard let payload = engine.current.jsonObject as? [String: Any] else {
-                return .failed("Couldn't read this iPhone's library.")
+                return .failed("Couldn’t read this iPhone’s library.")
             }
             do {
                 _ = try await request("backup/shared", method: "PUT", body: ["baseRevision": revision, "payload": payload])
@@ -329,7 +330,7 @@ final class CloudAccount {
                 return Self.syncFailure(error)
             }
         }
-        return .failed("Cloud data kept changing. Try again.")
+        return .failed("Your Vela account kept changing during sync. Try again.")
     }
 
     /// Connectivity errors read as "offline" rather than a scary failure;
@@ -349,8 +350,9 @@ final class CloudAccount {
 
     private static func failureText(_ state: SyncState) -> String {
         switch state {
-        case .offline: return "You're offline"
-        case .failed(let reason): return reason
+        case .offline: return "You’re offline"
+        // The reason is for Copy Details on the account page, not for the pill.
+        case .failed: return "Couldn’t sync"
         case .idle: return "Sign in to sync"
         case .syncing, .synced: return "Up to date"
         }

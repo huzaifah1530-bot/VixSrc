@@ -61,13 +61,13 @@ struct TitleSettingsView: View {
             }
         }
         .confirmationDialog("Reset \(kind.settingsTitle)?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Reset", role: .destructive) {
+            Button("Reset Settings", role: .destructive) {
                 store.resetTitleSettings(key: context.key)
                 settings = TitleSettings(title: context.title, kind: kind)
                 context.apply()
             }
         } message: {
-            Text("Turns every option off and deletes this title's recorded segments.")
+            Text("Turns every option off and deletes this title’s recorded segments.")
         }
     }
 
@@ -80,12 +80,12 @@ struct TitleSettingsView: View {
                     if let image = phase.image {
                         image.resizable().scaledToFill()
                     } else {
-                        Image(systemName: kind.symbol).font(.title2).foregroundStyle(.secondary)
+                        Image(systemName: kind.symbol).font(.title2).foregroundStyle(VixTheme.secondaryText)
                     }
                 }
                 .frame(width: 54, height: 80)
-                .background(Color.white.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(VixTheme.surfaceRaised)
+                .clipShape(RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(context.title).font(.headline).lineLimit(2)
@@ -137,7 +137,7 @@ struct TitleSettingsView: View {
             }
         } footer: {
             Text(settings.captionTiming.enabled
-                 ? "Shows captions earlier or later than the video says. Changes apply to the playing video straight away."
+                 ? "Changes apply to the playing video straight away."
                  : "For captions that run ahead of or behind the dialogue.")
         }
     }
@@ -167,7 +167,7 @@ struct TitleSettingsView: View {
                 }
             }
         } header: {
-            Text(kind == .anime ? "Sub & Dub" : "Audio")
+            Text(kind == .anime ? "Sub or Dub" : "Audio")
         } footer: {
             Text(kind == .anime
                  ? "Picks the subtitled or dubbed version whenever an episode has it."
@@ -180,7 +180,7 @@ struct TitleSettingsView: View {
             Toggle("Custom Skipping", isOn: binding(\.skipping.enabled))
             if settings.skipping.enabled {
                 sourceRow(.online, title: "Found Online",
-                          detail: "Timestamps from SkipDB, TheIntroDB and AniSkip.",
+                          detail: "Intros, recaps and credits other viewers have marked.",
                           symbol: "globe")
                 sourceRow(.recorded, title: "My Segments",
                           detail: "Mark a part once; Vela finds it in every episode by picture or sound.",
@@ -193,16 +193,16 @@ struct TitleSettingsView: View {
             Text("Skipping")
         } footer: {
             if !settings.skipping.enabled {
-                Text("Off: Skip buttons use timestamps found online, like every other title.")
+                Text("Off: Skip buttons use the skips found online.")
             }
         }
 
         if settings.skipping.enabled && settings.skipping.source == .recorded {
             Section {
-                Toggle("Use My Segments as Fallback", isOn: binding(\.skipping.segmentsAsFallback))
+                Toggle("Use My Segments as a Fallback", isOn: binding(\.skipping.segmentsAsFallback))
             } footer: {
                 Text(settings.skipping.segmentsAsFallback
-                     ? "Online skips come first. Your segments are used where online has nothing for that stretch, or where a segment is set to override."
+                     ? "Online skips come first. Your segments fill the gaps, and replace them where you’ve set them to."
                      : "Your segments replace online skips for this \(kind.noun.lowercased()).")
             }
             if kind == .show {
@@ -214,7 +214,7 @@ struct TitleSettingsView: View {
                 } footer: {
                     Text(settings.skipping.scope == .show
                          ? "The same segments are looked for in every season."
-                         : "Each season has its own segments, for shows whose opening changes. Segments for the entire show are kept for if you switch back.")
+                         : "Each season has its own, for shows whose opening changes.")
                 }
             }
             if kind == .show && settings.skipping.scope == .season {
@@ -245,16 +245,14 @@ struct TitleSettingsView: View {
         } header: {
             Text("My Segments")
         } footer: {
-            Text(kind.hasEpisodes
-                 ? "Pick an episode, mark where the part starts and ends, and name it. Each segment gets its own Skip button."
-                 : "Mark where the part starts and ends, and name it. It gets its own Skip button.")
+            Text("Each segment gets its own Skip button.")
         }
     }
 
     private var seasonListSection: some View {
         Section {
             if context.seasons.isEmpty {
-                Text("Seasons are still loading.").foregroundStyle(.secondary)
+                Text("Loading seasons…").foregroundStyle(VixTheme.secondaryText)
             }
             ForEach(context.seasons, id: \.self) { season in
                 NavigationLink {
@@ -267,14 +265,14 @@ struct TitleSettingsView: View {
         } header: {
             Text("My Segments by Season")
         } footer: {
-            Text("✓ set up · ⚠ Vela found something you set up in another season; check it and save it · blank: nothing yet. Recording a segment looks for it in the other seasons.")
+            Text("A recorded segment is looked for in the other seasons. A warning means one was found to check.")
         }
     }
 
     /// The track the default caption picked in the playing episode.
     private var captionMatchSummary: String {
         guard let match = context.playerManager.titleCaptionMatch else { return "No track matched" }
-        return "\(match.label) · \(Int((match.confidence * 100).rounded()))% match"
+        return match.confidence >= 0.9 ? match.label : "\(match.label) (close match)"
     }
 
     @ViewBuilder private var nextEpisodeSection: some View {
@@ -285,7 +283,7 @@ struct TitleSettingsView: View {
                 Text("Next Episode")
             } footer: {
                 if !settings.nextEpisode.enabled {
-                    Text("Off: the Next Episode button appears five minutes before the end.")
+                    Text("Off: Next Episode appears five minutes before the end.")
                 }
             }
             if settings.nextEpisode.enabled {
@@ -309,12 +307,12 @@ struct TitleSettingsView: View {
                     Toggle("Play Next Automatically", isOn: binding(\.nextEpisode.autoPlay))
                     if settings.nextEpisode.autoPlay {
                         Stepper(value: binding(\.nextEpisode.countdown), in: NextEpisodeTiming.countdownRange) {
-                            LabeledContent("Countdown", value: "\(settings.nextEpisode.countdown) s")
+                            LabeledContent("Countdown", value: "\(settings.nextEpisode.countdown)s")
                         }
                     }
                 } footer: {
                     Text(settings.nextEpisode.autoPlay
-                         ? "When the button appears, a countdown shows at the top of the player. Tap Cancel to stay on the episode."
+                         ? "When the button appears, a countdown starts. Tap Cancel to stay on the episode."
                          : "Off: the next episode only starts when you tap the button.")
                 }
             }
@@ -324,11 +322,11 @@ struct TitleSettingsView: View {
     private var triggerFooter: String {
         switch settings.nextEpisode.trigger {
         case .beforeEnd:
-            return "The Next Episode button appears this long before the end."
+            return "Appears this long before the end."
         case .onlineCredits:
-            return "Uses the credits found online for each episode. Episodes without them use the time above."
+            return "Uses the credits found online. Episodes without them use the time above."
         case .segment(let name):
-            return "Appears when Vela finds your “\(name.isEmpty ? "Skip" : name)” segment, even if skipping uses online timestamps. Episodes where it isn't found use the time above."
+            return "Appears when Vela finds your “\(name.isEmpty ? "Skip" : name)” segment. Episodes where it isn’t found use the time above."
         }
     }
 
@@ -349,14 +347,14 @@ struct TitleSettingsView: View {
                 Image(systemName: symbol)
                     .font(.body.weight(.semibold))
                     .frame(width: 26)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(VixTheme.primaryText)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(title).foregroundStyle(VixTheme.primaryText)
+                    Text(detail).font(.caption).foregroundStyle(VixTheme.secondaryText)
                 }
                 Spacer()
                 if settings.skipping.source == source {
-                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
                 }
             }
             .contentShape(Rectangle())
@@ -454,12 +452,12 @@ private struct SeasonStatusRow: View {
             }
             if !suggestions.isEmpty {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(VixTheme.warning)
                     .accessibilityLabel("Suggested segments to check")
             }
             if !segments.isEmpty {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(VixTheme.success)
                     .accessibilityLabel("Set up")
             }
         }
@@ -479,31 +477,31 @@ struct SegmentRow: View {
     @Bindable var manager: VideoPlayerManager
 
     private var status: (text: String, color: Color)? {
-        if !segment.isEnabled { return ("Off", .secondary) }
-        if let start = manager.foundSegmentStarts[segment.id] { return ("Found at \(clockString(start))", .green) }
-        if manager.searchingSegmentIDs.contains(segment.id) { return ("Looking…", .orange) }
-        if segment.effectiveDetection == nil || !SegmentLibrary.exists(segment.id) {
-            return ("Record again on this iPhone", .red)
-        }
+        if !segment.isEnabled { return ("Off", VixTheme.secondaryText) }
+        if let start = manager.foundSegmentStarts[segment.id] { return ("Found at \(clockString(start))", VixTheme.success) }
+        if manager.searchingSegmentIDs.contains(segment.id) { return ("Looking…", VixTheme.warning) }
+        if segment.effectiveDetection == nil { return ("Record again: nothing could be recognised", VixTheme.danger) }
+        if !SegmentLibrary.exists(segment.id) { return ("Record again on this iPhone", VixTheme.danger) }
         return nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(segment.buttonTitle)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(segment.isEnabled ? .primary : .secondary)
+                    .foregroundStyle(segment.isEnabled ? VixTheme.primaryText : VixTheme.secondaryText)
                 if segment.autoSkip {
-                    Image(systemName: "forward.end.alt.fill")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel("Skips automatically")
+                    Text("Skips Automatically")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(VixTheme.secondaryText)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
             }
-            Text("\(durationString(segment.duration)) · from \(segment.sourceLabel) · \(segment.detection.title)")
+            Text("\(durationString(segment.duration)) · from \(segment.sourceLabel.isEmpty ? "an episode" : segment.sourceLabel) · \(segment.detection.title)")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(VixTheme.secondaryText)
             if let status {
                 Text(status.text).font(.caption.weight(.semibold)).foregroundStyle(status.color)
             }

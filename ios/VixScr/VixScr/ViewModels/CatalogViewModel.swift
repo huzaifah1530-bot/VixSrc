@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 /// The main screen state machine. This is the SwiftUI/MVVM analogue of the
 /// giant `state` object + free functions (loadHome, runSearch, openContent,
@@ -33,6 +34,13 @@ final class CatalogViewModel {
     private(set) var hero: MediaItem?
     private var heroCycleIndex = 0
     private var heroCycleTask: Task<Void, Never>?
+    /// The banner's titles: the first six from the home rows that have a backdrop, as on desktop.
+    private(set) var heroSlides: [MediaItem] = []
+    /// How far the current slide is through its ten seconds, 0…1 (drawn as the active dot filling up).
+    private(set) var heroSlideProgress: Double = 0
+    /// The viewer is touching the banner: it stays on this title (WCAG 2.2.2).
+    var heroHeld = false
+    static let heroSlideSeconds: Double = 10
 
     // Player sheet. Presented from the root of the tab hierarchy (see
     // `RootView`) rather than from an individual tab, so opening a title
@@ -248,7 +256,7 @@ final class CatalogViewModel {
             // Continue watching first, then what is recommended, then the usual rows.
             if let recommendedRow { rows = [recommendedRow] + rows }
             if !recents.isEmpty {
-                rows = [MediaRow(title: "Continue watching", subtitle: "Saved on this device", items: recents)] + rows
+                rows = [MediaRow(title: "Continue watching", subtitle: "", items: recents)] + rows
             }
         }
         return applyContentFilter(rows).filter { !$0.items.isEmpty }
@@ -256,7 +264,7 @@ final class CatalogViewModel {
 
     var displayedRows: [MediaRow] {
         if !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-            return applyContentFilter([MediaRow(title: "Search results", subtitle: "Live and fuzzy TMDB matches", items: searchItems)])
+            return applyContentFilter([MediaRow(title: "Search results", subtitle: "", items: searchItems)])
         }
         return filteredHomeRows
     }
@@ -398,7 +406,7 @@ final class CatalogViewModel {
 
         let items = Recommended.pick(lists, exclude: exclude).compactMap { byKey[$0.key] }
         recommendedRow = items.isEmpty ? nil
-            : MediaRow(title: "Recommended for you", subtitle: "Based on what you have watched and saved", items: items)
+            : MediaRow(title: "Recommended for you", subtitle: "", items: items)
     }
 
     // MARK: - Home loading
@@ -438,18 +446,21 @@ final class CatalogViewModel {
             )
 
             homeRows = [
-                MediaRow(title: "Trending this week", subtitle: "Live from TMDB trending", items: trendingItems),
-                MediaRow(title: "Popular movies", subtitle: "Current TMDB movie results", items: moviePopularItems),
-                MediaRow(title: "Popular TV shows", subtitle: "Current TMDB show results", items: tvPopularItems),
-                MediaRow(title: "Top rated movies", subtitle: "Highly rated TMDB films", items: movieTopItems),
-                MediaRow(title: "Top rated TV", subtitle: "Highly rated TMDB series", items: tvTopItems)
+                MediaRow(title: "Trending this week", subtitle: "", items: trendingItems),
+                MediaRow(title: "Popular movies", subtitle: "", items: moviePopularItems),
+                MediaRow(title: "Popular TV shows", subtitle: "", items: tvPopularItems),
+                MediaRow(title: "Top rated movies", subtitle: "", items: movieTopItems),
+                MediaRow(title: "Top rated TV", subtitle: "", items: tvTopItems)
             ]
             .map { MediaRow(title: $0.title, subtitle: $0.subtitle, items: $0.items.filter { !$0.isAnime }) }
             .filter { !$0.items.isEmpty }
 
-            if let first = homeRows.flatMap(\.items).first {
+            var seen = Set<String>()
+            heroSlides = Array(homeRows.flatMap(\.items).filter { $0.backdropPath != nil && seen.insert($0.id).inserted }.prefix(6))
+            if let first = heroSlides.first ?? homeRows.flatMap(\.items).first {
                 hero = first
                 heroCycleIndex = 0
+                heroSlideProgress = 0
             }
             homeLoaded = true
             startHeroCycle()
@@ -476,63 +487,62 @@ final class CatalogViewModel {
 
     // MARK: - Hero cycling
 
-    /// Cycles the hero card through all home items every 10 seconds.
+    /// Index of the banner's title in `heroSlides`, or nil when the banner shows something else (a search, an opened title).
+    var heroSlideIndex: Int? { hero.flatMap { h in heroSlides.firstIndex { $0.id == h.id } } }
+
+    /// Shows one of the banner's titles (a tapped dot) and starts its ten seconds again.
+    func showHeroSlide(_ index: Int) {
+        guard heroSlides.indices.contains(index) else { return }
+        heroCycleIndex = index
+        heroSlideProgress = 0
+        withAnimation(.easeOut(duration: 0.9)) { hero = heroSlides[index] }
+        startHeroCycle()
+    }
+
+    /// Cycles the banner through `heroSlides`, ten seconds each, shown as the active dot filling up.
     /// Never includes recents — the LastWatchedCard handles those.
     ///
-    /// Before advancing the hero, pre-warms the next item's backdrop image
-    /// into URLCache so AsyncImage finds it already loaded and shows no
-    /// placeholder flash. The cycle also pauses while the player sheet is
-    /// open — no point loading images the user cannot see.
+    /// The clock stops while the viewer touches the banner, while the player sheet is open (no visible
+    /// banner, no wasted image loads) and with Reduce Motion on (moving content must be able to stay put).
+    /// It waits for the next title's picture and blur before moving on, so the next slide appears complete.
     private func startHeroCycle() {
         heroCycleTask?.cancel()
         heroCycleTask = Task { @MainActor [weak self] in
+            let tick = 0.25
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 10_000_000_000) // 10s
+                try? await Task.sleep(nanoseconds: UInt64(tick * 1_000_000_000))
                 guard !Task.isCancelled, let self else { return }
-
-                // Pause while the player is open — no visible hero, no wasted
-                // network and CPU for image pre-warming.
-                guard !isPlayerPresented else { continue }
-
-                let allItems = homeRows.flatMap(\.items)
-                guard allItems.count > 1 else { continue }
-
-                let nextIndex = (heroCycleIndex + 1) % allItems.count
+                // A title that isn't one of the slides (one just watched, a search) also gets its ten seconds,
+                // then the banner goes back to the slides.
+                guard !isPlayerPresented, !heroHeld, !UIAccessibility.isReduceMotionEnabled, !UIAccessibility.isVoiceOverRunning,
+                      !heroSlides.isEmpty, heroSlides.count > 1 || heroSlideIndex == nil else { continue }
+                let allItems = heroSlides
+                let nextIndex = heroSlideIndex.map { ($0 + 1) % allItems.count } ?? min(heroCycleIndex, allItems.count - 1)
                 let nextItem = allItems[nextIndex]
 
-                // Pre-warm: fetch the backdrop into the shared URL cache so
-                // AsyncImage sees it as already loaded when the hero updates.
-                // Fire-and-forget — if it fails the image just loads normally.
-                if let url = nextItem.backdropURL {
-                    await prewarmImage(url: url)
+                if heroSlideProgress < 1 {
+                    // As a slide starts, start getting the next one's picture and blur ready.
+                    if heroSlideProgress == 0 {
+                        Task { _ = await AmbientArtwork.banner(for: nextItem) }
+                    }
+                    withAnimation(.linear(duration: tick)) {
+                        heroSlideProgress = min(1, heroSlideProgress + tick / CatalogViewModel.heroSlideSeconds)
+                    }
+                    continue
                 }
 
-                guard !Task.isCancelled, !isPlayerPresented else { continue }
+                // Moves on only once the next picture and its blur are ready (or couldn't be had), so the next slide
+                // never comes in blank or without its blur. Joins the download started above if it's still running.
+                _ = await AmbientArtwork.banner(for: nextItem)
+
+                guard !Task.isCancelled, !isPlayerPresented, !heroHeld else { continue }
 
                 heroCycleIndex = nextIndex
-                withAnimation(.easeInOut(duration: 0.8)) {
+                heroSlideProgress = 0
+                withAnimation(.easeOut(duration: 0.9)) {
                     hero = nextItem
                 }
             }
-        }
-    }
-
-    /// Downloads `url` into `URLCache.shared` if not already cached.
-    /// Uses a low-priority background task so it doesn't compete with
-    /// foreground requests (TMDB API calls, episode loads, etc.).
-    private func prewarmImage(url: URL) async {
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        // Already cached — nothing to do.
-        if URLCache.shared.cachedResponse(for: request) != nil { return }
-        var bgRequest = URLRequest(url: url)
-        bgRequest.networkServiceType = .background
-        do {
-            let (data, response) = try await URLSession.shared.data(for: bgRequest)
-            let cached = CachedURLResponse(response: response, data: data)
-            URLCache.shared.storeCachedResponse(cached, for: URLRequest(url: url))
-        } catch {
-            // Network failure is fine — cycle still advances, image loads
-            // normally with a brief placeholder.
         }
     }
 
@@ -656,7 +666,7 @@ final class CatalogViewModel {
         if openBest, let best = searchItems.first {
             await open(best)
         } else if openBest {
-            showToast("No result to open")
+            showToast("Nothing found")
         }
     }
 
@@ -749,7 +759,7 @@ final class CatalogViewModel {
             await open(tv)
             return
         }
-        showToast("Could not find TMDB title \(id)")
+        showToast("Couldn’t find this title")
     }
 
     /// `leaveAction` names the change in the "leave the party?" question;
@@ -772,6 +782,8 @@ final class CatalogViewModel {
         selectedSeason = seasonMeta
         episodeQuery = ""
         isLoadingEpisodes = true
+        // A failed load before (Try Again) shouldn't stay on screen over this one.
+        episodeErrorMessage = nil
         episodes = []
 
         do {
@@ -825,12 +837,13 @@ final class CatalogViewModel {
     var nextEpisodeLabel: String? {
         if isOffline {
             guard let e = nextOffline?.episode else { return nil }
-            return "S\(e.season)E\(e.episode)" + (e.name.isEmpty ? "" : " · \(e.name)")
+            return "S\(e.season) · E\(e.episode)" + (e.name.isEmpty ? "" : " · \(e.name)")
         }
         if let next = nextEpisode {
-            return "S\(next.seasonNumber ?? selectedSeason?.seasonNumber ?? 0)E\(next.episodeNumber)" + (next.name.map { " · \($0)" } ?? "")
+            return "S\(next.seasonNumber ?? selectedSeason?.seasonNumber ?? 0) · E\(next.episodeNumber)"
+                + (next.name.map { $0.isEmpty ? "" : " · \($0)" } ?? "")
         }
-        if let season = nextSeason { return "S\(season.seasonNumber)E1" }
+        if let season = nextSeason { return "S\(season.seasonNumber) · E1" }
         return nil
     }
 
@@ -915,7 +928,7 @@ final class CatalogViewModel {
         selectedEpisode = episode
         guard let item = selected, let season = selectedSeason else { return }
         let episodeLabel = "S\(season.seasonNumber) · E\(episode.episodeNumber)"
-        let subtitle = episode.name.map { "\(episodeLabel) — \($0)" } ?? episodeLabel
+        let subtitle = episode.name.map { "\(episodeLabel) · \($0)" } ?? episodeLabel
         playerManager.setNowPlayingMetadata(title: item.title, subtitle: subtitle, artworkURL: item.posterURL)
         store.addRecent(item, season: season.seasonNumber, episode: episode.episodeNumber, episodeTitle: episode.name)
         startPlaybackForCurrentSelection()
@@ -1629,7 +1642,7 @@ final class CatalogViewModel {
                 return RecordingStream(stream: StreamURLExtractor.ResolvedStream(id: sessionID, name: file.name, url: opened.playlist),
                                        timelineBase: RemuxSession.timelineBase,
                                        soundURL: opened.soundPlaylist,
-                                       note: "Recording from Torrentio: \(file.name)",
+                                       note: nil,
                                        close: { RemuxService.shared.close(sessionID) })
             } catch {
                 reason = error.localizedDescription
@@ -1637,7 +1650,7 @@ final class CatalogViewModel {
             }
         }
         guard let stream = await fallback(episode) else { return nil }
-        let note = reason.map { "Recording from \(stream.url.host ?? "another server") instead: \($0)" }
+        let note = reason.map { _ in "Recording from another server, since this one couldn’t be opened." }
         return RecordingStream(stream: stream, note: note)
     }
 
@@ -1678,7 +1691,7 @@ final class CatalogViewModel {
         guard let season = selectedSeason, let episode = selectedEpisode else { return nil }
         let number = "S\(season.seasonNumber) · E\(episode.episodeNumber)"
         guard let name = episode.name, !name.isEmpty else { return number }
-        return "\(number) — \(name)"
+        return "\(number) · \(name)"
     }
 
     private var currentProgressID: String {
@@ -1800,7 +1813,7 @@ final class CatalogViewModel {
                 self.tunnelCapMbps = cap
                 if let cap, self.nativeSources.allSatisfy(\.capped) {
                     self.nativeSources = []
-                    throw UserFacingError("\(VelaTunnel.capMessage(cap)) Every file for this title is above that, so none can play.")
+                    throw UserFacingError("\(VelaTunnel.capDetail(cap)). Every file for this title is above that, so none can play.")
                 }
                 var start = self.preferredSourceIndex()
                 // The saved segments are one particular file: carry on with that one when it is still listed.

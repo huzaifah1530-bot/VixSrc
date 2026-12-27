@@ -19,9 +19,9 @@ struct FavoritesView: View {
             Group {
                 if store.favorites.isEmpty {
                     ContentUnavailableView(
-                        "No Favourites Yet",
+                        "No favourites yet",
                         systemImage: "heart",
-                        description: Text("Titles you favourite from Home or the player will show up here.")
+                        description: Text("Tap the heart on any title to keep it here.")
                     )
                 } else {
                     ScrollView {

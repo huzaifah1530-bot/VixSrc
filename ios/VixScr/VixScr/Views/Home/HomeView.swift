@@ -31,7 +31,10 @@ struct HomeView: View {
             .navigationTitle("Vela")
             .navigationBarTitleDisplayMode(.large)
         }
-        .searchable(text: $searchText, isPresented: $isSearchActive, prompt: "Movies, TV shows...")
+        // Always shown. With the automatic drawer, Home opened with its search field tucked away and looked as if it
+        // had none.
+        .searchable(text: $searchText, isPresented: $isSearchActive,
+                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies and TV shows")
         .onChange(of: searchText) { _, newValue in
             viewModel?.debounceSearch(newValue)
             // Show overlay when search is active and field is empty.
@@ -98,6 +101,8 @@ struct HomeView: View {
         }
     }
 
+    private var isBrowsing: Bool { searchText.trimmingCharacters(in: .whitespaces).isEmpty }
+
     @ViewBuilder
     private func content(viewModel: CatalogViewModel) -> some View {
         ZStack {
@@ -120,13 +125,15 @@ struct HomeView: View {
             if store.searchHistory.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.tertiary)
-                    Text("Search Movies & TV")
+                        .font(.largeTitle)
+                        .foregroundStyle(VixTheme.tertiaryText)
+                        .accessibilityHidden(true)
+                    Text("Search movies and TV")
                         .font(.title3.weight(.semibold))
+                        .foregroundStyle(VixTheme.primaryText)
                     Text("Start typing to find something to watch.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(VixTheme.secondaryText)
                         .multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -165,7 +172,7 @@ struct HomeView: View {
                                 store.clearSearchHistory()
                             }
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(VixTheme.primaryText)
                             .textCase(nil)
                         }
                     }
@@ -188,20 +195,23 @@ struct HomeView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    // Hero card — HeroView owns its own internal cross-fade.
-                    HeroView(
-                        item: viewModel.hero,
-                        hasCredential: !store.credential.trimmingCharacters(in: .whitespaces).isEmpty,
-                        onPlay: { Task { if let hero = viewModel.hero { await viewModel.open(hero) } } },
-                        onSetup: { router.selection = .settings },
-                        onToggleFavorite: { viewModel.toggleFavoriteOnHero() },
-                        isFavorite: viewModel.hero.map(store.isFavorite) ?? false
-                    )
-                    .frame(maxWidth: 720)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                if isBrowsing {
+                    // The banner runs edge to edge below the search field; HeroView owns its own crossfade.
+                    if let hero = viewModel.hero {
+                        HeroView(
+                            item: hero,
+                            hasCredential: !store.credential.trimmingCharacters(in: .whitespaces).isEmpty,
+                            onPlay: { Task { if let hero = viewModel.hero { await viewModel.open(hero) } } },
+                            onSetup: { router.selection = .settings },
+                            onToggleFavorite: { viewModel.toggleFavoriteOnHero() },
+                            isFavorite: store.isFavorite(hero),
+                            slideCount: viewModel.heroSlides.count,
+                            slideIndex: viewModel.heroSlideIndex,
+                            slideProgress: { viewModel.heroSlideProgress },
+                            onSelectSlide: { viewModel.showHeroSlide($0) },
+                            onHold: { viewModel.heroHeld = $0 }
+                        )
+                    }
 
                     // LastWatchedCard — only visible when the most-recent item
                     // is not already the hero. When tapped, open() sets hero to
@@ -241,19 +251,26 @@ struct HomeView: View {
 
                 // Rows sit in a LazyVStack inside the outer VStack so they
                 // still lazy-load but the animated top section is fully tracked.
-                LazyVStack(alignment: .leading, spacing: 28) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     statusOrRows(viewModel: viewModel)
                 }
                 .padding(.top, 16)
             }
             .padding(.bottom, 40)
-            .padding(.top, 12)
             // Single animation context. iOS spring with a slightly longer
             // response (0.5) matches Apple's "standard" interactive spring
             // used throughout SpringBoard, Springboard, and SwiftUI sheets.
             .animation(.spring(response: 0.5, dampingFraction: 0.82),
                        value: animationAnchor)
         }
+        .reportsPageContentTop()
+        // The banner's picture, blurred, tints the page behind everything; it stays put while the rows scroll over it.
+        .background {
+            AmbientWash(item: isBrowsing ? viewModel.hero : nil, isEnabled: !store.ultraPerformanceMode)
+                .ignoresSafeArea()
+        }
+        // Looks up the next banner title's logo while this one is showing, so it comes in with it.
+        .task(id: viewModel.hero?.id) { prefetchNextLogo(viewModel: viewModel) }
         .overlay(alignment: .bottom) {
             if let toast = viewModel.toastMessage {
                 ToastView(message: toast)
@@ -278,23 +295,30 @@ struct HomeView: View {
         if viewModel.isLoadingHome {
             HStack {
                 Spacer()
-                ProgressView("Loading from TMDB")
-                    .tint(.white)
+                ProgressView("Loading…")
+                    .tint(VixTheme.primaryText)
                     .padding(.top, 60)
                 Spacer()
             }
-        } else if let error = viewModel.homeErrorMessage {
-            statusCard(
-                systemImage: "exclamationmark.triangle.fill",
-                title: "TMDB request failed",
-                message: error,
-                actionTitle: "Check API Key"
-            ) { router.selection = .settings }
+        } else if let report = viewModel.homeErrorReport {
+            // Settings is offered when that's where the fix is (the key isn't working).
+            if report.message?.contains("Settings") == true {
+                ErrorStateView(report: report, retry: { Task { await viewModel.loadHome() } }) {
+                    Button("Open Settings") { router.selection = .settings }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 40)
+            } else {
+                ErrorStateView(report: report, retry: { Task { await viewModel.loadHome() } })
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 40)
+            }
         } else if store.credential.trimmingCharacters(in: .whitespaces).isEmpty {
+            // The viewer has to get this key themselves, so TMDB is named here, once.
             statusCard(
-                systemImage: "key.fill",
-                title: "Add a TMDB key first",
-                message: "Add your TMDB API key or read access token in Settings to browse the live catalogue.",
+                systemImage: "key",
+                title: "Nothing to show yet",
+                message: "Add a TMDB key in Settings to browse the catalogue.",
                 actionTitle: "Open Settings"
             ) { router.selection = .settings }
         } else if viewModel.totalResultCount == 0 {
@@ -304,15 +328,15 @@ struct HomeView: View {
                 HStack {
                     Spacer()
                     ProgressView()
-                        .tint(.white)
+                        .tint(VixTheme.primaryText)
                         .padding(.top, 60)
                     Spacer()
                 }
             } else {
                 statusCard(
                     systemImage: "magnifyingglass",
-                    title: searchText.isEmpty ? "No matches found" : "No results for \u{201c}\(searchText)\u{201d}",
-                    message: "Try another title. TMDB search starts after 2 characters.",
+                    title: isBrowsing ? "Nothing here" : "No results for \u{201c}\(searchText)\u{201d}",
+                    message: isBrowsing ? "Try another filter." : "Check the spelling, or try the original title.",
                     actionTitle: nil,
                     action: nil
                 )
@@ -342,13 +366,14 @@ struct HomeView: View {
         }
     }
 
-    /// A native, reusable empty/error state. Mirrors `ContentUnavailableView`
-    /// styling conventions (centered SF Symbol, title, description, and an
-    /// optional bordered-prominent action button) while staying available
-    /// back to iOS 17, where `ContentUnavailableView` itself already exists
-    /// (iOS 17+) but its "Retry"-style action button layout doesn't quite
-    /// match what we need here, so this stays hand-rolled with native
-    /// components rather than the previous custom glass card.
+    private func prefetchNextLogo(viewModel: CatalogViewModel) {
+        guard let hero = viewModel.hero else { return }
+        let all = viewModel.heroSlides
+        guard all.count > 1, let index = all.firstIndex(where: { $0.id == hero.id }) else { return }
+        TitleLogo.prefetch(all[(index + 1) % all.count], credential: store.credential)
+    }
+
+    /// An empty state: an SF Symbol, what's going on, one sentence of what to do, and at most one button.
     private func statusCard(
         systemImage: String,
         title: String,
@@ -358,13 +383,15 @@ struct HomeView: View {
     ) -> some View {
         VStack(spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: 34))
-                .foregroundStyle(.secondary)
+                .font(.title)
+                .foregroundStyle(VixTheme.secondaryText)
+                .accessibilityHidden(true)
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.headline)
+                .foregroundStyle(VixTheme.primaryText)
             Text(message)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(VixTheme.secondaryText)
                 .multilineTextAlignment(.center)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
@@ -379,6 +406,7 @@ struct HomeView: View {
         .padding(28)
         .padding(.horizontal, 20)
         .padding(.top, 40)
+        .accessibilityElement(children: .contain)
     }
 
     private func filterBinding(viewModel: CatalogViewModel) -> Binding<AppStore.ContentFilter> {
@@ -396,10 +424,10 @@ struct ToastView: View {
     var body: some View {
         Text(message)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(VixTheme.primaryText)
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
-            .vixGlass(.strong, cornerRadius: 999)
-            .shadow(radius: 12)
+            .vixGlass(.strong, cornerRadius: VixTheme.Radius.medium)
+            .vixShadow(.medium)
     }
 }

@@ -19,7 +19,7 @@ struct SeasonSegmentsView: View {
         Form {
             Section {
                 if segments.isEmpty {
-                    Text("No segments for this season yet.").foregroundStyle(.secondary)
+                    Text("Nothing recorded for this season yet.").foregroundStyle(VixTheme.secondaryText)
                 }
                 ForEach(segments) { segment in
                     NavigationLink {
@@ -46,7 +46,7 @@ struct SeasonSegmentsView: View {
                     if finder.isScanning(titleKey: context.key, season: season) {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
-                            Text("Looking in this season…").foregroundStyle(.secondary)
+                            Text("Looking in this season…").foregroundStyle(VixTheme.secondaryText)
                         }
                     }
                     ForEach(suggestions) { suggestion in
@@ -73,16 +73,16 @@ struct SeasonSegmentsView: View {
                 } header: {
                     Text("Suggested")
                 } footer: {
-                    Text("Found from segments in other seasons. Tap one to check it, adjust where it starts and ends, and save it. Swipe to delete.")
+                    Text("Found from your segments in other seasons. Tap one to check and save it.")
                 }
             }
 
             if otherSeasonSegments.count > 0 {
                 Section {
-                    Button("Look for Other Seasons' Segments Here") { lookHere() }
+                    Button("Look for Other Seasons’ Segments Here") { lookHere() }
                         .disabled(finder.isScanning(titleKey: context.key, season: season))
                 } footer: {
-                    Text("Searches this season's first episodes for the segments set up in other seasons.")
+                    Text("Searches this season’s first episodes.")
                 }
             }
         }
@@ -120,16 +120,16 @@ private struct SuggestionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(VixTheme.warning)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(suggestion.buttonTitle).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                Text(suggestion.buttonTitle).font(.body.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
                 Text("\(suggestion.episodeLabel) at \(clockString(suggestion.start)) · \(durationString(suggestion.duration))")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(VixTheme.secondaryText)
             }
             Spacer()
-            Text("Check").font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+            Text("Check").font(.subheadline.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

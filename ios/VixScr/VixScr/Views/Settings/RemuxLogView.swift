@@ -12,7 +12,7 @@ struct RemuxLogView: View {
                     .padding()
             }
         }
-        .navigationTitle("Player log")
+        .navigationTitle("Player Log")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {

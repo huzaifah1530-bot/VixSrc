@@ -34,7 +34,13 @@ struct SkipSegment: Hashable, Sendable {
 
     var buttonTitle: String {
         if let label { return label }
-        return "Skip \(kind.rawValue.capitalized)"
+        switch kind {
+        case .intro: return "Skip Intro"
+        case .recap: return "Skip Recap"
+        case .outro: return "Skip Credits"
+        case .preview: return "Skip Preview"
+        case .custom: return "Skip"
+        }
     }
 
     /// Shown even while the controls are hidden.

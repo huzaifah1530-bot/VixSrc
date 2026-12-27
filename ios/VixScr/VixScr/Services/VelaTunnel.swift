@@ -16,10 +16,20 @@ enum VelaTunnel {
         return mbps > cap
     }
 
-    /// What the viewer is told about a password with a max file bitrate (it doesn’t slow anything down).
+    /// What the viewer is told about a password with a max file bitrate (it doesn’t slow anything down). The same
+    /// words as desktop's `capMessage`; the figure goes in a copied report (`capDetail`). Keeps "password can", which
+    /// `PlainError.playback` looks for.
     static func capMessage(_ cap: Double) -> String {
-        "This password can play files up to \(number(cap)) Mbps. Files above that are unavailable."
+        "This tunnel password can’t play the highest-quality files."
     }
+
+    /// The cap in figures, for a copied error report.
+    static func capDetail(_ cap: Double) -> String {
+        "Password limit: \(number(cap)) Mbps"
+    }
+
+    /// The tunnel answered, but has no Real-Debrid account to use yet.
+    static let noAccountMessage = "The tunnel has no Real-Debrid account yet. Add one in the tunnel app."
 
     private static func number(_ value: Double) -> String {
         value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
@@ -99,7 +109,7 @@ enum VelaTunnel {
         var account: RealDebrid.Account?
         var problem: String?
         if debrid?["connected"] as? Bool == false {
-            problem = "The tunnel has no Real-Debrid key yet. Add it in the tunnel app."
+            problem = noAccountMessage
         } else if let error = debrid?["error"] as? String {
             problem = error
         } else if debrid != nil {
@@ -115,6 +125,8 @@ enum VelaTunnel {
     }
 
     static func unreachable(_ address: String) -> UserFacingError {
+        // Screens show their own sentence and put this in Copy Details, so the address and port stay here for the
+        // tunnel's owner.
         UserFacingError("Couldn’t reach the tunnel at \(address). Is the laptop on, and is port 8000 forwarded to it?"
                         + (address.hasPrefix("https:") ? " If HTTPS isn’t set up on the tunnel yet, type http:// in front of the address." : ""))
     }

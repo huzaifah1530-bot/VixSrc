@@ -209,8 +209,8 @@ final class PartyCore {
         excluded.remove(peer)
         if let was {
             if state?.cfg.host == peer {
-                let who = isLeader ? "you are" : "\(peers[leader]?.name ?? "someone") is"
-                onToast?("\(was.name) (host) left — \(who) in charge until they're back")
+                let who = isLeader ? "You’re" : "\(peers[leader]?.name ?? "Someone") is"
+                onToast?("\(was.name), the host, left. \(who) standing in until they’re back.")
             } else {
                 onToast?("\(was.name) left")
             }
@@ -311,7 +311,7 @@ final class PartyCore {
     // MARK: User actions
 
     private func bump(keepHold: Bool = false, _ change: (inout PartyTimeline) -> Void) -> Bool {
-        guard var current = state, connected, transport?.isOpen == true else { onToast?("Reconnecting to the party…"); return false }
+        guard var current = state, connected, transport?.isOpen == true else { onToast?("Reconnecting to the watch party…"); return false }
         guard canControl() else { onToast?("The host is controlling playback"); return false }
         let now = transport?.now() ?? 0
         var tl = current.tl
@@ -336,7 +336,7 @@ final class PartyCore {
 
     /// Only the host (or acting host) picks what the room watches. `nil` = browsing.
     @discardableResult func setMedia(_ media: PartyMedia?, startAt: Double = 0) -> Bool {
-        guard isLeader else { onToast?("Only the host can change what's playing"); return false }
+        guard isLeader else { onToast?("Only the host can change what’s playing"); return false }
         let ok = bump { $0.media = media; $0.pos = max(0, startAt); $0.playing = media != nil }
         if ok { onMedia?(media, false, true) }
         return ok
@@ -503,7 +503,7 @@ final class PartyCore {
         let stalled = peers.values.filter { $0.buffering && !excluded.contains($0.id) && present($0.id) }.sorted { $0.bufSince < $1.bufSince }
         for p in stalled where now.timeIntervalSince(p.bufSince) > PartyRules.waitLimit {
             excluded.insert(p.id)
-            onToast?("Carrying on without \(p.name) — they'll catch up")
+            onToast?("Carrying on without \(p.name). They’ll catch up.")
         }
         let waitingOn = stalled.filter { !excluded.contains($0.id) }.prefix(PartyRules.waitMaxPeers)
         let tl = current.tl

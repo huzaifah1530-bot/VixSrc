@@ -52,7 +52,8 @@ final class UpdateChecker {
         let version = payload.tag_name.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
         let ipa = payload.assets?.first { $0.name.lowercased().hasSuffix(".ipa") }?.browser_download_url
         return Release(version: version,
-                       notes: String((payload.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)),
+                       // Whole: the sheet scrolls, so nothing is cut off mid-word.
+                       notes: (payload.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
                        pageURL: payload.html_url ?? Self.releasesPage,
                        ipaURL: ipa)
     }
@@ -104,24 +105,37 @@ struct UpdatePrompt: ViewModifier {
             .sheet(item: Binding(get: { updater.available }, set: { updater.available = $0 })) { release in
                 VStack(alignment: .leading, spacing: 18) {
                     Image(systemName: "arrow.down.app.fill")
-                        .font(.system(size: 38))
-                        .foregroundStyle(.tint)
-                    Text("Vela \(release.version) is available")
-                        .font(.title2.bold())
-                    Text("You're on \(UpdateChecker.currentVersion).")
-                        .foregroundStyle(.secondary)
+                        .font(.largeTitle)
+                        .foregroundStyle(VixTheme.primaryText)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Vela \(release.version) is available")
+                            .font(.title2.bold())
+                        Text("You’re on \(UpdateChecker.currentVersion).")
+                            .foregroundStyle(.secondary)
+                    }
                     if !release.notes.isEmpty {
-                        ScrollView { Text(release.notes).frame(maxWidth: .infinity, alignment: .leading) }
+                        ScrollView {
+                            ReleaseNotesView(notes: release.notes)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                     Spacer(minLength: 0)
-                    Button("Install update") { updater.install(release) }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
+                    Button {
+                        updater.install(release)
+                    } label: {
+                        Text("Install Update").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.white)
+                    .foregroundStyle(.black)
+                    .controlSize(.large)
                     HStack {
-                        Button("View release") { updater.available = nil; UIApplication.shared.open(release.pageURL) }
+                        Button("View Release") { updater.available = nil; UIApplication.shared.open(release.pageURL) }
                         Spacer()
                         Button("Later") { updater.available = nil }
                     }
+                    .tint(.white)
                 }
                 .padding(24)
                 .presentationDetents([.medium, .large])
@@ -130,6 +144,60 @@ struct UpdatePrompt: ViewModifier {
     }
 }
 
+/// Release notes as written on GitHub, in Markdown: headings in bold, list items as bullets, and inline styling
+/// (bold, italics, code, links) rendered rather than shown as symbols.
+private struct ReleaseNotesView: View {
+    let notes: String
+
+    private enum Kind { case heading, bullet, text }
+    private struct Line { let kind: Kind; let text: AttributedString }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(Self.lines(notes).enumerated()), id: \.offset) { _, line in
+                switch line.kind {
+                case .heading:
+                    Text(line.text)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(VixTheme.primaryText)
+                        .padding(.top, 4)
+                case .bullet:
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").accessibilityHidden(true)
+                        Text(line.text)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                case .text:
+                    Text(line.text)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .tint(VixTheme.primaryText)
+    }
+
+    private static func lines(_ notes: String) -> [Line] {
+        notes.components(separatedBy: .newlines).compactMap { (raw: String) -> Line? in
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.hasPrefix("#") {
+                let title = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                return title.isEmpty ? nil : Line(kind: .heading, text: inline(title))
+            }
+            for marker in ["- ", "* ", "+ "] where trimmed.hasPrefix(marker) {
+                return Line(kind: .bullet, text: inline(String(trimmed.dropFirst(marker.count))))
+            }
+            return Line(kind: .text, text: inline(trimmed))
+        }
+    }
+
+    private static func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+}
 extension View {
     func updatePrompt() -> some View { modifier(UpdatePrompt()) }
 }

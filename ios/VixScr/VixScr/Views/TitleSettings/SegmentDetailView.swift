@@ -12,6 +12,7 @@ struct SegmentDetailView: View {
     @State private var name = ""
     @State private var confidence = 0.5
     @State private var confirmDelete = false
+    @State private var deletions = 0
     @FocusState private var nameFocused: Bool
 
     private var settings: TitleSettings? { store.titleSettings[context.key] }
@@ -39,11 +40,12 @@ struct SegmentDetailView: View {
         }
         .onChange(of: nameFocused) { _, focused in if !focused { saveName() } }
         .onDisappear { saveName() }
-        .confirmationDialog("Delete \(segment?.buttonTitle ?? "Segment")?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { delete() }
+        .confirmationDialog("Delete “\(segment?.buttonTitle ?? "Skip")”?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete Segment", role: .destructive) { deletions += 1; delete() }
         } message: {
-            Text("Its recording is removed from this iPhone.")
+            Text("Its recording is deleted from this iPhone.")
         }
+        .sensoryFeedback(.impact(weight: .medium), trigger: deletions)
     }
 
     // MARK: Sections
@@ -51,7 +53,7 @@ struct SegmentDetailView: View {
     private func nameSection(_ segment: RecordedSegment) -> some View {
         Section {
             HStack(spacing: 6) {
-                Text("Skip").foregroundStyle(.secondary)
+                Text("Skip").foregroundStyle(VixTheme.secondaryText)
                 TextField("Name", text: $name)
                     .focused($nameFocused)
                     .submitLabel(.done)
@@ -82,7 +84,9 @@ struct SegmentDetailView: View {
             }
             .disabled(!segment.isEnabled)
         } footer: {
-            Text("Automatic skipping jumps past this part once per episode, the first time it plays. In a watch party only the host skips. Override Online Skips works when Use My Segments as Fallback is on: this segment is used even where an online skip covers the same part.")
+            Text(settings?.skipping.segmentsAsFallback == true
+                 ? "Skips the first time it plays in each episode. In a watch party, only the host skips."
+                 : "Skips the first time it plays in each episode. Override works when “Use My Segments as a Fallback” is on.")
         }
     }
 
@@ -95,14 +99,14 @@ struct SegmentDetailView: View {
                 } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(method.title).foregroundStyle(available ? .primary : .secondary)
+                            Text(method.title).foregroundStyle(available ? VixTheme.primaryText : VixTheme.secondaryText)
                             Text(unavailableReason(method, segment) ?? method.detail)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(VixTheme.secondaryText)
                         }
                         Spacer()
                         if segment.detection == method {
-                            Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(.tint)
+                            Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(VixTheme.primaryText)
                         }
                     }
                     .contentShape(Rectangle())
@@ -116,28 +120,31 @@ struct SegmentDetailView: View {
 
     private func recordingSection(_ segment: RecordedSegment) -> some View {
         Section {
-            LabeledContent("Recorded From", value: segment.sourceLabel)
+            LabeledContent("Recorded From", value: segment.sourceLabel.isEmpty ? "An episode" : segment.sourceLabel)
             LabeledContent("Starts At", value: clockString(segment.sourceStart))
             LabeledContent("Length", value: durationString(segment.duration))
             LabeledContent("Found In", value: segment.matches.count == 1 ? "1 episode" : "\(segment.matches.count) episodes")
             if !SegmentLibrary.exists(segment.id) {
-                Text("This iPhone doesn't have the recording (it came from a backup). Record it again to find it in new episodes.")
+                Text("This iPhone doesn’t have the recording. Record it again to find it in new episodes.")
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(VixTheme.warning)
             }
             Button("Record Again") {
                 onRecordAgain()
             }
             if !segment.matches.isEmpty {
-                Button("Forget Where It Was Found") {
+                Button("Look Again") {
                     update { $0.matches = [:] }
                 }
             }
         } header: {
             Text("Recording")
         } footer: {
-            Text("Vela remembers where it found this part in each episode, so later visits know straight away.")
+            if !segment.matches.isEmpty {
+                Text("Look Again searches every episode for it from scratch.")
+            }
         }
+        .tint(.white)
     }
 
     // MARK: Helpers

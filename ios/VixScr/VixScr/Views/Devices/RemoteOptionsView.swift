@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Quality (Sub / Dub) and Captions for what's playing on the computer,
+/// Source (with Sub / Dub for anime) and Captions for what's playing on the computer,
 /// in the same row style as the sheet's Server selector. Changes apply on
 /// the computer's player.
 struct RemoteOptionsView: View {
@@ -16,12 +16,12 @@ struct RemoteOptionsView: View {
     }
 
     private func qualityRow(_ state: RemoteState) -> some View {
-        row(title: state.sources.contains { $0.audio != nil } ? "Audio & Quality" : "Source", icon: "slider.horizontal.3") {
+        row(title: state.sources.contains { $0.audio != nil } ? "Audio and Source" : "Source", icon: "slider.horizontal.3") {
             Menu {
                 ForEach(["Sub", "Dub", ""], id: \.self) { audio in
                     let entries = Array(state.sources.enumerated()).filter { ($0.element.audio ?? "") == audio }
                     if !entries.isEmpty {
-                        Section(audio == "Sub" ? "Subtitled" : audio == "Dub" ? "Dubbed" : "Sources") {
+                        Section(audio == "Sub" ? "Sub" : audio == "Dub" ? "Dub" : "Sources") {
                             ForEach(entries, id: \.offset) { index, source in
                                 Button { link.command("source", ["index": index]) } label: {
                                     if index == state.sourceIndex { Label(source.quality ?? source.name, systemImage: "checkmark") }
@@ -38,7 +38,7 @@ struct RemoteOptionsView: View {
     }
 
     private func sourceLabel(_ state: RemoteState) -> String {
-        guard state.sources.indices.contains(state.sourceIndex) else { return "Select" }
+        guard state.sources.indices.contains(state.sourceIndex) else { return "Choose" }
         let s = state.sources[state.sourceIndex]
         return [s.quality ?? s.name, s.audio].compactMap { $0 }.joined(separator: " · ")
     }
@@ -71,7 +71,7 @@ struct RemoteOptionsView: View {
     private func menuLabel(_ text: String) -> some View {
         Label(text, systemImage: "chevron.up.chevron.down")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.blue)
+            .foregroundStyle(VixTheme.primaryText)
     }
 
     private func row<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
@@ -83,6 +83,6 @@ struct RemoteOptionsView: View {
             content()
         }
         .padding(14)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
     }
 }

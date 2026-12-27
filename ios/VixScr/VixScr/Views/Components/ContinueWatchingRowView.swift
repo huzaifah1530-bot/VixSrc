@@ -32,6 +32,7 @@ struct ContinueWatchingRowView: View {
     @State private var liftedId: String? = nil
     /// Shared namespace for matchedGeometryEffect across all cards in this row.
     @Namespace private var cardSpace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let reorderSpring = Animation.spring(response: 0.52, dampingFraction: 0.74)
     /// Card width mirrors PosterCard's sizing logic.
@@ -41,17 +42,13 @@ struct ContinueWatchingRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Row header — identical to MediaRowView
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-                Text(subtitle)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: 6) {
+            // Row header, as in MediaRowView: the title only.
+            Text(title)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(VixTheme.primaryText)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 20)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 14) {
@@ -82,6 +79,8 @@ struct ContinueWatchingRowView: View {
                     }
                 }
                 .padding(.horizontal, 20)
+                // Room for the cards' shadows, which the scroll view would otherwise cut off.
+                .padding(.vertical, 8)
                 // Fixed minimum height prevents the row from collapsing
                 // during the geometry transition.
                 .frame(minHeight: cardHeight + 16)
@@ -107,8 +106,9 @@ struct ContinueWatchingRowView: View {
     // MARK: - Tap handler
 
     private func handleTap(_ item: MediaItem) {
-        guard displayItems.first?.id != item.id else {
-            // Already #1 — open the player immediately.
+        // Already first, or Reduce Motion is on: open at once. The row
+        // reorders itself when the store moves the title to the front.
+        guard displayItems.first?.id != item.id, !reduceMotion else {
             onSelect(item)
             return
         }

@@ -83,7 +83,7 @@ struct RemotePlayerView: View {
             ForEach(["Sub", "Dub", ""], id: \.self) { audio in
                 let entries = Array(state.sources.enumerated()).filter { ($0.element.audio ?? "") == audio }
                 if !entries.isEmpty {
-                    Section(audio == "Sub" ? "Subtitled" : audio == "Dub" ? "Dubbed" : "Source") {
+                    Section(audio == "Sub" ? "Sub" : audio == "Dub" ? "Dub" : "Sources") {
                         ForEach(entries, id: \.offset) { index, source in
                             Button {
                                 link.command("source", ["index": index])
@@ -96,13 +96,13 @@ struct RemotePlayerView: View {
                 }
             }
         } label: {
-            Label(state.sources.indices.contains(state.sourceIndex) ? (state.sources[state.sourceIndex].quality ?? state.sources[state.sourceIndex].name) : "Quality",
+            Label(state.sources.indices.contains(state.sourceIndex) ? (state.sources[state.sourceIndex].quality ?? state.sources[state.sourceIndex].name) : "Source",
                   systemImage: "slider.horizontal.3")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .vixGlass(.regular, cornerRadius: 14)
+                .vixGlass(.regular, cornerRadius: VixTheme.Radius.small)
         }
     }
 
@@ -193,12 +193,13 @@ struct RemotePlayerView: View {
                 HStack {
                     Text(Self.time(shown))
                     Spacer()
-                    Text("-" + Self.time(max(0, state.duration - shown)))
+                    Text("\u{2212}" + Self.time(max(0, state.duration - shown)))
                 }
                 .font(.caption2.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white.opacity(0.7))
             } else {
-                Text(state.mode == "embed" ? "This server's player doesn't report its time; use its own controls on \(desk)." : (state.status ?? state.error ?? "Starting…"))
+                Text(state.mode == "embed" ? "Use this server’s own controls on \(desk)."
+                     : (state.status ?? (state.error != nil ? "Couldn’t play this on \(desk)." : "Starting…")))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
@@ -231,30 +232,38 @@ struct RemotePlayerView: View {
                 ProgressView().tint(.white)
                 Text("Connecting to \(desk)…").font(.caption.weight(.semibold))
             case .failed(let message):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                Text(message).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
-                buttons
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(VixTheme.warning)
+                Text(LinkMessage.parts(message).text).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                buttons(report: LinkMessage.report(message, doing: "Connecting to \(desk)", location: "Player"))
             case .connected:
                 if let error = state?.error {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                    Text(error).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                    // The computer's player reports in its own words: those go in Copy Details.
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(VixTheme.warning)
+                    Text("Couldn’t play this on \(desk).").font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                    CopyDetailsButton(report: ErrorReport(
+                        title: "Couldn’t play this on \(desk)", location: "Player › \(desk)", doing: "Playing on a computer",
+                        item: [state?.title, state?.subtitle].compactMap { $0 }.joined(separator: " · "), details: [error]))
+                        .font(.caption.weight(.bold))
+                        .buttonStyle(.bordered)
+                        .tint(.white)
                 } else {
                     ProgressView().tint(.white)
                     Text(state?.status ?? "Waiting for \(desk)…").font(.caption.weight(.semibold))
                 }
             case .idle:
                 Text("Not connected to \(desk).").font(.caption.weight(.semibold))
-                buttons
+                buttons(report: nil)
             }
         }
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 20)
     }
 
-    private var buttons: some View {
+    private func buttons(report: ErrorReport?) -> some View {
         HStack(spacing: 10) {
             Button("Reconnect") { if let id = link.playbackTargetId { link.connect(id, auto: false) } }
             Button("Play on iPhone") { link.setPlaybackTarget(nil); onPlayHere() }
+            if let report { CopyDetailsButton(report: report) }
         }
         .font(.caption.weight(.bold))
         .buttonStyle(.bordered)
