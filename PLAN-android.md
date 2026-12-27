@@ -172,7 +172,17 @@ Subtitle addresses have to start with `http://127.0.0.1:`. Only then does `Playe
 
 **Headers for other servers.** The desktop's `network.ts` adds the stream's `Referer`, `Origin` and `User-Agent` (from `setPlaybackHeaders`) and rewrites CORS. On Android, the requests that carry media go through `VelaMedia`, so it adds those headers itself. `VelaIntercept` remains only for the page's own non-media requests that need them (subtitle sites, embed pages). `X-Requested-With` is turned off with `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())`.
 
-**To check in Phase 1, on the System WebView:** that a page at `https://localhost` can load `http://127.0.0.1` media and `fetch` it from hls.js (Chromium treats loopback as trustworthy, but Android's mixed-content mode and Local Network Access have to be tested), with a network security config entry allowing cleartext to `127.0.0.1`.
+**Checked on the System WebView (145, emulator, 27 December 2026):** the page at `https://localhost` loads `http://127.0.0.1` video and reads it with `fetch` and XHR (ranges, `Content-Range` exposed) with no mixed-content or Local Network Access block and no network security config entry. What `<video>` does with each kind of file:
+
+| File | WebView |
+| --- | --- |
+| H.264 + AAC, MP4 or MKV | Plays, seeks |
+| H.264 + AC-3, E-AC-3 or DTS, MP4 or MKV | Picture plays, **no sound** (no decoder): Media3 |
+| HEVC 8-bit and 10-bit | Decode error or no picture on the emulator, which has no hardware HEVC. Real phones differ, so the choice is made per device from `MediaCodecList`, never from a fixed list. |
+| Subtitles inside an MKV | Not exposed as text tracks: the `DirectSubtitle` port is needed, as planned |
+| MSE | AVC and HEVC yes, AC-3 and E-AC-3 no |
+
+The WebView asks for `bytes=0-`, then the end of the file, then open-ended ranges from each seek point, the same as desktop Chromium. So the cache's rule of only bounded requests upstream applies here unchanged.
 
 ### Who reads the cache
 
@@ -423,11 +433,11 @@ Each phase ends with something that can be installed and checked on a real devic
 
 ## Open questions
 
-1. Developer verification (Part 7): register as a developer, use the free limited-distribution account (50 devices), or rely on the advanced flow? This has to be settled before an APK goes to anyone else.
+1. Developer verification (Part 7): not registering for now (your decision). Builds go on the emulator and your own devices. Before an APK goes to anyone else, pick the free limited-distribution account (50 devices), full registration, or the advanced flow.
 
 ## Settled from the desktop and iOS apps
 
-- **Switch point.** 600 dp wide or 480 dp tall, as asked: phone-sized windows get the iOS layout, everything larger the desktop layout. (The iOS app also runs on iPad with its iPhone layout, so if tablets in portrait should look like the iPad app instead, the switch moves to 840 dp. That is a one-line change.)
+- **Switch point.** 600 dp wide or 480 dp tall: phone-sized windows get the iOS layout, everything larger, tablets included, the desktop layout.
 - **Glass.** iOS 26 Liquid Glass: the iPhone app is built with Xcode 26 and uses `glassEffect` on iOS 26 (`Theme/GlassStyle.swift`), with Performance mode's flat and opaque fallbacks. Phone screenshots are compared with an iOS 26 simulator.
 - **Byte cache limits.** The desktop's (Part 2).
 - **Quick Resume limits.** 600 MB, 3 days, as both apps (Part 5).
