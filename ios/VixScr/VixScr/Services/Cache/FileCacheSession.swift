@@ -10,6 +10,8 @@ struct ResumeStatus: Sendable {
     /// Seconds of video the real stream downloads per second; nil until measured.
     let rate: Double?
     let failed: String?
+    /// Nothing is left to download after the saved part (it reaches the end of the video): no warning is needed.
+    var complete = false
 }
 
 /// What is kept with a saved file: enough to start it again before its link is known.
@@ -231,6 +233,8 @@ actor FileCacheSession {
     private(set) var saved: FileCacheMeta?
     private var prefetch: (bytes: Int64, firstAt: Date?, lastAt: Date?, done: Bool) = (0, nil, nil, false)
     private(set) var lastPosition: Double
+    /// Where playback started (the resume point, for a saved copy).
+    private let startPosition: Double
 
     init(key: String, instant: Bool, position: Double, origin: URL?, headers: [String: String], release: String, player: String) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -241,6 +245,7 @@ actor FileCacheSession {
         self.release = release
         self.player = player
         self.lastPosition = position
+        self.startPosition = position
         let store = ResumeCacheStore.shared
         var meta: FileCacheMeta?
         if instant, let old = store.entry(for: key), old.kind == "file" {
@@ -612,8 +617,10 @@ actor FileCacheSession {
             let enough = Double(p.bytes) >= max(512 * 1024, 4 * s.bps) && (seconds >= 1 || p.done || Double(p.bytes) >= 4 * s.bps)
             if enough { rate = Double(p.bytes) / seconds / s.bps }
         }
+        // The saved run reaches the end of the file, so `attachOrigin` fetches nothing and there's nothing to measure.
+        let complete = s.map { size > 0 && $0.runEnd >= size } ?? false
         return ResumeStatus(savedFrom: s?.position ?? 0, savedUntil: s?.savedUntil ?? 0, attached: origin != nil && failure == nil,
-                            rate: rate, failed: failure)
+                            rate: rate, failed: failure, complete: complete)
     }
 
     private func fail(_ reason: String) {
@@ -739,8 +746,9 @@ actor FileCacheSession {
         wake()
         if forgotten { return }
         // Started from the saved copy and left before anything played (the list failed, another file was
-        // picked): what was saved is still good.
-        if instant, last.t == 0, last.e == 0, failure == nil { return }
+        // picked, or the viewer backed out at once): what was saved is still good. The player reports the resume
+        // point itself as soon as it opens, so "nothing played" is "not past where it started".
+        if instant, failure == nil, (last.t == 0 && last.e == 0) || position <= startPosition + 1 { return }
         if duration > 0, position >= duration * 0.95 {
             store.remove(entry)
             RemuxLog.shared.add("quick resume: finished, nothing kept")

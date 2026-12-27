@@ -38,11 +38,11 @@ const api: VelaApi & { account: AccountApi } = {
     release: keepFiles => ipcRenderer.send('torrentio:release', keepFiles)
   },
   resumeCache: {
-    begin: (key, url, headers, position) => ipcRenderer.invoke('resume:begin', key, url, headers, position),
+    begin: (key, url, headers, position, source) => ipcRenderer.invoke('resume:begin', key, url, headers, position, source),
     beginFile: (key, url, headers, position, format) => ipcRenderer.invoke('resume:begin-file', key, url, headers, position, format),
     instant: (key, position) => ipcRenderer.invoke('resume:instant', key, position),
     status: id => ipcRenderer.invoke('resume:status', id),
-    attach: (id, url, headers) => ipcRenderer.send('resume:attach', id, url, headers),
+    attach: (id, url, headers, source) => ipcRenderer.send('resume:attach', id, url, headers, source),
     note: (id, position, bufferedTo) => ipcRenderer.send('resume:note', id, position, bufferedTo),
     finish: (id, position, duration) => ipcRenderer.send('resume:finish', id, position, duration),
     discard: id => ipcRenderer.send('resume:discard', id),

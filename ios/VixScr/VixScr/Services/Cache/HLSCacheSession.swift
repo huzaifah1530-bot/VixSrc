@@ -55,7 +55,9 @@ final class HLSCacheSession: @unchecked Sendable {
     /// The segments fetched after the saved ones once the stream was found, to tell whether it keeps up.
     private var prefetched: (bytes: Int, firstAt: Date?, lastAt: Date?) = (0, nil, nil)
 
-    init(key: String, instant: Bool, position: Double, origin: URL?, headers: [String: String], cookies: [HTTPCookie]) {
+    /// `source`: which source is being played (see `ResumeCacheManifest.source`). A new session for another source drops
+    /// what was saved for this episode.
+    init(key: String, instant: Bool, position: Double, origin: URL?, headers: [String: String], cookies: [HTTPCookie], source: String? = nil) {
         self.id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         self.key = key
         self.isInstant = instant
@@ -74,8 +76,20 @@ final class HLSCacheSession: @unchecked Sendable {
         config.urlCache = nil
         urlSession = URLSession(configuration: config)
         scanFolder()
-        if instant { savedSpan = computeSavedSpan(position) }
+        if instant {
+            savedSpan = computeSavedSpan(position)
+        } else if let source {
+            // Another source's segments (another server, Sub instead of Dub, another quality) aren't this one's. A copy
+            // saved before sources were recorded can't be told apart, so it goes too.
+            let (saved, hasSegments) = locked { (manifest.source, !segmentFiles.isEmpty) }
+            if saved != source, hasSegments { stale("another source", instant: false) }
+            locked { manifest.source = source }
+            writeManifest()
+        }
     }
+
+    /// The source the saved segments came from, when known.
+    var savedSource: String? { locked { manifest.source } }
 
     /// The saved segments of the quality being watched, unbroken from `position`: where they end, and their bitrate.
     private func computeSavedSpan(_ position: Double) -> (from: Double, until: Double, bps: Double, next: Int)? {
@@ -98,13 +112,17 @@ final class HLSCacheSession: @unchecked Sendable {
 
     /// What the slow-connection warning needs.
     func status() -> ResumeStatus {
-        let (span, stats, attached, failed) = locked { (savedSpan, prefetched, originURL != nil, failure) }
+        let (span, stats, attached, failed, lengths) = locked {
+            (savedSpan, prefetched, originURL != nil, failure, manifest.played.flatMap { manifest.durations[$0] })
+        }
         var rate: Double?
         if let span, span.bps > 0, let first = stats.firstAt, let last = stats.lastAt, stats.bytes >= 256 * 1024 {
             rate = Double(stats.bytes) / max(0.05, last.timeIntervalSince(first)) / span.bps
         }
+        // The saved segments reach the end of the stream: nothing is left to fetch, so there's nothing to warn about.
+        let complete = span.map { span in lengths.map { span.next >= $0.count } ?? false } ?? false
         return ResumeStatus(savedFrom: span?.from ?? 0, savedUntil: span?.until ?? 0, attached: attached && failed == nil,
-                            rate: rate, failed: failed)
+                            rate: rate, failed: failed, complete: complete)
     }
 
     /// The segments after the saved ones (about 30 s): what the player asks for next, so the stream is going when it
@@ -146,7 +164,7 @@ final class HLSCacheSession: @unchecked Sendable {
     var failureReason: String? { locked { failure } }
 
     /// The stream's real address, found while it was already playing from the saved copy.
-    func attachOrigin(url: URL, headers: [String: String], cookies: [HTTPCookie]) {
+    func attachOrigin(url: URL, headers: [String: String], cookies: [HTTPCookie], source: String? = nil) {
         locked {
             originURL = url
             self.headers = headers
@@ -154,6 +172,9 @@ final class HLSCacheSession: @unchecked Sendable {
         }
         RemuxLog.shared.add("quick resume: stream found (\(url.host ?? "?")) while playing from the saved copy")
         guard isInstant else { return }
+        // The player only hands over the saved source's own stream (see `VideoPlayerManager.load`); if another one was
+        // attached anyway, its segments differ.
+        if let source, let saved = savedSource, source != saved { stale("another source", instant: true); return }
         // Read the host's playlists now, so a stream that isn't the saved one shows up at once, not at the first miss.
         Task { [self] in
             guard await learn(HLSPlaylist.masterName) else { return }
@@ -533,9 +554,10 @@ final class ResumeCacheService: @unchecked Sendable {
 
     /// Starts keeping `origin` as it plays. Nil (play it directly) when the cache is off, the stream isn't HLS, or the
     /// local server isn't running.
-    func begin(key: String, origin: URL, headers: [String: String], cookies: [HTTPCookie], position: Double) -> HLSCacheSession? {
+    func begin(key: String, origin: URL, headers: [String: String], cookies: [HTTPCookie], position: Double, source: String? = nil) -> HLSCacheSession? {
         guard ResumeCacheSetting.enabled, LocalHLSServer.shared.port != 0, Self.looksLikeHLS(origin) else { return nil }
-        let session = HLSCacheSession(key: key, instant: false, position: position, origin: origin, headers: headers, cookies: cookies)
+        let session = HLSCacheSession(key: key, instant: false, position: position, origin: origin, headers: headers, cookies: cookies,
+                                      source: source)
         register(session)
         return session
     }

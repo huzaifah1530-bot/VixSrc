@@ -73,11 +73,19 @@ export async function planStream(target: StreamTarget, folder: string, signal: A
     const info = at > 0 ? lines[at - 1] : ''
     const groups = [attribute('AUDIO', info), attribute('SUBTITLES', info)].filter((g): g is string => !!g)
     const keep = new Set([best.name])
+    // Sound: only the rendition the player would pick (English, else the default, else the first). Each extra
+    // language would cost about as much again as the sound itself. Subtitles are tiny: all of them are kept.
+    const sounds: { uri: string; line: string }[] = []
     for (const l of lines) {
       if (!l.startsWith('#EXT-X-MEDIA:')) continue
       const uri = attribute('URI', l), group = attribute('GROUP-ID', l)
-      if (uri && group && groups.includes(group)) keep.add(uri)
+      if (!uri || !group || !groups.includes(group)) continue
+      if (attribute('TYPE', l) === 'AUDIO') sounds.push({ uri, line: l })
+      else keep.add(uri)
     }
+    const english = (l: string) => /^en(-|$)/i.test(attribute('LANGUAGE', l) ?? '') || /^english\b/i.test(attribute('NAME', l) ?? '')
+    const sound = sounds.find(s => english(s.line)) ?? sounds.find(s => attribute('DEFAULT', s.line) === 'YES') ?? sounds[0]
+    if (sound) keep.add(sound.uri)
     for (const r of top.refs) if (keep.has(r.name)) media.push({ name: r.name, url: r.url })
     writeFileSync(join(folder, MASTER_NAME), reduceMaster(top.text, best.name, n => keep.has(n)))
   } else {

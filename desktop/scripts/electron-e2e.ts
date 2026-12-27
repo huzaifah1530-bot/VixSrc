@@ -355,11 +355,19 @@ async function main() {
     // Played again: the saved copy starts at once, then the file's new link takes over without the player noticing.
     const instantMs = await play(saved.url, hls)
     check(instantMs > 0 && instantMs < 10000, `${label} with the resume cache: starts from the saved copy`, `${instantMs} ms`)
+    const before = file.served.ranges.length
     const next = await torrentioResolve(source.id, key)
     check(next.url === saved.url && next.resumeId === saved.id, `${label} with the resume cache: the file takes over at the same address`, next.url.slice(0, 60))
-    await sleep(2000)
+    // Past the saved part, so the rest has to come from the tunnel.
+    await seek(250)
+    await sleep(3000)
     check(!hls || next.subtitles.some(s => /English/.test(s.label)), `${label} with the resume cache: its captions are offered after the takeover`, next.subtitles.map(s => s.label).join(', '))
     check(bounded(file.served), `${label} with the resume cache: requests after the takeover have an end`, `${file.served.ranges.length} requests`)
+    // player → Quick Resume → download cache → tunnel: every request the tunnel sees is the cache's, in bounded pieces.
+    const after = file.served.purposes.slice(before)
+    const sizes = file.served.ranges.slice(before).map(r => { const m = /^bytes=(\d+)-(\d+)$/.exec(r); return m ? Number(m[2]) - Number(m[1]) + 1 : Infinity })
+    check(after.length > 0 && after.every(x => /^cache blocks=\d+-\d+ for=/.test(x)), `${label} with the resume cache: after the takeover the tunnel is only read by the download cache`, [...new Set(after.map(x => x.replace(/blocks=\S+ /, '')))].join(' | ') || 'no requests')
+    check(sizes.every(n => n <= 16 * 1048576), `${label} with the resume cache: in pieces of 16 MB at most`, `largest ${MB(Math.max(0, ...sizes))}`)
     await noteToResumeCache(next.resumeId!)
     existingService()!.finish(next.resumeId!, await position(), 0)
   }

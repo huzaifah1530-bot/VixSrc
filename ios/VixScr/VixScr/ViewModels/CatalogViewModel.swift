@@ -165,7 +165,9 @@ final class CatalogViewModel {
         stream.release = download.source.release
         var saved: [ExternalSubtitle] = []
         if let caption = download.caption, caption.saved {
-            saved = [ExternalSubtitle(label: "\(caption.label) · Downloaded", url: OfflineStore.shared.captionURL(download), referer: "")]
+            // From a subtitle site, like the online ones: lined up with the file when it plays in the Apple player.
+            saved = [ExternalSubtitle(label: "\(caption.label) · Downloaded", url: OfflineStore.shared.captionURL(download), referer: "",
+                                      thirdParty: true)]
         }
         // The subtitle tracks that came with a saved stream (anime soft subs).
         for (n, label) in (download.subtitles ?? []).enumerated() {
@@ -1076,8 +1078,16 @@ final class CatalogViewModel {
         selected.map { "\($0.type.rawValue):\($0.tmdbId)" }
     }
 
+    /// Which source a server's stream is, the same on every resolve (not its address: tokens change). See the resume
+    /// cache.
+    private func sourceID(_ source: StreamURLExtractor.ResolvedStream) -> String {
+        ["tmdb", activeServer?.id.uuidString ?? "", source.name, source.audio ?? "", source.quality ?? ""].joined(separator: "|")
+    }
+
     /// The source closest to the one last chosen for this title on this server, else the top one.
     private func preferredSourceIndex() -> Int {
+        // The saved copy playing came from one of these: carry on with that one.
+        if let saved = playerManager.waitingSourceID, let i = nativeSources.firstIndex(where: { sourceID($0) == saved }) { return i }
         let wanted = rememberedSourceIndex()
         // A file the tunnel password's cap rules out is never picked for the viewer.
         if nativeSources.indices.contains(wanted), nativeSources[wanted].capped {
@@ -1263,6 +1273,9 @@ final class CatalogViewModel {
                 self.remuxSessionID = sessionID
                 self.currentNativeVideoURL = link ?? opened.playlist
                 self.restoredSubtitles.file = opened.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") }
+                // Before the subtitles: a remembered track is selected as they're applied, and the sync checks for a
+                // source when that track's text arrives. (`load` above cleared the last one.)
+                self.playerManager.subtitleSyncSource = self.syncSource(for: opened)
                 self.applyRestoredSubtitles()
                 self.configureIntroSkip(progressID: key)
             } catch {
@@ -1461,7 +1474,8 @@ final class CatalogViewModel {
                 progressId: progressID,
                 mediaTitle: selected?.title,
                 subtitle: nowPlayingEpisodeSubtitle,
-                artworkURL: selected?.posterURL
+                artworkURL: selected?.posterURL,
+                sourceID: sourceID(source)
             )
         }
         // Torrentio files: if the app was away and the connection died, play opens the file again.
@@ -1475,21 +1489,25 @@ final class CatalogViewModel {
             subtitles = remux.subtitles.map { ExternalSubtitle(label: $0.label, url: $0.url, referer: "") } + subtitles
         }
         // Torrentio in the Apple player: third-party subtitles are lined up with the file from its local stream.
-        if let remux {
-            let sessionID = remux.id
-            // The file's own full English track, when it has one, to compare against where it's been read.
-            let own = remux.plan.subtitles.first { track in
-                let label = track.label.lowercased()
-                return label.contains("english") && !["forced", "signs", "songs", "commentary"].contains { label.contains($0) }
-            }
-            var ownLines: (() -> [SubtitleCue])?
-            if let ordinal = own?.ordinal {
-                ownLines = { RemuxService.shared.session(id: sessionID)?.cues(track: ordinal) ?? [] }
-            }
-            playerManager.subtitleSyncSource = SubtitleSync.Source(fps: remux.plan.fps, ownLines: ownLines)
-        }
+        if let remux { playerManager.subtitleSyncSource = syncSource(for: remux) }
         if !subtitles.isEmpty { playerManager.setExternalSubtitles(subtitles, autoSelect: false) }
         configureIntroSkip(progressID: progressID)
+    }
+
+    /// Where caption sync hears a Torrentio file playing in the Apple player: its local stream's sound, and the lines of
+    /// its own full English track as the converter reads them (a better reference, and free). Set again after every
+    /// `load`, which clears it.
+    private func syncSource(for opened: RemuxService.Opened) -> SubtitleSync.Source {
+        let sessionID = opened.id
+        let own = opened.plan.subtitles.first { track in
+            let label = track.label.lowercased()
+            return label.contains("english") && !["forced", "signs", "songs", "commentary"].contains { label.contains($0) }
+        }
+        var ownLines: (() -> [SubtitleCue])?
+        if let ordinal = own?.ordinal {
+            ownLines = { RemuxService.shared.session(id: sessionID)?.cues(track: ordinal) ?? [] }
+        }
+        return SubtitleSync.Source(fps: opened.plan.fps, ownLines: ownLines)
     }
 
     /// TheIntroDB lookup for TMDB TV episodes (TMDB id + TMDB numbering).

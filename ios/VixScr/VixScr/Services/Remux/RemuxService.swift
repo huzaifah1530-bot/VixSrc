@@ -88,6 +88,14 @@ final class RemuxService: @unchecked Sendable {
         return playing?.madeUntil(t)
     }
 
+    /// The viewer seeked to `seconds` in the stream being played (not the recorder's or the scanner's).
+    func noteSeek(_ seconds: Double) {
+        lock.lock()
+        let playing = sessions.values.first { $0.role == .playback }?.session
+        lock.unlock()
+        playing?.noteSeek(to: seconds)
+    }
+
     func close(_ id: String) {
         lock.lock()
         let entry = sessions.removeValue(forKey: id)

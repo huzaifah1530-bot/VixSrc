@@ -11,7 +11,7 @@ import { DESKTOP_UA } from '../http'
 import { ffmpegDir, planPlayback, probe, type PlaybackPlan } from '../media/ffmpeg'
 import { closeRemux, embeddedSubtitles, focusFile, forgetSubtitles, openRemux, remuxKeyframes, remuxedLines, retagRemux } from '../media/remux'
 import { openCached, releaseCached, UpstreamError, type CacheHandle } from '../media/fileCache'
-import { beginFileCache, takeOverSaved } from '../resumeCache/files'
+import { attachSaved, beginFileCache, findSaved, sideUrl } from '../resumeCache/files'
 import { findThirdParty, thirdPartyTracks, type ThirdPartyCandidates } from '../subtitles/thirdParty'
 import { clearTunnel, saveTunnel, tunnelConfig, tunnelErrorMessage, tunnelStatus } from './tunnel'
 import { deviceHeader } from '../device'
@@ -333,16 +333,32 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
 
   // Resume cache: this episode is already playing from what was saved last time, from this same file. The file takes
   // over without the player noticing (same local address).
-  const restored = resume ? takeOverSaved(resume, entry.release, target.href) : null
+  const restored = resume ? findSaved(resume, entry.release) : null
   if (restored) {
-    if (restored.format === 'hls') {
-      retagRemux(restored.url, file)
-      lastDirect = { local: restored.url, file: target.href }
-    }
+    // The saved copy reads on from the app's download cache, which asks the tunnel for bounded pieces only as they're
+    // needed: player → Quick Resume → download cache → tunnel, never the player's open-ended reads straight to it.
+    // The cache is opened now that the file is known (its identity and link). If it can't be, the link itself.
+    let from = target.href
+    let tag = conn.tunnel
+    try {
+      from = (await openCached(target.href, file, name, conn.tunnel)).url('resume')
+      tag = false
+    } catch { /* read the link itself */ }
+    attachSaved(restored, from, tag)
+    // Readers other than the player (the scanner, subtitle tracks, caption sync, a probe) read the saved file through
+    // the same session, so nothing is downloaded twice, and say so, so what they read isn't taken for the viewer's run.
+    const side = (reader: string) => sideUrl(restored.fileUrl, reader)
+    // The converter has to carry the file's identity before `focusFile` (which keeps only that file's converters and
+    // caption sync), and before `remuxedLines` looks the converter up by it.
+    if (restored.format === 'hls') retagRemux(restored.url, file)
+    lastDirect = { local: restored.url, file: side('scan') }
     focusFile(file)
     forgetSubtitles(file)
-    const external = await thirdPartyTracks(thirdParty, entry.release, file)
-    const subs = restored.format === 'hls' && restored.plan ? await embeddedSubtitles(file, restored.url, restored.plan).catch(() => []) : []
+    // Saved copies made before the plan was kept for files played as they are: read it from the saved header.
+    const plan = restored.plan ?? (ffmpegDir() ? await probe(side('probe')).then(planPlayback).catch(() => null) : null)
+    const sync = plan ? { file, url: side('sync'), plan, ownLines: (stream: number) => remuxedLines(file, stream) } : undefined
+    const external = await thirdPartyTracks(thirdParty, entry.release, file, sync)
+    const subs = plan ? await embeddedSubtitles(file, side('sub'), plan).catch(() => []) : []
     return { url: restored.url, format: restored.format as ResolvedStream['format'], subtitles: [...subs, ...external], resumeId: restored.id }
   }
 
@@ -353,12 +369,13 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   // Without the file's tracks (it couldn't be read), third-party subtitles play as they were downloaded.
   const untimed = () => thirdPartyTracks(thirdParty, entry.release, file)
   // With the resume cache on, the cache reads the file through it. If that can't be opened, it reads the link itself.
-  let saved = resume ? await beginFileCache(resume, target.href, entry.release) : null
+  let saved = resume ? await beginFileCache(resume, target.href, entry.release, conn.tunnel) : null
   let cache: CacheHandle | undefined
   let failure: unknown
   for (const via of saved ? [saved.url, target.href] : [target.href]) {
     try {
-      cache = await openCached(via, file, name, via === target.href && conn.tunnel)
+      // Tagged whichever way it goes: through Quick Resume, the pass-through hands the purpose on to the tunnel.
+      cache = await openCached(via, file, name, conn.tunnel)
       break
     } catch (err) {
       failure = err
@@ -393,7 +410,10 @@ export async function torrentioResolve(id: unknown, resumeKey?: unknown): Promis
   const external = await thirdPartyTracks(thirdParty, entry.release, file, { file, url: opened.url('sync'), plan, ownLines: stream => remuxedLines(file, stream) })
   // The file's own subtitle tracks first (timed for it), then third-party ones.
   const subtitles = [...await embeddedSubtitles(file, opened.url('sub'), plan).catch(() => []), ...external]
-  if (plan.direct) return { ...play(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }
+  if (plan.direct) {
+    resumed?.setPlan(plan)
+    return { ...play(/webm/.test(plan.container) ? 'webm' : /matroska/.test(plan.container) ? 'mkv' : 'mp4'), subtitles }
+  }
   const local = await openRemux(file, opened.url('remux'), plan)
   lastDirect = { local, file: opened.url('scan') }
   resumed?.setConverted(local, plan, remuxKeyframes(local) ?? null)

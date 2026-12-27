@@ -65,6 +65,10 @@ struct ResumeCacheManifest: Codable, Sendable {
     var played: String?
     /// Each variant's bandwidth and size when saved ("5000000|1920x1080"), to tell the same stream from another one.
     var variantInfo: [String: String] = [:]
+    /// Which source the segments came from (server, source name, Sub/Dub, quality). Segments are stored by position,
+    /// so another source's would play as if they were this one's. Not the address: tokens change on every resolve,
+    /// and a reload must still reuse what was saved. Nil for copies saved before it was recorded.
+    var source: String?
 }
 
 /// The resume cache on disk: what the player had buffered when the viewer left, so the same episode starts at once

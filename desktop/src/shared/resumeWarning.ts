@@ -11,7 +11,7 @@ import type { ResumeStatus } from './types'
  */
 export function slowWarning(s: ResumeStatus, t: number): string | null | undefined {
   const span = s.savedUntil - s.savedFrom
-  if (s.failed || span <= 2) return null
+  if (s.failed || s.complete || span <= 2) return null
   if (t < s.savedFrom + span / 2) return undefined
   const late = t >= s.savedFrom + span * 0.75
   if (!s.attached) return late ? 'Still connecting. Playback may pause when the saved part runs out.' : undefined

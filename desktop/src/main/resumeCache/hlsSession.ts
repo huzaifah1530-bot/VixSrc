@@ -28,6 +28,12 @@ export interface Manifest {
   played: string | null
   /** Each variant's bandwidth and size when saved ("5000000|1920x1080"). */
   variantInfo: Record<string, string>
+  /**
+   * Which source the segments came from (server, source name, Sub/Dub, quality; see the player's `sourceIdentity`).
+   * Segments are stored by position, so another source's would play as if they were this one's. Not the address:
+   * tokens change on every resolve, and a reload must still reuse what was saved.
+   */
+  source?: string
 }
 
 export const emptyManifest = (): Manifest => ({ master: MASTER_NAME, types: {}, durations: {}, played: null, variantInfo: {} })
@@ -48,6 +54,8 @@ export interface SessionOptions {
   userAgent: string
   log?: (message: string) => void
   fetchImpl?: typeof fetch
+  /** The source being played (see `Manifest.source`). A new session for another source drops what was saved. */
+  source?: string
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -102,7 +110,17 @@ export class HlsCacheSession {
     this.manifest = readManifest(this.folder) ?? emptyManifest()
     this.scanFolder()
     if (o.instant) this.savedSpan = this.computeSavedSpan(o.position)
+    else if (o.source) {
+      // Another source's segments (another server, Sub instead of Dub, another quality) aren't this one's. A copy saved
+      // before sources were recorded can't be told apart, so it goes too.
+      if (this.manifest.source !== o.source && this.segmentFiles.size > 0) this.stale('another source')
+      this.manifest.source = o.source
+      this.writeManifest()
+    }
   }
+
+  /** The source the saved segments came from, when known. */
+  get savedSource() { return this.manifest.source ?? null }
 
   get hasOrigin() { return this.origin !== null }
   get failureReason() { return this.failure }
@@ -111,7 +129,8 @@ export class HlsCacheSession {
 
   /** Where the saved part began and ends (seconds), for the speed warning. Set for instant sessions. */
   private savedSpan: { from: number; until: number; bps: number } | null = null
-  private prefetch = { bytes: 0, firstAt: 0, lastAt: 0 }
+  /** `done`: every segment it meant to fetch arrived. `complete`: the saved segments reach the end, nothing to fetch. */
+  private prefetch = { bytes: 0, firstAt: 0, lastAt: 0, done: false, complete: false }
 
   /** The saved segments of the quality being watched, unbroken from `position`: where they end, and their bitrate. */
   private computeSavedSpan(position: number) {
@@ -137,9 +156,11 @@ export class HlsCacheSession {
   status() {
     const s = this.savedSpan
     const p = this.prefetch
-    const seconds = (p.lastAt - p.firstAt) / 1000
-    const rate = s && s.bps > 0 && p.bytes >= 256 * 1024 && seconds >= 0.5 ? p.bytes / seconds / s.bps : null
-    return { savedFrom: s?.from ?? 0, savedUntil: s?.until ?? 0, attached: this.origin !== null && !this.failure, rate, failed: this.failure }
+    const seconds = Math.max(0.05, (p.lastAt - p.firstAt) / 1000)
+    // A fast connection can fetch the whole prefetch in under half a second: that counts as measured.
+    const measured = p.bytes >= 256 * 1024 && (seconds >= 0.5 || p.done)
+    const rate = s && s.bps > 0 && measured ? p.bytes / seconds / s.bps : null
+    return { savedFrom: s?.from ?? 0, savedUntil: s?.until ?? 0, attached: this.origin !== null && !this.failure, rate, failed: this.failure, complete: p.complete }
   }
 
   /** The next few segments after the saved ones: what the player asks for next, so the stream is going when it does. */
@@ -148,9 +169,12 @@ export class HlsCacheSession {
     const span = this.computeSavedSpan(this.lastPosition)
     if (!played || !span) return
     const lengths = this.manifest.durations[played]
+    // The saved segments reach the end of the stream: nothing is left to fetch, so there's nothing to warn about.
+    if (span.next >= lengths.length) { this.prefetch.complete = true; return }
     const stem = stemOf(played)
     let seconds = 0
-    for (let n = span.next; n < lengths.length && seconds < 30 && !this.closed && !this.failure; n++) {
+    let n = span.next
+    for (; n < lengths.length && seconds < 30 && !this.closed && !this.failure; n++) {
       const name = [...this.urls.keys()].find(k => k.startsWith(`${stem}-s${n}.`))
       if (!name) break
       const started = Date.now()
@@ -161,14 +185,17 @@ export class HlsCacheSession {
       this.prefetch.lastAt = Date.now()
       seconds += lengths[n]
     }
+    this.prefetch.done = seconds >= 30 || n >= lengths.length
   }
 
   /** The stream's real address, found while it was already playing from the saved copy. */
-  attachOrigin(url: string, headers: Record<string, string>) {
+  attachOrigin(url: string, headers: Record<string, string>, source?: string) {
     this.origin = url
     this.headers = headers
     this.log(`quick resume: stream found (${safeHost(url)}) while playing from the saved copy`)
     if (!this.instant) return
+    // The player picks the saved source when it's listed; if another one was attached anyway, its segments differ.
+    if (source && this.manifest.source && source !== this.manifest.source) { this.stale('another source'); return }
     // Read the host's playlists now, so a stream that isn't the saved one shows up at once, not at the first miss.
     void (async () => {
       if (!(await this.learn(MASTER_NAME))) return

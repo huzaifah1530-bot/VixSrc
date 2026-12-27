@@ -57,6 +57,8 @@ export interface FileStatus {
   /** Seconds of video downloaded per second of waiting since the real file was found; null until measured. */
   rate: number | null
   failed: string | null
+  /** The saved bytes reach the end of the file: nothing is left to download. */
+  complete: boolean
 }
 
 interface Chunk { start: number; end: number; file: string; run: number }
@@ -64,7 +66,14 @@ interface Chunk { start: number; end: number; file: string; run: number }
  * A stretch the player read from start to end. `first` and `latest` pair a progress report's buffered-to time with how
  * far the run had got then: two such pairs give the bitrate, so a time can be turned into a byte position.
  */
-interface Run { start: number; end: number; reach: number; at: number; first: Mark | null; latest: Mark | null }
+interface Run {
+  start: number; end: number; reach: number; at: number; first: Mark | null; latest: Mark | null
+  /**
+   * Read by something other than the player (caption sync, the segment scanner, a subtitle track, a probe): never
+   * the run that is kept, and never an index to keep. Its bytes stay only where they fall inside the player's run.
+   */
+  side: boolean
+}
 interface Mark { e: number; end: number }
 interface Pull { start: number; cur: number; end: number; controller: AbortController }
 
@@ -84,6 +93,16 @@ export interface FileSessionOptions {
   userAgent: string
   log?: (message: string) => void
   fetchImpl?: typeof fetch
+  /** The file is on the user's own tunnel: tell it what each request is for (`X-Vela-Purpose`). Never Real-Debrid. */
+  tag?: boolean
+}
+
+/** What a request to the session is for, and whether it is the player's own read. */
+export interface ServeOptions {
+  /** Not the player: caption sync, the segment scanner, a subtitle track, a probe. */
+  side?: boolean
+  /** `X-Vela-Purpose` the reader sent, passed on to the tunnel. */
+  purpose?: string
 }
 
 export function readFileMeta(folder: string): FileMeta | null {
@@ -115,6 +134,8 @@ export class FileCacheSession {
   format: string | null
   /** Converted files: kept with the saved copy (the converter's plan and cuts). */
   extra: unknown = undefined
+  /** See `FileSessionOptions.tag`. */
+  tag: boolean
   private size = -1
   private type: string | null = null
   private chunks: Chunk[] = []
@@ -151,6 +172,7 @@ export class FileCacheSession {
     this.fetchImpl = o.fetchImpl ?? fetch
     this.release = o.release ?? ''
     this.format = o.format ?? null
+    this.tag = o.tag ?? false
     this.lastPosition = o.position
     if (o.instant) {
       const entry = o.store.entry(o.key)
@@ -265,12 +287,13 @@ export class FileCacheSession {
    * The run a request for `from`..`to` belongs to: the one it carries on (also right after what an earlier request
    * asked for, for players that read in bounded pieces), or a new one.
    */
-  private runFor(from: number, to: number): number {
+  private runFor(from: number, to: number, side = false): number {
     for (const [id, r] of this.runs) {
+      if (r.side !== side) continue
       if (from >= r.start && from <= Math.max(r.end, r.reach) + RUN_GAP) { r.reach = Math.max(r.reach, to + 1); return id }
     }
     const id = this.nextRun++
-    this.runs.set(id, { start: from, end: from, reach: to + 1, at: Date.now(), first: null, latest: null })
+    this.runs.set(id, { start: from, end: from, reach: to + 1, at: Date.now(), first: null, latest: null, side })
     return id
   }
 
@@ -282,25 +305,27 @@ export class FileCacheSession {
     r.at = Date.now()
     // The run the player plays from: the latest one that is more than a look at a header or index. Until there is
     // one, nothing is deleted.
-    if (r.end - r.start > INDEX_MAX) this.main = id
+    if (!r.side && r.end - r.start > INDEX_MAX) this.main = id
   }
 
   /** The run to keep: the one being played, else (a short watch) the biggest. */
   // (With `front` known, the run it lies in is the one being played, whatever else has been read since.)
   private playingRun(): Run | undefined {
     if (this.front !== null) {
-      for (const r of this.runs.values()) if (this.front >= r.start && this.front <= r.end + RUN_GAP && r.end - r.start > INDEX_MAX) return r
+      for (const r of this.runs.values()) if (!r.side && this.front >= r.start && this.front <= r.end + RUN_GAP && r.end - r.start > INDEX_MAX) return r
     }
     if (this.main !== null) return this.runs.get(this.main)
     let best: Run | undefined
-    for (const r of this.runs.values()) if (r.start >= HEAD_KEEP && (!best || r.end - r.start > best.end - best.start)) best = r
+    for (const r of this.runs.values()) if (!r.side && r.start >= HEAD_KEEP && (!best || r.end - r.start > best.end - best.start)) best = r
     return best
   }
 
   // MARK: Serving the player
 
-  async serve(method: string, range: string | undefined, res: ServerResponse) {
+  async serve(method: string, range: string | undefined, res: ServerResponse, opts: ServeOptions = {}) {
     if (this.closed || this.failure) { res.writeHead(502).end(); return }
+    const side = opts.side ?? false
+    const purpose = opts.purpose
     let start = 0
     let end = -1
     let suffix: number | null = null
@@ -315,11 +340,11 @@ export class FileCacheSession {
     if (this.size < 0) {
       if (!(await this.waitOrigin(() => gone))) { if (!gone) res.writeHead(502).end(); return }
       if (suffix !== null) {
-        const probe = await this.request(0, 0)
+        const probe = await this.request(0, 0, purpose)
         probe?.body?.cancel().catch(() => {})
         if (this.size < 0) { res.writeHead(502).end(); return }
       } else {
-        opened = await this.request(start, end >= 0 ? end : null)
+        opened = await this.request(start, end >= 0 ? end : null, purpose)
         if (!opened) { res.writeHead(502).end(); return }
       }
     }
@@ -339,7 +364,7 @@ export class FileCacheSession {
 
     // An open-ended request says nothing about how far it will read; a bounded one does.
     const bounded = !!m && m[1] !== '' && m[2] !== ''
-    const run = this.runFor(start, bounded ? end : start)
+    const run = this.runFor(start, bounded ? end : start, side)
     let pos = start
     if (opened) pos = await this.pipe(opened, start, end, res, () => gone, run)
     while (pos <= end && !gone && !this.closed) {
@@ -366,7 +391,7 @@ export class FileCacheSession {
       const next = this.nextStart(pos)
       const stop = Math.min(end, next === null ? this.size - 1 : next - 1)
       const claimed = this.claim(pos, stop)
-      const r = await this.request(pos, stop)
+      const r = await this.request(pos, stop, purpose)
       if (!r) { this.unclaim(claimed); break }
       const reached = await this.pipe(r, pos, stop, res, () => gone, run, claimed)
       if (reached <= pos) break
@@ -377,11 +402,13 @@ export class FileCacheSession {
   }
 
   /** Opens the real file at `from` (to `to`, or the end). Null if it can't be had. */
-  private async request(from: number, to: number | null): Promise<Response | null> {
+  private async request(from: number, to: number | null, purpose?: string): Promise<Response | null> {
     if (!this.origin) return null
     try {
+      // Only the user's own tunnel is told what a request is for, never Real-Debrid or a server.
+      const tagged: Record<string, string> = this.tag ? { 'X-Vela-Purpose': (purpose || 'quick resume').slice(0, 200) } : {}
       const r = await this.fetchImpl(this.origin, {
-        headers: { 'User-Agent': this.userAgent, ...this.headers, Range: `bytes=${from}-${to ?? ''}`, 'Accept-Encoding': 'identity' },
+        headers: { 'User-Agent': this.userAgent, ...this.headers, ...tagged, Range: `bytes=${from}-${to ?? ''}`, 'Accept-Encoding': 'identity' },
         redirect: 'follow', signal: AbortSignal.timeout(30_000)
       })
       if (r.status !== 206) {
@@ -482,7 +509,7 @@ export class FileCacheSession {
     const run = this.runFor(from, to)
     const claimed = this.claim(from, to)
     void (async () => {
-      const r = await this.request(from, to)
+      const r = await this.request(from, to, 'quick resume prefetch')
       if (r) await this.pipe(r, from, to, null, () => false, run, claimed)
       else this.unclaim(claimed)
     })()
@@ -495,7 +522,9 @@ export class FileCacheSession {
     const seconds = Math.max(0.05, (p.lastAt - p.firstAt) / 1000)
     const enough = !!s && p.bytes >= Math.max(512 * 1024, 4 * s.bps) && (seconds >= 1 || p.done || p.bytes >= 4 * s.bps)
     const rate = s && s.bps > 0 && enough ? p.bytes / seconds / s.bps : null
-    return { savedFrom: s?.position ?? 0, savedUntil: s?.savedUntil ?? 0, attached: !!this.origin && !this.failure, rate, failed: this.failure }
+    // The saved run reaches the end of the file, so `attachOrigin` fetches nothing and there's nothing to measure.
+    const complete = !!s && this.size > 0 && s.runEnd >= this.size
+    return { savedFrom: s?.position ?? 0, savedUntil: s?.savedUntil ?? 0, attached: !!this.origin && !this.failure, rate, failed: this.failure, complete }
   }
 
   private fail(reason: string) {
@@ -588,6 +617,7 @@ export class FileCacheSession {
     if (c.start < HEAD_KEEP || c.run === SAVED_INDEX) return true
     if (c.run === SAVED_RUN) return false
     const r = this.runs.get(c.run)
+    if (r?.side) return false
     return !!r && r !== this.playingRun() && r.end - r.start <= INDEX_MAX
   }
 

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { attribute, looksLikeHls, ownerOf, parsePlaylist, reduceMaster, segmentAt } from '../src/shared/resumeHls'
 import { ResumeCacheService } from '../src/main/resumeCache/service'
+const sideUrl = ResumeCacheService.sideUrl
+
 import { ResumeStore, MAX_AGE_MS } from '../src/main/resumeCache/store'
 import { slowWarning } from '../src/shared/resumeWarning'
 
@@ -17,7 +19,7 @@ const test = (name: string, fn: () => Promise<void> | void) => { tests.push({ na
 
 // ── A fake HLS host ────────────────────────────────────────────────
 interface Host { server: Server; base: string; hits: string[]; tokens: Set<string>; segments: number; segmentLength: number; live: boolean; close(): void }
-async function startHost(tokens: string[], opts: { segments?: number; segmentLength?: number; live?: boolean } = {}): Promise<Host> {
+async function startHost(tokens: string[], opts: { segments?: number; segmentLength?: number; live?: boolean; fill?: number } = {}): Promise<Host> {
   const host: Host = { server: null as unknown as Server, base: '', hits: [], tokens: new Set(tokens), segments: opts.segments ?? 6, segmentLength: opts.segmentLength ?? 4, live: !!opts.live, close() { server.close() } }
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x')
@@ -43,7 +45,7 @@ async function startHost(tokens: string[], opts: { segments?: number; segmentLen
     else if (url.pathname === '/a/en.m3u8') res.writeHead(200).end(list('a/en'))
     else if (/^\/(s\/\d+|a\/en)\/\d+\.(ts|aac)$/.test(url.pathname)) {
       const n = Number(/(\d+)\.(ts|aac)$/.exec(url.pathname)![1])
-      res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.aac') ? 'audio/aac' : 'video/mp2t' }).end(Buffer.alloc(500 + n, url.pathname.startsWith('/s/1080') ? 1 : 2))
+      res.writeHead(200, { 'Content-Type': url.pathname.endsWith('.aac') ? 'audio/aac' : 'video/mp2t' }).end(Buffer.alloc(500 + n, opts.fill ?? (url.pathname.startsWith('/s/1080') ? 1 : 2)))
     } else res.writeHead(404).end()
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
@@ -235,6 +237,37 @@ test('a stream that is not the saved one is dropped, and the player is told to s
   service.close(); host.close(); other.close()
 })
 
+test('switching source: another source’s saved segments are never served, the same source’s still are', async () => {
+  const key = 'tv:9:1:1'
+  const watch = async (url: string, until: number) => {
+    const b = url.slice(0, url.lastIndexOf('/') + 1)
+    await get(url); await get(b + 'v0.m3u8'); await get(b + 'r0.m3u8')
+    for (let i = 0; i < until; i++) { await get(b + `v0-s${i}.ts`); await get(b + `r0-s${i}.aac`) }
+    return b
+  }
+  const a = await startHost(['A'], { fill: 7 })
+  const store = newStore(); const service = newService(store)
+  const s = (await service.begin(key, master(a, 'A'), headers, 0, 'tmdb|srv1|Berlin||'))!
+  await watch(s.url, 4)
+  service.note(s.id, 5); service.finish(s.id, 5, 24)
+  // The same source again (a reload: new token): what was saved is reused, not downloaded again.
+  const a2 = await startHost(['A2'], { fill: 7 })
+  const same = (await service.begin(key, master(a2, 'A2'), headers, 5, 'tmdb|srv1|Berlin||'))!
+  const bs = await watch(same.url, 0)
+  const kept = await get(bs + 'v0-s2.ts')
+  assert.equal(kept.body[0], 7)
+  assert.ok(!a2.hits.includes('/s/1080/2.ts'), 'the same source’s saved segment is not fetched again')
+  service.note(same.id, 5); service.finish(same.id, 5, 24)
+  // Another server, same length and segments: its own bytes play, never the saved ones.
+  const b = await startHost(['B'], { fill: 9 })
+  const other = (await service.begin(key, master(b, 'B'), headers, 5, 'tmdb|srv2|Zendaya||'))!
+  const ob = await watch(other.url, 0)
+  const seg = await get(ob + 'v0-s2.ts')
+  assert.equal(seg.status, 200)
+  assert.equal(seg.body[0], 9, 'segment 2 comes from the source being played')
+  assert.ok(b.hits.includes('/s/1080/2.ts'))
+  service.close(); a.close(); a2.close(); b.close()
+})
 test('a playlist that never ends is not cached, and says so', async () => {
   const host = await startHost(['A'], { live: true })
   const store = newStore(); const service = newService(store)
@@ -273,15 +306,16 @@ const FILE_SIZE = 200 * MB
 const byteAt = (offset: number) => (offset * 7 + 3) & 255
 const expected = (from: number, length: number) => { const b = Buffer.alloc(length); for (let i = 0; i < length; i++) b[i] = byteAt(from + i); return b }
 
-interface FileHost { base: string; requests: number[]; close(): void }
+interface FileHost { base: string; requests: number[]; purposes: string[]; close(): void }
 async function startFileHost(size = FILE_SIZE): Promise<FileHost> {
-  const host: FileHost = { base: '', requests: [], close() { server.close(); server.closeAllConnections() } }
+  const host: FileHost = { base: '', requests: [], purposes: [], close() { server.close(); server.closeAllConnections() } }
   const server = createServer((req, res) => {
     const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
     if (!m) { res.writeHead(200, { 'Content-Length': size }).end(); return }
     const from = Number(m[1])
     const to = m[2] ? Math.min(size - 1, Number(m[2])) : size - 1
     host.requests.push(from)
+    host.purposes.push(String(req.headers['x-vela-purpose'] ?? ''))
     res.writeHead(206, { 'Content-Range': `bytes ${from}-${to}/${size}`, 'Content-Length': to - from + 1, 'Content-Type': 'video/x-matroska' })
     let pos = from
     const pump = () => {
@@ -501,6 +535,48 @@ test('requests that arrive out of order do not cut off what is under the viewer'
   assert.ok(expected(45 * MB, 70 * MB).equals(await readPieces(again.url, 45 * MB, 115 * MB)), 'they play with no server')
   service.close()
 })
+test('on a quick resume, reads that aren’t the player’s (scanner, captions) don’t change what is kept', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  await firstViewing(service, 'movie:40', host)
+  host.close()
+  const again = (await service.instantFile('movie:40', 1400))!
+  const fresh = await startFileHost()
+  service.attach(again.id, fresh.base, {})
+  // The player plays on from the viewer...
+  service.note(again.id, 1400, 1400)
+  assert.ok(expected(140 * MB, 30 * MB).equals(await readRange(again.url, 140 * MB, 30 * MB)))
+  service.note(again.id, 1450, 1700)
+  // ...while the scanner and caption sync read far from it, through the same session (no second download).
+  // (Past the 32 MB the session itself fetches after the saved part, which is the viewer's.)
+  assert.ok(expected(195 * MB, 4 * MB).equals(await readPieces(sideUrl(again.url, 'scan'), 195 * MB, 199 * MB)))
+  assert.ok(expected(20 * MB, 30 * MB).equals(await readPieces(sideUrl(again.url, 'sync'), 20 * MB, 50 * MB)))
+  service.note(again.id, 1450, 1700)
+  service.finish(again.id, 1450, 2000)
+  const pieces = runPieces(store, 'movie:40')
+  assert.ok(holds(pieces, 150 * MB), 'the viewer’s run is still what is kept')
+  assert.ok(!holds(pieces, 197 * MB) && !holds(pieces, 30 * MB), 'the side reads are not kept as if they were the viewer’s')
+  const any = folderFiles(store, 'movie:40').map(n => /^[co](\d+)-(\d+)\.bin$/.exec(n)).filter(Boolean).map(m => [Number(m![1]), Number(m![2])] as const)
+  assert.ok(!holds(any, 197 * MB) && !holds(any, 30 * MB), 'nor as a header or index')
+  const meta = JSON.parse(readFileSync(join(store.folder(store.entry('movie:40')!), 'file.json'), 'utf8'))
+  assert.ok(meta.runEnd >= 160 * MB && meta.runEnd <= 195 * MB, 'the saved run still ends where the player’s download got to')
+  service.close(); fresh.close()
+})
+
+test('through the user’s tunnel, what each request is for is passed on; elsewhere nothing is sent', async () => {
+  const host = await startFileHost()
+  const store = newStore(); const service = newService(store)
+  const tunnel = await service.beginFile('movie:41', host.base, {}, 0, 'r', 'mkv', true)
+  await (await fetch(tunnel.url, { headers: { Range: 'bytes=0-1048575', 'X-Vela-Purpose': 'cache blocks=0-3 for=play' } })).arrayBuffer()
+  await (await fetch(sideUrl(tunnel.url, 'sync'), { headers: { Range: `bytes=${40 * MB}-${41 * MB - 1}` } })).arrayBuffer()
+  assert.deepEqual(host.purposes.slice(-2), ['cache blocks=0-3 for=play', 'quick resume for=sync'])
+  service.finish(tunnel.id, 0, 0)
+  const before = host.purposes.length
+  const direct = await service.beginFile('movie:42', host.base, {}, 0, 'r', 'mkv')
+  await (await fetch(direct.url, { headers: { Range: 'bytes=0-1048575', 'X-Vela-Purpose': 'cache blocks=0-3 for=play' } })).arrayBuffer()
+  assert.ok(host.purposes.slice(before).every(p => p === ''), 'Real-Debrid and servers are never told')
+  service.close(); host.close()
+})
 test('bytes another cache already holds are copied in, so the saved copy is whole', async () => {
   const host = await startFileHost()
   const store = newStore(); const service = newService(store)
@@ -570,6 +646,7 @@ test('the warning waits for the halfway point, then speaks only when the stream 
   assert.match(slowWarning({ ...base, rate: null }, 176)!, /slow to get going/)
   assert.equal(slowWarning({ ...base, failed: 'x' }, 180), null)
   assert.equal(slowWarning({ ...base, savedUntil: 101 }, 150), null, 'nothing saved to speak of')
+  assert.equal(slowWarning({ ...base, rate: null, complete: true }, 180), null, 'nothing left to download: nothing to warn about')
 })
 ;(async () => {
   for (const t of tests) {

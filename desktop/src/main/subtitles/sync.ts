@@ -44,6 +44,11 @@ export interface SyncSource {
    * the sound alone on Tears of Steel), so only lines playback has read are used.
    */
   ownLines?: (stream: number) => { text: string; covered: [number, number][] } | null
+  /**
+   * The file is on this computer (a finished download): reading any minute of it costs nothing, so the far minutes
+   * are read straight away and the player's buffer doesn't matter.
+   */
+  local?: boolean
 }
 
 /** Where the viewer is, and how much the player has buffered around them (seconds), as the player says. */
@@ -185,10 +190,11 @@ class FileReference {
   }
 
   /** The player has this much buffered: whether minutes it hasn't downloaded may be read. */
-  get fast() { return this.view.ahead >= HEALTHY_AHEAD }
+  get fast() { return !!this.source.local || this.view.ahead >= HEALTHY_AHEAD }
 
   /** Whether the player has already downloaded all of the window from `start` (so reading it is free). */
   buffered(start: number) {
+    if (this.source.local) return true
     const { at, ahead, behind } = this.view
     return start >= at - behind - 0.5 && start + WINDOW_SECONDS <= at + ahead + 0.5
   }

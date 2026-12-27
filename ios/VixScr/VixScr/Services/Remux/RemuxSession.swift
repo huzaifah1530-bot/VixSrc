@@ -774,6 +774,18 @@ final class RemuxSession: @unchecked Sendable {
 
     // MARK: Readers
 
+    /// The player seeked to `seconds`: the readers start again from there. Without this, a seek under 120 s keeps the
+    /// old place among the readers for up to 30 s, and everything between it and the new place counts as still to be
+    /// read, which can fill the budget and slow buffering after the seek. (The 120 s rule in `noteReaderLocked` stays,
+    /// for seeks nobody reports.)
+    func noteSeek(to seconds: Double) {
+        cond.lock()
+        let n = plan.segments.lastIndex { $0.start <= seconds } ?? 0
+        readers = [(n, Date())]
+        cond.broadcast()
+        cond.unlock()
+    }
+
     /// Moves the reader that asked for `n` (the one just behind it), or adds one. Readers only move forward here, so
     /// the sound reader running ahead never carries the player's place with it. Called with `cond` locked.
     private func noteReaderLocked(_ n: Int, at now: Date) {
