@@ -84,10 +84,14 @@ export function Hero({ items }: { items: MediaItem[] }) {
     <section className={cx('hero', paused && 'is-paused')} aria-label="Featured" aria-roledescription="carousel" onKeyDown={onKeyDown}
       onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}
       onFocus={() => setHeld(true)} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setHeld(false) }}>
-      {items.map((it, i) => (
-        <img key={it.type + it.tmdbId} className={cx('hero-bg', i === current && 'is-active', i === previous && i !== current && 'is-previous')}
-          src={near(i) ? imageUrl(it.backdropPath, 'w1280') : undefined} alt="" draggable={false} />
-      ))}
+      {/* The fade into the page is on the stack, not on each picture: on each picture, the one underneath showed
+          through the new one's fading bottom and stayed there. */}
+      <div className="hero-bgs">
+        {items.map((it, i) => (
+          <img key={it.type + it.tmdbId} className={cx('hero-bg', i === current && 'is-active', i === previous && i !== current && 'is-previous')}
+            src={near(i) ? imageUrl(it.backdropPath, 'w1280') : undefined} alt="" draggable={false} />
+        ))}
+      </div>
       <div className="hero-scrim" />
       <div className={cx('hero-content', leaving && 'is-leaving', direction > 0 && 'is-forward', direction < 0 && 'is-back')}
         key={text.type + text.tmdbId} aria-hidden={leaving || undefined}

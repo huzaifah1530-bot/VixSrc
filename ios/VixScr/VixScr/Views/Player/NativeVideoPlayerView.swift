@@ -624,6 +624,8 @@ private struct PlayerSurface: View {
                 .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.8)))
                 .accessibilityAddTraits(.isStaticText)
             }
+            CaptionSyncNotice(playerManager: playerManager)
+                .padding(.horizontal, 24)
             Spacer()
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.65), value: playerManager.isSpeedBoosted && showSpeedBadge)

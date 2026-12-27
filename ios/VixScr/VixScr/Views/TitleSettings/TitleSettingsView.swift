@@ -130,15 +130,44 @@ struct TitleSettingsView: View {
     }
 
     private var timingSection: some View {
-        Section {
+        let sync = context.playerManager.captionSync
+        return Section {
+            // What automatic syncing did to the captions playing now (captions from the web, on Torrentio), as on
+            // desktop. The adjustment below is added on top.
+            if let sync {
+                LabeledContent("Automatic Sync") {
+                    Text(Self.syncValue(sync, offset: settings.captionTiming.enabled ? settings.captionTiming.offset : 0,
+                                        eta: context.playerManager.captionSyncETA))
+                        .foregroundStyle(VixTheme.secondaryText)
+                        .contentTransition(.opacity)
+                }
+                .animation(.easeOut(duration: VixTheme.Motion.base), value: sync)
+            }
             Toggle("Adjust Caption Timing", isOn: binding(\.captionTiming.enabled))
             if settings.captionTiming.enabled {
                 CaptionOffsetControl(offset: binding(\.captionTiming.offset))
             }
         } footer: {
-            Text(settings.captionTiming.enabled
-                 ? "Changes apply to the playing video straight away."
-                 : "For captions that run ahead of or behind the dialogue.")
+            if let sync, sync != .listening {
+                Text(PlayerSettingsPanel.syncNote(sync))
+            } else {
+                Text(settings.captionTiming.enabled
+                     ? "Changes apply to the playing video straight away."
+                     : "For captions that run ahead of or behind the dialogue.")
+            }
+        }
+    }
+
+    /// "Syncing · about 20 s", "Synced", "Synced, then 0.5 s later", "Not synced": the desktop's words.
+    static func syncValue(_ sync: SubtitleSync.Status, offset: Double, eta: Double?) -> String {
+        let adjusted = abs(offset) >= 0.05 ? CaptionTiming.describe(offset).lowercased() : nil
+        switch sync {
+        case .listening:
+            return eta.map { "Syncing · \(CaptionSyncNotice.etaText($0))" } ?? "Syncing…"
+        case .synced:
+            return adjusted.map { "Synced, then \($0)" } ?? "Synced"
+        case .unsure:
+            return adjusted.map { "Not synced, \($0)" } ?? "Not synced"
         }
     }
 

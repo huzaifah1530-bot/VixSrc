@@ -1507,7 +1507,8 @@ final class CatalogViewModel {
         if let ordinal = own?.ordinal {
             ownLines = { RemuxService.shared.session(id: sessionID)?.cues(track: ordinal) ?? [] }
         }
-        return SubtitleSync.Source(fps: opened.plan.fps, ownLines: ownLines)
+        return SubtitleSync.Source(fps: opened.plan.fps, ownLines: ownLines,
+                                   holdAhead: { RemuxService.shared.session(id: sessionID)?.holdableSeconds() })
     }
 
     /// TheIntroDB lookup for TMDB TV episodes (TMDB id + TMDB numbering).

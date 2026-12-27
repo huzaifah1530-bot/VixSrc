@@ -16,6 +16,17 @@ final class HLSAudioFeed {
     private(set) var state: State = .starting
     /// Long enough that captions are always transcribed before they play.
     var lookahead: Double = 45
+    /// While caption timing listens: decode up to here (playlist seconds) even past `lookahead`, so the minutes it needs
+    /// are heard without waiting for playback to get near them. Set by the player, already limited to what the
+    /// converter can hold, so nothing read early is thrown away and downloaded again. Nil: `lookahead` only.
+    var reachUntil: Double?
+    /// Playlist time decoded up to, while running.
+    var decodedUntil: Double? { cursor }
+    /// Seconds of sound decoded per second, lately (how fast it gets through what's ahead).
+    private(set) var decodeRate: Double?
+    /// The furthest this run has been allowed to go: lowering `reachUntil` mustn't make what's already decoded look
+    /// like a jump and start again at the playhead.
+    private var furthest: Double = 0
 
     private let reader: HLSStreamReader
     private let playbackTime: () -> Double
@@ -74,6 +85,7 @@ final class HLSAudioFeed {
         generation += 1
         cursor = nil
         runStart = nil
+        furthest = 0
     }
 
     private func restart() {
@@ -95,15 +107,18 @@ final class HLSAudioFeed {
         var failures = 0
         while !Task.isCancelled, generation == self.generation {
             let now = playbackTime()
+            let ahead = max(now + lookahead, reachUntil ?? 0)
             do {
                 // Start over at the playhead when it left the stretch being
                 // decoded: ahead of it, too far behind, or before it began.
-                if cursor == nil || cursor! < now - 2 || cursor! > now + lookahead + 30 || now < (runStart ?? 0) - 0.5 {
+                if cursor == nil || cursor! < now - 2 || cursor! > max(ahead, furthest) + 30 || now < (runStart ?? 0) - 0.5 {
                     cursor = try await reader.audioSegmentStart(at: max(0, now - 0.5))
                     runStart = cursor
+                    furthest = 0
                 }
+                furthest = max(furthest, ahead)
                 guard generation == self.generation, let from = cursor else { return }
-                if from >= now + lookahead {
+                if from >= ahead {
                     try? await Task.sleep(for: .milliseconds(500))
                     continue
                 }
@@ -115,8 +130,11 @@ final class HLSAudioFeed {
                 }
                 // Just after a jump, a short first piece so captions start sooner.
                 let span: Double = from - now < 6 ? 5 : 12
+                let began = Date()
                 let chunks = try await reader.audio(from: from, to: from + span)
                 guard !Task.isCancelled, generation == self.generation else { return }
+                let took = Date().timeIntervalSince(began)
+                if took > 0.05 { decodeRate = decodeRate.map { $0 * 0.6 + span / took * 0.4 } ?? span / took }
                 failures = 0
                 setState(.running)
                 for chunk in chunks {

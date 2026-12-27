@@ -10,24 +10,11 @@ struct AnimePlayerSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    // As on Home's player page: the next episode is in the player's controls and the episode list.
                     playerFrame
-                    if let next = viewModel.nextEpisode {
-                        NextEpisodeButton(label: next.title.isEmpty || next.title == "Episode \(next.number)"
-                                          ? "Episode \(next.number)" : "Episode \(next.number) · \(next.title)") {
-                            viewModel.chooseEpisode(next, action: "Playing the next episode")
-                        }
-                    }
-                    if viewModel.store.animeServers.count > 1 {
-                        ServerSelector(
-                            names: viewModel.store.animeServers.map(\.name),
-                            selectedIndex: viewModel.currentServerIndex,
-                            onSelect: { viewModel.switchServer(to: $0) }
-                        )
-                    }
+                    PlayerChoiceBar(first: serverSegment, second: DeviceLink.shared.routesPlayback ? nil : qualitySegment)
                     if DeviceLink.shared.routesPlayback {
                         RemoteOptionsView()
-                    } else {
-                        qualitySelector
                     }
                     actionRow
                     if let item = viewModel.selected {
@@ -201,76 +188,68 @@ struct AnimePlayerSheet: View {
         return [quality, source.audio].compactMap { $0 }.joined(separator: " · ")
     }
 
-    @ViewBuilder private var qualitySelector: some View {
-        if !viewModel.nativeSources.isEmpty {
-            HStack {
-                Label("Quality", systemImage: "slider.horizontal.3")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Menu {
-                    // Grouped by audio so the viewer can hop between e.g.
-                    // 1080p Sub and 1080p Dub.
-                    ForEach(["Sub", "Dub"], id: \.self) { audio in
-                        let entries = Array(viewModel.nativeSources.enumerated()).filter { $0.element.audio == audio }
-                        if !entries.isEmpty {
-                            Section(audio == "Sub" ? "Subtitled" : "Dubbed") {
-                                ForEach(entries, id: \.offset) { index, source in
-                                    Button {
-                                        viewModel.switchSource(to: index)
-                                    } label: {
-                                        if index == viewModel.selectedNativeSourceIndex {
-                                            Label(source.quality ?? SourceMenu.shownName(source.name), systemImage: "checkmark")
-                                        } else {
-                                            Text(source.quality ?? SourceMenu.shownName(source.name))
-                                        }
-                                    }
+    private var serverSegment: (some View)? {
+        let names = viewModel.store.animeServers.map(\.name)
+        let selected = viewModel.currentServerIndex
+        return names.count > 1
+            ? ChoiceSegment(label: "Server", value: names.indices.contains(selected) ? names[selected] : "Choose") {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    Button { viewModel.switchServer(to: index) } label: {
+                        if index == selected { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            }
+            : nil
+    }
+
+    private var qualitySegment: (some View)? {
+        viewModel.nativeSources.isEmpty ? nil : ChoiceSegment(label: "Quality", value: selectedQualityTitle) {
+            // Grouped by audio so the viewer can hop between e.g. 1080p Sub and 1080p Dub.
+            ForEach(["Sub", "Dub"], id: \.self) { audio in
+                let entries = Array(viewModel.nativeSources.enumerated()).filter { $0.element.audio == audio }
+                if !entries.isEmpty {
+                    Section(audio == "Sub" ? "Subtitled" : "Dubbed") {
+                        ForEach(entries, id: \.offset) { index, source in
+                            Button {
+                                viewModel.switchSource(to: index)
+                            } label: {
+                                if index == viewModel.selectedNativeSourceIndex {
+                                    Label(source.quality ?? SourceMenu.shownName(source.name), systemImage: "checkmark")
+                                } else {
+                                    Text(source.quality ?? SourceMenu.shownName(source.name))
                                 }
                             }
                         }
                     }
-                } label: {
-                    Label(selectedQualityTitle, systemImage: "chevron.up.chevron.down")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(VixTheme.primaryText)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
         }
     }
 
     // MARK: - Actions + meta
 
-    /// Reload and Favourites, and a full-width Download under them (the episode's stream is saved).
+    /// Reload, Favourite and Download side by side, the same size (the episode's stream is saved). Labels keep their
+    /// length whatever their state, so the row never shifts.
     private var actionRow: some View {
-        VStack(spacing: 10) {
-            reloadAndSave
-            if viewModel.canSaveStream || viewModel.offlineID.flatMap({ OfflineStore.shared.download($0) }) != nil {
-                StreamDownloadButton(id: viewModel.offlineID, enabled: viewModel.canSaveStream) { viewModel.saveStream() }
-            }
-        }
-    }
-
-    private var reloadAndSave: some View {
         let isFav = viewModel.selected.map(viewModel.store.isFavorite) == true
         return HStack(spacing: 10) {
             Button { viewModel.reload() } label: {
                 Label("Reload", systemImage: "arrow.counterclockwise")
             }
-            .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
+            .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity, compact: true))
 
             Button { viewModel.toggleFavoriteOnSelected() } label: {
-                Label(isFav ? "In Favourites" : "Add to Favourites", systemImage: isFav ? "heart.fill" : "heart")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Label("Favourite", systemImage: isFav ? "heart.fill" : "heart")
+                    .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity))
+            .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity, compact: true))
+            .accessibilityLabel(isFav ? "In Favourites" : "Add to Favourites")
             .accessibilityAddTraits(isFav ? .isSelected : [])
             .sensoryFeedback(.selection, trigger: isFav)
+
+            if viewModel.canSaveStream || viewModel.offlineID.flatMap({ OfflineStore.shared.download($0) }) != nil {
+                StreamDownloadButton(id: viewModel.offlineID, enabled: viewModel.canSaveStream, compact: true) { viewModel.saveStream() }
+            }
         }
     }
 

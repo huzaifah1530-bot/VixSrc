@@ -69,6 +69,8 @@ struct HeroView: View {
     @State private var bannerHeight: CGFloat = 0
     @State private var restTop: CGFloat?
     @State private var restWidth: CGFloat = 0
+    /// How far the page is pulled down past its top (0 at rest), see `noteBannerFrame`.
+    @State private var pull: CGFloat = 0
     @Environment(\.pageContentTop) private var pageContentTop
 
     /// No movement: Reduce Motion, or Ultra performance mode.
@@ -159,13 +161,9 @@ struct HeroView: View {
             bannerArt()
                 .padding(.top, -artReach)
                 // Pulling the page down past its top moves the banner down with it. The picture grows from its bottom
-                // edge to keep filling the space up to the screen's top, instead of showing a hard edge with the wash
-                // above it. Only a transform, so it costs nothing per frame.
-                .visualEffect { content, proxy in
-                    let pulled = proxy.frame(in: .global).minY
-                    let height = proxy.size.height
-                    return content.scaleEffect(pulled > 0 && height > 0 ? (height + pulled) / height : 1, anchor: .bottom)
-                }
+                // edge by just that much, to keep filling the space up to the screen's top instead of showing a hard
+                // edge with the wash above it. At rest it is drawn as it is. Only a transform.
+                .scaleEffect(stretch, anchor: .bottom)
                 .accessibilityHidden(true)
         }
         .simultaneousGesture(swipe, including: swipeable ? .all : .subviews)
@@ -184,6 +182,21 @@ struct HeroView: View {
     /// scrolled to its top. So it follows the search field coming in after the page appears, and a rotation, but not
     /// scrolling, or the picture would stretch as the page moves.
     private func noteBannerFrame(_ frame: CGRect) {
+        noteRest(frame)
+        // How far the page is pulled down past its top: the banner's top below where it rests. Measured from the
+        // banner's own resting place, never assumed, so a banner at rest is never stretched. Under a point is rest.
+        let below = restTop.map { frame.minY - $0 } ?? 0
+        let pulled: CGFloat = below > 1 ? below : 0
+        if abs(pulled - pull) > 0.25 || (pulled == 0 && pull != 0) { pull = pulled }
+    }
+
+    /// How much the picture is enlarged from its bottom edge while the page is pulled down (1 at rest).
+    private var stretch: CGFloat {
+        let height = bannerHeight + artReach
+        return pull > 0 && height > 0 ? (height + pull) / height : 1
+    }
+
+    private func noteRest(_ frame: CGRect) {
         if bannerHeight != frame.height { bannerHeight = frame.height }
         guard frame.minY > 0 else { return }
         // A page that doesn't say where its content starts (Anime, whose titles use the poster layout): the first

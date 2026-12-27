@@ -96,12 +96,17 @@ struct CircleGlassButtonStyle: ButtonStyle {
 struct CapsuleGlassButtonStyle: ButtonStyle {
     var isActive: Bool = false
     var fidelity: GlassFidelity = .full
+    /// Three to a row (the player page's Reload, Favourite and Download): less padding, one line that shrinks a little
+    /// before it would wrap.
+    var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
+            .lineLimit(compact ? 1 : nil)
+            .minimumScaleFactor(compact ? 0.8 : 1)
             .foregroundStyle(VixTheme.primaryText)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, compact ? 8 : 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
