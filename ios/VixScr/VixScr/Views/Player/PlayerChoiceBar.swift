@@ -19,7 +19,7 @@ struct PlayerChoiceBar<First: View, Second: View>: View {
                 }
                 if let second { second }
             }
-            .background { PlayerSurface() }
+            .background { PlayerPageSurface() }
         }
     }
 }
@@ -115,7 +115,7 @@ private struct SegmentPressStyle: ButtonStyle {
 
 /// The surface behind the player page's bar and rows: Liquid Glass where there is some, otherwise a faint fill with a
 /// hairline edge, lit along the top. Matches the action buttons (`CapsuleGlassButtonStyle`).
-struct PlayerSurface: View {
+struct PlayerPageSurface: View {
     var cornerRadius: CGFloat = VixTheme.Radius.medium
     @Environment(\.glassFidelity) private var fidelity
 

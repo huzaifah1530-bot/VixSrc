@@ -339,7 +339,7 @@ struct TitleSettingsCard: View {
             }
             .padding(.horizontal, 14)
             .frame(minHeight: 52)
-            .background { PlayerSurface() }
+            .background { PlayerPageSurface() }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
