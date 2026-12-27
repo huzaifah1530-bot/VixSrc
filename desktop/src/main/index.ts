@@ -154,7 +154,8 @@ function createMainWindow() {
 function openSettings() {
   if (settingsWindow) { settingsWindow.focus(); return }
   settingsWindow = new BrowserWindow({
-    width: 760, height: 620, minWidth: 640, minHeight: 480,
+    // A fixed-size panel, like a system settings window: no resizing, maximising or full screen.
+    width: 760, height: 620, resizable: false, maximizable: false, fullscreenable: false,
     parent: mainWindow ?? undefined,
     ...frameOptions(), backgroundColor: '#0a0a0a', show: false, title: 'Vela settings',
     webPreferences: secureWebPrefs
@@ -256,7 +257,7 @@ ipcMain.handle('subdl:status', () => subdlStatus())
   ipcMain.on('captions:open-settings', () => openSystemCaptionSettings())
 
   ipcMain.on('win:minimize', e => BrowserWindow.fromWebContents(e.sender)?.minimize())
-  ipcMain.on('win:toggle-maximize', e => { const w = BrowserWindow.fromWebContents(e.sender); if (w) w.isMaximized() ? w.unmaximize() : w.maximize() })
+  ipcMain.on('win:toggle-maximize', e => { const w = BrowserWindow.fromWebContents(e.sender); if (w?.isMaximizable()) w.isMaximized() ? w.unmaximize() : w.maximize() })
   ipcMain.on('win:close', e => BrowserWindow.fromWebContents(e.sender)?.close())
   ipcMain.on('win:fullscreen', (e, on: boolean) => BrowserWindow.fromWebContents(e.sender)?.setFullScreen(on))
   // Chromium slows a covered or background window's timers (to once a minute after a few minutes). hls.js loads

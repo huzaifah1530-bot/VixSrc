@@ -85,7 +85,7 @@ export function SettingsWindow() {
   return (
     <div className="prefs">
       <header className="prefs-bar">
-        <WindowControls />
+        <WindowControls maximize={false} />
         <div className="prefs-title">Settings</div>
       </header>
       <div className="prefs-split">

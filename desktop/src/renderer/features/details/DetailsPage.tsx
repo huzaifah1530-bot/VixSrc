@@ -180,11 +180,13 @@ export function DetailsPage({ item }: { item: MediaItem }) {
             <div className="row-head"><h2>Cast</h2></div>
             <div className="row-scroller no-scrollbar cast-row">
               {cast.map(c => (
-                <div key={c.id} className="cast" aria-label={`${c.name}${c.character ? ' as ' + c.character : ''}`}>
+                // Opens the person's TMDB page in the browser, as tapping a cast card does on iOS.
+                <button key={c.id} className="cast" onClick={() => window.vela.openExternal(`https://www.themoviedb.org/person/${c.id}`)}
+                  aria-label={`${c.name}${c.character ? ' as ' + c.character : ''}, opens on TMDB`}>
                   <div className="cast-photo">{c.profile_path ? <img src={imageUrl(c.profile_path, 'w300')} alt="" loading="lazy" /> : <span>{c.name[0]}</span>}</div>
                   <div className="cast-name clamp-1" title={c.name}>{c.name}</div>
                   <div className="cast-role clamp-1" title={c.character}>{c.character}</div>
-                </div>
+                </button>
               ))}
             </div>
           </section>

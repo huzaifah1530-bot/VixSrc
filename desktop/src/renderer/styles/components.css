@@ -30,6 +30,9 @@ body.ultra .ambient { display: none; }
 .traffic:hover .tl svg { opacity: 1; }
 .tl-close { background: #ff5f57; } .tl-min { background: #febc2e; } .tl-max { background: #28c840; color: rgba(0,0,0,.6); }
 body.window-inactive .traffic:not(:hover) .tl { background: var(--fill-strong); }
+/* A window that can't be maximised (Settings): its button is greyed out, as macOS draws it. */
+.tl:disabled, .traffic:hover .tl:disabled { background: var(--fill-strong); cursor: default; }
+.tl:disabled svg { opacity: 0 !important; }
 
 /* ── Sidebar ───────────────────────────────────────────────────────── */
 .sidebar {
@@ -324,6 +327,13 @@ body.ultra .hero-bg { transform: none; }
 .cast-photo img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; }
 .cast-name { font-size: var(--fs-small); font-weight: 600; }
 .cast-role { font-size: var(--fs-caption); color: var(--text-3); }
+/* A cast card opens the person's page: the photo lifts and gets a ring, like a poster. */
+.cast { cursor: pointer; }
+.cast-photo { transition: transform var(--t-hover) var(--ease), box-shadow var(--t-hover) var(--ease); }
+.cast:hover .cast-photo { transform: scale(1.05); box-shadow: 0 0 0 1px rgba(255,255,255,.22), var(--shadow-lift); }
+.cast:focus-visible { outline: none; }
+.cast:focus-visible .cast-photo { box-shadow: 0 0 0 2px var(--focus); }
+.cast:active .cast-photo { transform: scale(.97); }
 
 /* Episodes */
 /* Fills the column from the top of the page to the bottom of the window, and stays there as the page scrolls.
