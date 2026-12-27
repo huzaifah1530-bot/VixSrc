@@ -78,6 +78,13 @@ final class SubtitleSync {
     /// Whether the pair where the viewer is still has minutes to hear (the sound reader can rest otherwise).
     var needsSound: Bool { !stopped && (current?.contains { heard[$0] == nil } ?? false) }
 
+    /// The end (seconds) of the last minute still to be heard where the viewer is, or nil when nothing is. The sound
+    /// reader reads this far ahead while it listens, and the player works out how long syncing will take from it.
+    var listeningUntil: Double? {
+        guard !stopped else { return nil }
+        return current?.filter { heard[$0] == nil }.max().map { $0 + Self.windowSeconds }
+    }
+
     /// No more listening will be planned.
     var isFinished: Bool { stopped || (pairs.count >= Self.maxPairs && !needsSound) }
 
@@ -211,6 +218,9 @@ final class SubtitleSync {
         let fps: Double?
         /// The file's own (full, English) subtitle lines read so far, when it has such a track.
         let ownLines: (() -> [SubtitleCue])?
+        /// How far past the playhead (seconds) the converter can hold what the sound reader reads early
+        /// (`RemuxSession.holdableSeconds`); nil until it knows.
+        var holdAhead: (() -> Double?)? = nil
     }
 
     /// `cues`, each moved to the playing file's time by its timing (as they are without one).

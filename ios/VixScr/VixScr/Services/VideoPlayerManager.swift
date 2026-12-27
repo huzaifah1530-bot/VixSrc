@@ -126,6 +126,11 @@ final class VideoPlayerManager {
     @ObservationIgnored var subtitleSyncSource: SubtitleSync.Source?
     /// What caption timing has done for the selected third-party track (nil for other captions).
     private(set) var captionSync: SubtitleSync.Status?
+    /// While caption timing listens: about how many seconds until it's done (nil when it can't tell, say while paused
+    /// with the minutes it needs still to be played). Updated every couple of seconds.
+    private(set) var captionSyncETA: Double?
+    /// The name of the track caption timing is working on, for the notice at the top of the player.
+    private(set) var captionSyncName: String?
     @ObservationIgnored private var subtitleSync: SubtitleSync?
     /// The selected third-party track's lines as downloaded (`externalCues` holds them moved).
     @ObservationIgnored private var externalCuesAsDownloaded: [SubtitleCue] = []
@@ -437,18 +442,49 @@ final class VideoPlayerManager {
         }
         subtitleSync = sync
         captionSync = .listening
+        captionSyncName = name
         subtitleSyncTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, let sync = self.subtitleSync else { return }
                 sync.tick(playhead: self.currentTime, duration: self.duration)
                 self.updateSyncFeed(sync)
+                self.updateSyncReach(sync, source: source)
                 if sync.isFinished {
                     // Everything planned was heard: stop listening (the lines keep their timing).
                     self.updateSyncFeed(nil)
+                    self.updateSyncReach(nil, source: source)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
+        }
+    }
+
+    /// While caption timing still has minutes to hear, the sound reader reads up to the end of them rather than only
+    /// 45 s ahead, as far as the converter can hold what it reads (`SubtitleSync.Source.holdAhead`). It is the same
+    /// sound the player is about to play, read earlier and kept until it gets there, so nothing more is downloaded in
+    /// all, and the timing is found in seconds instead of after a minute or more of watching. Also works out the ETA.
+    private func updateSyncReach(_ sync: SubtitleSync?, source: SubtitleSync.Source) {
+        guard let sync, let until = sync.listeningUntil, let feed = audioFeed else {
+            audioFeed?.reachUntil = nil
+            captionSyncETA = nil
+            return
+        }
+        let now = currentTime
+        let base = now + feed.lookahead
+        let hold = source.holdAhead?() ?? 0
+        let reach = min(until + 1, max(base, now + hold))
+        feed.reachUntil = reach > base ? reach : nil
+        // What's left to decode, at the rate it's been decoding (at least as fast as playback), and, past what may be
+        // read early, the playback still to come before it can be.
+        let decoded = max(now, feed.decodedUntil ?? now)
+        let rate = max(1, feed.decodeRate ?? 4)
+        let reachable = min(until, max(base, reach))
+        let waitForPlayback = max(0, until - reachable)
+        if waitForPlayback > 0, !isPlaying {
+            captionSyncETA = nil
+        } else {
+            captionSyncETA = max(0, reachable - decoded) / rate + waitForPlayback + 2
         }
     }
 
@@ -471,8 +507,11 @@ final class VideoPlayerManager {
         subtitleSync = nil
         if let id = syncFeedListener { audioFeed?.stopListening(id) }
         syncFeedListener = nil
+        audioFeed?.reachUntil = nil
         externalCuesAsDownloaded = []
         captionSync = nil
+        captionSyncETA = nil
+        captionSyncName = nil
     }
 
     // Stream (embedded) subtitles. AVPlayerLayer would draw them inside the

@@ -112,8 +112,6 @@ struct PlayerSheet: View {
         VStack(alignment: .leading, spacing: 20) {
             playerFrame
                 .padding(.horizontal, 20)
-            nextEpisodeButton
-                .padding(.horizontal, 20)
             actionRow
                 .padding(.horizontal, 20)
             titleSettings
@@ -135,18 +133,16 @@ struct PlayerSheet: View {
 
     private var streamingLayout: some View {
             VStack(alignment: .leading, spacing: 20) {
+                // The next episode is in the player's own controls and in the episode list below, so it no longer
+                // takes a row of its own up here.
                 playerFrame
                     .padding(.horizontal, 20)
-                nextEpisodeButton
-                    .padding(.horizontal, 20)
-                serverSelectorView
+                choiceBar
                     .padding(.horizontal, 20)
                 if DeviceLink.shared.routesPlayback {
                     RemoteOptionsView()
                         .padding(.horizontal, 20)
                 }
-                nativeSourceSelectorView
-                    .padding(.horizontal, 20)
                 actionRow
                     .padding(.horizontal, 20)
                 titleSettings
@@ -166,17 +162,44 @@ struct PlayerSheet: View {
             .padding(.vertical, 20)
     }
 
-    @ViewBuilder private var nextEpisodeButton: some View {
-        if viewModel.selected?.type == .tv, let label = viewModel.nextEpisodeLabel {
-            NextEpisodeButton(label: label) {
-                Task { await viewModel.playNextEpisode() }
+    /// Server and source in one bar (`PlayerChoiceBar`); each half only when there is something to choose.
+    private var choiceBar: some View {
+        PlayerChoiceBar(first: serverSegment, second: sourceSegment)
+            .sheet(isPresented: $showSourcePicker) {
+                SourcePickerSheet(
+                    entries: viewModel.sourceMenuEntries,
+                    selectedIndex: viewModel.selectedNativeSourceIndex,
+                    recommendedSelected: viewModel.recommendedMode,
+                    onSelect: { viewModel.switchNativeSource(to: $0, recommended: $1) },
+                    detail: { viewModel.sourceDetail(for: $0) },
+                    unavailableMessage: viewModel.capMessage
+                )
             }
-        }
     }
 
-    @ViewBuilder private var serverSelectorView: some View {
-        if viewModel.shownServerIndices.count > 1 {
-            ServerSelector(viewModel: viewModel)
+    private var serverSegment: (some View)? {
+        let shown = viewModel.shownServerIndices
+        let names = shown.map { viewModel.store.servers[$0].shownName }
+        let selected = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
+        return shown.count > 1
+            ? ChoiceSegment(label: "Server", value: names.indices.contains(selected) ? names[selected] : "Choose") {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    Button {
+                        if shown.indices.contains(index) { viewModel.switchServer(to: shown[index]) }
+                    } label: {
+                        if index == selected { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+            }
+            : nil
+    }
+
+    // A sheet with a list, not a `Menu`: a Menu is rebuilt every time the player redraws (several times a second while
+    // playing), which jumps a long list (Real-Debrid's 25 files) back to the top mid-scroll.
+    private var sourceSegment: ChoiceSegment<EmptyView>? {
+        guard viewModel.nativeSources.count > 1 else { return nil }
+        return ChoiceSegment(label: "Source", value: viewModel.recommendedMode ? "Recommended" : selectedSourceTitle) {
+            showSourcePicker = true
         }
     }
 
@@ -189,45 +212,6 @@ struct PlayerSheet: View {
         guard sources.contains(where: { $0.appleCompatible != nil }) else { return SourceMenu.shownName(source.name) }
         let facts = SourceRating.parse(source.name)
         return [facts.resolution, SourceMenu.sizeText(facts.size)].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    // A sheet with a list, not a `Menu`: a Menu is rebuilt every time the
-    // player redraws (several times a second while playing), which jumps a
-    // long list (Real-Debrid's 25 files) back to the top mid-scroll.
-    @ViewBuilder private var nativeSourceSelectorView: some View {
-        if viewModel.nativeSources.count > 1 {
-            HStack {
-                Label("Source", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    showSourcePicker = true
-                } label: {
-                    Label(viewModel.recommendedMode ? "Recommended" : selectedSourceTitle,
-                          systemImage: "chevron.up.chevron.down")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(VixTheme.primaryText)
-                        .lineLimit(1)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
-            .sheet(isPresented: $showSourcePicker) {
-                SourcePickerSheet(
-                    entries: viewModel.sourceMenuEntries,
-                    selectedIndex: viewModel.selectedNativeSourceIndex,
-                    recommendedSelected: viewModel.recommendedMode,
-                    onSelect: { viewModel.switchNativeSource(to: $0, recommended: $1) },
-                    detail: { viewModel.sourceDetail(for: $0) },
-                    unavailableMessage: viewModel.capMessage
-                )
-            }
-        }
     }
 
     @ViewBuilder private var descriptionView: some View {
@@ -395,10 +379,29 @@ struct PlayerSheet: View {
 
     // MARK: - Action row
 
-    /// Two glass buttons, Reload and Favourites, and on Real-Debrid a full-width Download under them.
+    /// Reload, Favourite and Download side by side, the same size. Their labels don't change length with their state
+    /// (the heart and the tick fill, the button brightens), so nothing in the row shifts when they're pressed.
     private var actionRow: some View {
-        VStack(spacing: 10) {
-            reloadAndSave
+        let isFav = viewModel.selected.map(viewModel.store.isFavorite) == true
+        return HStack(spacing: 10) {
+            Button {
+                viewModel.reloadPlayer()
+            } label: {
+                Label("Reload", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity, compact: true))
+
+            Button {
+                viewModel.toggleFavoriteOnSelected()
+            } label: {
+                Label("Favourite", systemImage: isFav ? "heart.fill" : "heart")
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity, compact: true))
+            .accessibilityLabel(isFav ? "In Favourites" : "Add to Favourites")
+            .accessibilityAddTraits(isFav ? .isSelected : [])
+            .sensoryFeedback(.selection, trigger: isFav)
+
             if !viewModel.isOffline { downloadButton }
         }
     }
@@ -414,7 +417,7 @@ struct PlayerSheet: View {
     @ViewBuilder private var downloadButton: some View {
         if !viewModel.isOnTorrentio, viewModel.selected != nil, viewModel.canSaveStream || currentDownload != nil {
             // A server that only streams: what's playing is saved.
-            StreamDownloadButton(id: viewModel.offlineID, enabled: viewModel.canSaveStream) { Task { await viewModel.saveStream() } }
+            StreamDownloadButton(id: viewModel.offlineID, enabled: viewModel.canSaveStream, compact: true) { Task { await viewModel.saveStream() } }
         } else if viewModel.isOnTorrentio, downloadAllowed, viewModel.selected != nil {
             let d = currentDownload
             let done = d?.state == .done
@@ -424,39 +427,20 @@ struct PlayerSheet: View {
                 else { setupRequest = viewModel.downloadSetupRequest() }
             } label: {
                 if let d, d.state == .done {
-                    Label("Downloaded", systemImage: "checkmark.circle.fill")
+                    Label("Download", systemImage: "checkmark.circle.fill")
+                        .accessibilityLabel("Downloaded")
                 } else if let d, d.state != .failed {
-                    Label("Downloading · \(Int((OfflineStore.shared.shownFraction(d) * 100).rounded()))%", systemImage: "arrow.down.circle")
+                    let percent = Int((OfflineStore.shared.shownFraction(d) * 100).rounded())
+                    Label("\(percent)%", systemImage: "arrow.down.circle")
+                        .contentTransition(.numericText())
+                        .accessibilityLabel("Downloading, \(percent)%")
                 } else {
-                    Label(viewModel.selected?.type == .tv ? "Download Episode" : "Download", systemImage: "arrow.down.circle")
+                    Label("Download", systemImage: "arrow.down.circle")
+                        .accessibilityLabel(viewModel.selected?.type == .tv ? "Download Episode" : "Download")
                 }
             }
-            .buttonStyle(CapsuleGlassButtonStyle(isActive: done, fidelity: fidelity))
+            .buttonStyle(CapsuleGlassButtonStyle(isActive: done, fidelity: fidelity, compact: true))
             .disabled(viewModel.selected?.type == .tv && viewModel.selectedEpisode == nil)
-        }
-    }
-
-    private var reloadAndSave: some View {
-        let isFav = viewModel.selected.map(viewModel.store.isFavorite) == true
-
-        return HStack(spacing: 10) {
-            Button {
-                viewModel.reloadPlayer()
-            } label: {
-                Label("Reload", systemImage: "arrow.counterclockwise")
-            }
-            .buttonStyle(CapsuleGlassButtonStyle(fidelity: fidelity))
-
-            Button {
-                viewModel.toggleFavoriteOnSelected()
-            } label: {
-                Label(isFav ? "In Favourites" : "Add to Favourites", systemImage: isFav ? "heart.fill" : "heart")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .buttonStyle(CapsuleGlassButtonStyle(isActive: isFav, fidelity: fidelity))
-            .accessibilityAddTraits(isFav ? .isSelected : [])
-            .sensoryFeedback(.selection, trigger: isFav)
         }
     }
 
@@ -517,80 +501,6 @@ struct PlayerSheet: View {
         parser.dateFormat = "yyyy-MM-dd"
         guard let date = parser.date(from: iso) else { return nil }
         return date.formatted(date: .long, time: .omitted)
-    }
-}
-
-// MARK: - Next Episode button
-
-/// Prominent full-width "Next Episode" row shown above the episode list.
-/// Handles season boundary: if we're on the last episode of a season and
-/// a next season exists, it shows "S2 · E1" and switches season on tap.
-struct NextEpisodeButton: View {
-    let label: String
-    let onTap: () -> Void
-
-    init(episode: Episode, onTap: @escaping () -> Void) {
-        self.label = "S\(episode.seasonNumber ?? 0) · E\(episode.episodeNumber)" + (episode.name.map { " · \($0)" } ?? "")
-        self.onTap = onTap
-    }
-
-    init(label: String, onTap: @escaping () -> Void) {
-        self.label = label
-        self.onTap = onTap
-    }
-
-    @Environment(\.glassFidelity) private var fidelity
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 14) {
-                Image(systemName: "play.circle.fill")
-                    .font(.largeTitle)
-                    .foregroundStyle(.white)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Next Episode")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(VixTheme.secondaryText)
-                    Text(label)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity)
-            .background { nextEpBackground }
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private var nextEpBackground: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), fidelity == .full {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .glassEffect(.regular.tint(Color.white.opacity(0.07)).interactive(),
-                             in: .rect(cornerRadius: 18))
-        } else {
-            fallbackBg
-        }
-        #else
-        fallbackBg
-        #endif
-    }
-
-    private var fallbackBg: some View {
-        RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(Color.white.opacity(0.08))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.white.opacity(0.15), lineWidth: 1)
-            )
     }
 }
 
@@ -700,83 +610,6 @@ struct SourcePickerSheet: View {
         } else {
             SourceListRow(entry: entry, selected: isSelected(entry), onTap: tap, onInfo: { shownDetail = detail(entry.index) })
         }
-    }
-}
-
-// MARK: - Server selector
-
-struct ServerSelector: View {
-    let names: [String]
-    let selectedIndex: Int
-    let onSelect: (Int) -> Void
-    @Environment(\.glassFidelity) private var fidelity
-
-    init(viewModel: CatalogViewModel) {
-        let shown = viewModel.shownServerIndices
-        names = shown.map { viewModel.store.servers[$0].shownName }
-        selectedIndex = shown.firstIndex(of: viewModel.currentServerIndex) ?? 0
-        onSelect = { position in
-            if shown.indices.contains(position) { viewModel.switchServer(to: shown[position]) }
-        }
-    }
-
-    init(names: [String], selectedIndex: Int, onSelect: @escaping (Int) -> Void) {
-        self.names = names
-        self.selectedIndex = selectedIndex
-        self.onSelect = onSelect
-    }
-
-    var body: some View {
-        HStack {
-            Text("Server")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Menu {
-                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                    Button {
-                        onSelect(index)
-                    } label: {
-                        if index == selectedIndex {
-                            Label(name, systemImage: "checkmark")
-                        } else {
-                            Text(name)
-                        }
-                    }
-                }
-            } label: {
-                Label(names.indices.contains(selectedIndex) ? names[selectedIndex] : "Choose",
-                      systemImage: "chevron.up.chevron.down")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(VixTheme.primaryText)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 4)
-        .background { selectorBackground }
-    }
-
-    @ViewBuilder
-    private var selectorBackground: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), fidelity == .full {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .glassEffect(.regular.tint(Color.white.opacity(0.06)),
-                             in: .rect(cornerRadius: 14))
-        } else {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.06))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
-                )
-        }
-        #else
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(Color.white.opacity(0.06))
-        #endif
     }
 }
 

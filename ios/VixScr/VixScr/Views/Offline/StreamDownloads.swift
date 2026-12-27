@@ -78,6 +78,8 @@ extension AnimeViewModel {
 struct StreamDownloadButton: View {
     let id: String?
     let enabled: Bool
+    /// In a row of three: "Download" stays "Download" (a tick and a brighter fill once done), "42%" while it runs.
+    var compact = false
     let start: () -> Void
     @Environment(\.glassFidelity) private var fidelity
     @State private var detail: String?
@@ -91,7 +93,7 @@ struct StreamDownloadButton: View {
         } label: {
             label(for: d)
         }
-        .buttonStyle(CapsuleGlassButtonStyle(isActive: d?.state == .done, fidelity: fidelity))
+        .buttonStyle(CapsuleGlassButtonStyle(isActive: d?.state == .done, fidelity: fidelity, compact: compact))
         .disabled(unavailable)
         .opacity(unavailable ? 0.5 : 1)
         // A new download of what's on screen has started.
@@ -102,10 +104,13 @@ struct StreamDownloadButton: View {
     @ViewBuilder
     private func label(for d: OfflineDownload?) -> some View {
         if let d, d.state == .done {
-            Label("Downloaded", systemImage: "checkmark.circle.fill")
+            Label(compact ? "Download" : "Downloaded", systemImage: "checkmark.circle.fill")
+                .accessibilityLabel("Downloaded")
         } else if let d, d.state != .failed {
             let percent = Int((OfflineStore.shared.shownFraction(d) * 100).rounded())
-            Label("Downloading · \(percent)%", systemImage: "arrow.down.circle")
+            Label(compact ? "\(percent)%" : "Downloading · \(percent)%", systemImage: "arrow.down.circle")
+                .contentTransition(.numericText())
+                .accessibilityLabel("Downloading, \(percent)%")
         } else {
             Label("Download", systemImage: "arrow.down.circle")
         }

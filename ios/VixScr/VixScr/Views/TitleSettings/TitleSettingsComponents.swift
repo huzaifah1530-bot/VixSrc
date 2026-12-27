@@ -321,12 +321,12 @@ struct TitleSettingsCard: View {
                                        description: Text("Open the title again to change its settings."))
             }
         } label: {
-            HStack(spacing: 14) {
+            // On the same surface as the server and source bar above it; the icon sits in the row, not in a tile.
+            HStack(spacing: 12) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: VixTheme.Radius.small, style: .continuous))
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(VixTheme.secondaryText)
+                    .frame(width: 24)
                     .accessibilityHidden(true)
                 Text(kind.settingsTitle)
                     .font(.subheadline.weight(.semibold))
@@ -337,8 +337,9 @@ struct TitleSettingsCard: View {
                     .foregroundStyle(VixTheme.tertiaryText)
                     .accessibilityHidden(true)
             }
-            .padding(14)
-            .background(VixTheme.surface, in: RoundedRectangle(cornerRadius: VixTheme.Radius.medium, style: .continuous))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 52)
+            .background { PlayerSurface() }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

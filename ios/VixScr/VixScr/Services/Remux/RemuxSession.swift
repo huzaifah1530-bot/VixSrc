@@ -814,8 +814,30 @@ final class RemuxSession: @unchecked Sendable {
     private func unreadRangeLocked() -> ClosedRange<Int> {
         let indexes = readers.map { $0.index }
         let low = indexes.min() ?? latest
-        let high = (indexes.max() ?? latest) + lookaheadSegments
+        var high = (indexes.max() ?? latest) + lookaheadSegments
+        // Segments made, unbroken, ahead of the reader furthest behind are still to be read too, even once the reader
+        // that asked for them (the sound reader, running ahead while caption timing listens) has gone quiet: the player
+        // gets to them next. Otherwise they'd be dropped to make room and downloaded a second time.
+        var made = low
+        while ready[made] != nil { made += 1 }
+        high = max(high, made - 1)
         return low...max(low, high)
+    }
+
+    /// How many seconds past the playhead the converter can hold made segments without going over its budget, judged
+    /// from the segments made so far (nil until there are enough to judge). The sound reader reads no further ahead
+    /// than this while caption timing listens, so nothing it makes early is dropped and downloaded again. Any thread.
+    func holdableSeconds() -> Double? {
+        cond.lock()
+        defer { cond.unlock() }
+        var bytes = 0, seconds = 0.0
+        for (k, data) in ready where plan.segments.indices.contains(k) {
+            bytes += data.count + (soundReady[k]?.count ?? 0)
+            seconds += plan.segments[k].end - plan.segments[k].start
+        }
+        guard seconds >= 20, bytes > 0 else { return nil }
+        // A margin for the player's own buffer and for segments larger than these.
+        return 0.7 * Double(budgetBytes) / (Double(bytes) / seconds)
     }
 
     /// Bytes held of segments still to be read. Called with `cond` locked.
