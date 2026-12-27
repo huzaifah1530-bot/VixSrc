@@ -132,6 +132,8 @@ export function downloadProblem(d: Pick<OfflineDownload, 'state' | 'error'>): { 
   const raw = d.error ?? ''
   const is = (re: RegExp) => re.test(raw)
   const pick = (title: string, message: string) => ({ title, message, details: raw || (d.state === 'failed' ? 'No details' : '') })
+  // A server answering "too many requests": the download waits as long as it asks, then carries on.
+  if (d.state === 'waiting' && is(/\bbusy\b|too many/i)) return pick('The server is busy', 'It carries on by itself in a moment.')
   if (d.state === 'waiting' || is(/waiting for a connection/i)) return pick('Waiting for a connection', 'It carries on by itself when you’re back online.')
   if (is(/missing/i)) return pick('The downloaded file is missing', 'Delete it, then download it again.')
   if (is(/disk is full|ENOSPC/i)) return pick('Not enough space', 'Free some space on this computer, then try again.')
