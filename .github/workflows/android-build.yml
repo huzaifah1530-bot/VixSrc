@@ -57,6 +57,10 @@ jobs:
         run: npm run sync
       - name: Android SDK packages
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      # Kotlin unit tests: VelaMedia's byte cache against desktop's test:cache cases.
+      - name: Kotlin unit tests
+        working-directory: android/native
+        run: ./gradlew testDebugUnitTest --no-daemon --console=plain
       # Debug-signed until the release keystore exists (plan, Part 7).
       - name: Build debug APK
         working-directory: android/native

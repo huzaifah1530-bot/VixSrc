@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vela Tunnel can be an http:// address on a home network (PLAN-android.md Part 1), and the local media server is
+     http://127.0.0.1, so plain HTTP is allowed. Certificates are the system's only: no user-added CAs. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
