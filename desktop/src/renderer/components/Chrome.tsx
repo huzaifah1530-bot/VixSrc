@@ -30,7 +30,8 @@ export function useWindowFocusClass() {
 /** Drawn window controls, only where the system doesn't provide them (frameless on macOS and Linux). `maximize`: false
  *  for a fixed-size window (Settings), whose maximise button is greyed out. */
 export function WindowControls({ maximize = true }: { maximize?: boolean }) {
-  if (systemCaptionButtons()) return null
+  // Android windows have no caption buttons at all: the system owns closing and resizing.
+  if (systemCaptionButtons() || window.vela?.platform === 'android') return null
   return (
     <div className="traffic" role="group" aria-label="Window controls">
       <button className="tl tl-close" aria-label="Close" onClick={() => window.vela.window.close()}><svg viewBox="0 0 12 12"><path d="M3.5 3.5l5 5M8.5 3.5l-5 5" /></svg></button>

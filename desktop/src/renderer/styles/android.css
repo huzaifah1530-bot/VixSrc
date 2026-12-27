@@ -1,0 +1,25 @@
+/* Android build only (imported by android/web/boot.ts, never by the Electron renderer).
+   The desktop layout in an Android window: no window chrome, edge to edge under the system bars.
+   --safe-area-inset-* come from Capacitor's SystemBars (insetsHandling: 'css'), correct on every WebView;
+   env() is the fallback. Every rule is scoped to body.platform-android, which Chrome.tsx sets. */
+
+body.platform-android {
+  --inset-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --inset-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  --inset-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --inset-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+  /* The toolbar grows by the status bar, so pages still start below it and the banner still runs up to the
+     window's top edge, under the status bar, as it runs under the title bar on desktop. */
+  --titlebar-h: calc(48px + var(--inset-top));
+}
+
+/* A grey flash on every tap is the loudest "this is a website" tell. Controls show their own pressed state. */
+html:has(body.platform-android) { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+
+body.platform-android .toolbar { padding-top: var(--inset-top); padding-right: calc(var(--s-3) + var(--inset-right)); }
+
+/* On macOS and Linux the sidebar leaves room for drawn window buttons; Android has none. */
+body.platform-android .sidebar { padding-top: var(--inset-top); padding-left: calc(var(--s-2) + var(--inset-left)); padding-bottom: calc(var(--s-3) + var(--inset-bottom)); }
+body.platform-android .sidebar-brand { height: 48px; }
+
+body.platform-android .content { padding-bottom: var(--inset-bottom); }

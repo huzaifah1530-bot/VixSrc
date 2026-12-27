@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Same policy as desktop/src/renderer/index.html; 'self' is https://localhost here. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: http://127.0.0.1:*; media-src 'self' https: http: blob: data:; connect-src 'self' https: http: wss: ws://localhost:* ws://127.0.0.1:*; font-src 'self' data:; worker-src 'self' blob:; frame-src https:"
+    />
+    <!-- Edge to edge (insets come in as CSS), and the keyboard shrinks the layout instead of covering it. Zoom stays
+         allowed: disabling it is an accessibility failure. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+    <title>Vela</title>
+    <style>html, body { background: #000; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./boot.ts"></script>
+  </body>
+</html>

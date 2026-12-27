@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark everywhere, black behind everything, so nothing white ever shows: not at launch, not while the WebView
+         paints its first frame, not behind the keyboard or a rotating window. -->
+    <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">@color/vela_black</item>
+        <item name="colorPrimaryDark">@color/vela_black</item>
+        <item name="colorAccent">#FFFFFF</item>
+        <item name="android:windowBackground">@color/vela_black</item>
+        <item name="android:colorBackground">@color/vela_black</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="AppTheme">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+    </style>
+
+    <!-- Launch: plain black with no logo, as iOS does (Views/Launch/LaunchView.swift). Held until the web UI has drawn
+         (android/web/boot.ts hides it). -->
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/vela_black</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+        <item name="android:background">@color/vela_black</item>
+    </style>
+</resources>

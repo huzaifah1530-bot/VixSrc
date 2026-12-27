@@ -1,0 +1,23 @@
+{
+  "name": "vela-android",
+  "private": true,
+  "description": "Vela for Android: the desktop renderer in Capacitor, with Kotlin plugins in place of Electron's main process",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:web": "vite build",
+    "sync": "npm run build:web && cap sync android",
+    "apk:debug": "npm run sync && cd native && gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/splash-screen": "9.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1",
+    "@vitejs/plugin-react": "6.1.2",
+    "typescript": "7.0.2",
+    "vite": "8.3.4"
+  }
+}

@@ -27,8 +27,8 @@ import { cancelRead, readFeatures, segmentReaderAvailable } from './segments/rea
 import { registerResumeCache } from './resumeCache'
 import { configureCache, stopCache } from './media/fileCache'
 import { setMediaLogDir } from './media/log'
+import { DEFAULT_TMDB_CREDENTIAL, tmdbRequest } from '../core/tmdb'
 
-const DEFAULT_TMDB_CREDENTIAL = 'ce5e1892fe2fdf9006a6b4dfabe1fea4'
 const PROTOCOLS = ['vela', 'vixscr'] // vixscr:// kept so old links still open
 
 app.setName('Vela')
@@ -181,19 +181,7 @@ function buildMenu() {
 function registerIpc() {
   ipcMain.handle('account:status', () => accountStatus())
   ipcMain.handle('account:call', (_e, action: string, body?: Record<string, unknown>) => accountCall(action, body))
-  ipcMain.handle('tmdb', async (_e, path: string, params: Record<string, string>, credential?: string) => {
-    const key = (credential || DEFAULT_TMDB_CREDENTIAL).trim()
-    const url = new URL('https://api.themoviedb.org/3' + path)
-    for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined && v !== '') url.searchParams.set(k, String(v))
-    if (!url.searchParams.has('language')) url.searchParams.set('language', 'en-GB')
-    const headers: Record<string, string> = { accept: 'application/json' }
-    if (key.startsWith('eyJ') || key.length > 60) headers.Authorization = 'Bearer ' + key
-    else url.searchParams.set('api_key', key)
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) })
-    const json = (await res.json().catch(() => ({}))) as { status_message?: string }
-    if (!res.ok) throw new Error(`TMDB ${res.status}${json.status_message ? ' — ' + json.status_message : ''}`)
-    return json
-  })
+  ipcMain.handle('tmdb', (_e, path: string, params: Record<string, string>, credential?: string) => tmdbRequest(path, params, credential))
   ipcMain.handle('tvmaze:episodes', (_e, imdbId: unknown) => tvmazeEpisodes(imdbId))
   ipcMain.handle('resolve-streams', (_e, url: string) => resolveStreams(url))
   ipcMain.handle('debrid:status', () => debridStatus())

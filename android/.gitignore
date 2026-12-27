@@ -1,0 +1,22 @@
+node_modules/
+dist/
+# Gradle and Android Studio output inside the native project
+native/.gradle/
+native/build/
+native/app/build/
+native/local.properties
+native/.idea/
+native/*.iml
+native/app/*.iml
+native/captures/
+# Copied in by `cap sync` from dist/ and node_modules/
+native/app/src/main/assets/public/
+native/app/src/main/assets/capacitor.config.json
+native/app/src/main/assets/capacitor.plugins.json
+native/app/src/main/res/xml/config.xml
+native/capacitor-cordova-android-plugins/
+# Signing material never goes in the repo
+*.jks
+*.keystore
+# Local emulator screenshots
+.shots/

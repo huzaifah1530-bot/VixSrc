@@ -1,0 +1,76 @@
+name: Android Build
+# Builds the Android APK (PLAN-android.md) when the Android project or the shared renderer changes.
+# The APK stays a workflow artifact. Releases are published separately, only when explicitly requested.
+on:
+  push:
+    branches: [main, feature/android-port]
+    paths:
+      - "android/**"
+      - "desktop/src/**"
+      - "desktop/package.json"
+      - "desktop/package-lock.json"
+      - ".github/workflows/android-build.yml"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            android/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      # The renderer's own dependencies (React, hls.js, zustand…) come from desktop/node_modules.
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Install Android dependencies
+        working-directory: android
+        run: npm ci
+      - name: Typecheck desktop
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Typecheck Android host
+        working-directory: android
+        run: npm run typecheck
+      - name: Fingerprint reference values are current
+        working-directory: desktop
+        run: npm run test:parity
+      - name: Build web bundle and sync it into the native project
+        working-directory: android
+        run: npm run sync
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      # Debug-signed until the release keystore exists (plan, Part 7).
+      - name: Build debug APK
+        working-directory: android/native
+        run: ./gradlew assembleDebug --no-daemon --console=plain
+      - name: Name the APK
+        id: apk
+        run: |
+          version=$(node -p "require('./desktop/package.json').version")
+          mkdir -p out
+          cp android/native/app/build/outputs/apk/debug/app-debug.apk "out/Vela-${version}-debug.apk"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vela-${{ steps.apk.outputs.version }}-android-debug
+          path: out/Vela-*.apk
+          if-no-files-found: error

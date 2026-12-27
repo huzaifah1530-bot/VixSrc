@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "types": [],
+    "paths": {
+      "@shared/*": ["../desktop/src/shared/*"],
+      "@/*": ["../desktop/src/renderer/*"]
+    }
+  },
+  "include": ["host/**/*", "web/**/*", "../desktop/src/renderer/env.d.ts", "capacitor.config.ts"]
+}

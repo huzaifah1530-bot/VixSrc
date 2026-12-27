@@ -1,6 +1,8 @@
 # Vela for Android (APK)
 
-Branch: `feature/android-port`, made from `main` at `69e08b6` (Vela 1.12.0). Status: plan only, nothing built yet.
+Branch: `feature/android-port`, made from `main` at `69e08b6` (Vela 1.12.0).
+
+Status: Phase 0 done. The debug APK (versionCode 11200) opens to the desktop UI on a Pixel Tablet emulator (Android 17, 1280 × 800 dp) with a black launch, light system bar icons, the toolbar below the status bar, no window buttons, and Home loaded from TMDB, which is the first call moved to `desktop/src/core`. Every other call is a stub (`android/host/index.ts`). Not done yet: `__VELA_TARGET__` in the Electron config (added with its first use) and a CI run on GitHub (the branch isn't pushed).
 
 This replaces the first Android plan on `feature/android-apk` (`425b3bd`), which was written against 1.11. Since then `main` has gained downloads, Quick Resume, subtitle auto-sync, TVmaze release dates, error reports and the design rules in `DESIGN.md`. All of those are covered below.
 
@@ -48,9 +50,11 @@ Capacitor 9 supports Android 8 (API 26) and newer, targets API 37, and needs Nod
 ```
 android/                       Capacitor project (new)
   package.json                 @capacitor/core, cli, android, app, haptics, keyboard, splash-screen
-  capacitor.config.ts          appId com.vela.app, webDir ../desktop/out/android, android.path native
-  vite.config.ts               root ../desktop/src/renderer, same aliases as electron.vite.config.ts,
-                               define __VELA_TARGET__ = 'android'
+  capacitor.config.ts          appId com.vela.app, webDir dist, android.path native
+  vite.config.ts               builds the desktop renderer with the same aliases as electron.vite.config.ts,
+                               define __VELA_TARGET__ = 'android', __VELA_VERSION__
+  web/                         Android entry: index.html (same CSP, viewport-fit=cover) and boot.ts, which
+                               installs window.vela, loads android.css, then starts desktop/src/renderer/main.tsx
   host/                        TypeScript implementation of window.vela for Android
   native/                      Gradle project (made by `npx cap add android`)
     app/src/main/java/com/vela/app/
