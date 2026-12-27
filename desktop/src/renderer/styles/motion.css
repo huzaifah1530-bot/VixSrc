@@ -9,11 +9,21 @@
 .content > * { animation: page-in var(--t-slow) var(--ease) backwards; }
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
 
-/* Each slide's text comes in a line at a time: what it is, its name, what it's about, what you can do. */
-.hero-content > * { animation: rise-in var(--t-slow) var(--ease) backwards; }
-.hero-content > :nth-child(2) { animation-delay: 50ms; }
-.hero-content > :nth-child(3) { animation-delay: 100ms; }
-.hero-content > :nth-child(4) { animation-delay: 150ms; }
+/* Each slide's text comes in a line at a time: what it is, its name, what it's about, what you can do. Before that,
+   the old text goes (Hero.tsx waits 180 ms for it), so the two never show at once. Stepped with the arrows, the text
+   leaves and arrives the way it was stepped. A little blur while moving keeps it from reading as hard shapes sliding. */
+.hero-content > * { animation: hero-in .6s var(--ease) backwards; }
+.hero-content > :nth-child(2) { animation-delay: 65ms; }
+.hero-content > :nth-child(3) { animation-delay: 130ms; }
+.hero-content > :nth-child(4) { animation-delay: 195ms; }
+.hero-content.is-forward > * { animation-name: hero-in-forward; }
+.hero-content.is-back > * { animation-name: hero-in-back; }
+.hero-content.is-leaving > * { animation: none; opacity: 0; filter: blur(4px); transform: translateY(-6px); transition: opacity .18s cubic-bezier(.4, 0, 1, 1), transform .18s cubic-bezier(.4, 0, 1, 1), filter .18s linear; }
+.hero-content.is-leaving.is-forward > * { transform: translateX(-24px); }
+.hero-content.is-leaving.is-back > * { transform: translateX(24px); }
+@keyframes hero-in { from { opacity: 0; filter: blur(5px); transform: translateY(12px); } }
+@keyframes hero-in-forward { from { opacity: 0; filter: blur(5px); transform: translateX(32px); } }
+@keyframes hero-in-back { from { opacity: 0; filter: blur(5px); transform: translateX(-32px); } }
 .slot-info > * { animation: rise-in var(--t-slow) var(--ease) backwards; }
 .slot-info > :nth-child(2) { animation-delay: 50ms; }
 .slot-info > :nth-child(3) { animation-delay: 100ms; }

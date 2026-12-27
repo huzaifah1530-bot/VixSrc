@@ -90,6 +90,7 @@ const api: VelaApi & { account: AccountApi } = {
     toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
     close: () => ipcRenderer.send('win:close'),
     setFullScreen: on => ipcRenderer.send('win:fullscreen', on),
+    setPlaybackActive: on => ipcRenderer.send('win:playback', on),
     isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
     openSettings: () => ipcRenderer.send('win:open-settings'),
     popupMenu: (x, y) => ipcRenderer.send('win:popup-menu', x, y)

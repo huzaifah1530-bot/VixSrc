@@ -45,7 +45,11 @@ const KEEP_BEHIND_SECONDS = 180
 /** The player and the auto-caption reader can each need a run, plus one starting ahead. */
 const MAX_JOBS = 3
 const SEGMENT_TIMEOUT_MS = 45_000
+/** A session nobody has asked anything of for this long stops its runs (it keeps its segments and can start again)… */
 const IDLE_MS = 5 * 60_000
+/** …and is dropped after this long. The player closing drops it at once (`closeRemux`); this is only a backstop. Dropping
+ *  it sooner broke a long pause: every later request got a 404, and the player couldn't carry on. */
+const FORGET_MS = 6 * 60 * 60_000
 /** Text subtitle tracks read out of a file (English first). */
 const MAX_SUBTITLE_TRACKS = 12
 
@@ -68,7 +72,7 @@ export function subtitleTracks(plan: PlaybackPlan): ProbeStream[] {
   return [...plan.subtitles].sort((a, b) => Number(ENGLISH(b)) - Number(ENGLISH(a))).slice(0, MAX_SUBTITLE_TRACKS)
 }
 
-type StopReason = 'range-done' | 'caught-up' | 'evicted' | 'disposed'
+type StopReason = 'range-done' | 'caught-up' | 'evicted' | 'idle' | 'disposed'
 
 class Job {
   readonly id: number
@@ -360,6 +364,11 @@ class RemuxSession {
     return vttFile(mergeCueBlocks(parts), false)
   }
 
+  /** Nobody is asking (a long pause): the runs stop. The next request starts one again where it's needed. */
+  rest() {
+    for (const j of this.jobs) j.stop('idle')
+  }
+
   dispose() {
     if (this.disposed) return
     this.disposed = true
@@ -538,7 +547,11 @@ async function ensureServer(): Promise<void> {
   server = s
   port = (s.address() as AddressInfo).port
   sweeper = setInterval(() => {
-    for (const [id, x] of sessions) if (Date.now() - x.lastActivity > IDLE_MS) { x.dispose(); sessions.delete(id) }
+    for (const [id, x] of sessions) {
+      const idle = Date.now() - x.lastActivity
+      if (idle > FORGET_MS) { x.dispose(); sessions.delete(id) }
+      else if (idle > IDLE_MS) x.rest()
+    }
   }, 30_000)
   app.on('will-quit', stopRemux)
 }

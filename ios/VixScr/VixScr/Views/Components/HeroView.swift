@@ -4,7 +4,9 @@ import UIKit
 /// The featured title at the top of Home and Anime (DESIGN.md, Depth and life). Its picture runs to the screen's
 /// edges and up under the large title and the search field, blurred there, and fades out at the bottom into the
 /// page's ambient wash (the same picture, blurred), where the first row sits. The title's logo stands in for its name
-/// when it has a readable one, and the text comes in a line at a time when the title changes.
+/// when it has a readable one. When the title changes, the old text goes first, then the new text comes in a line at a
+/// time while the new picture fades in over the old one. Swiping the banner sideways moves to the next or previous title
+/// (Home); the text follows the finger.
 struct HeroView: View {
     let item: MediaItem?
     /// Kept for callers; the missing-key state is shown by the page itself.
@@ -29,13 +31,20 @@ struct HeroView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    /// Which title's lines are in, and how many of them.
+    /// The title whose text is on screen. It lags `item` while the old text goes out.
+    @State private var shown: MediaItem?
+    /// Which title's lines are in, how many of them, and whether they are on their way out.
     @State private var revealed = Reveal(id: nil, lines: 0)
     @State private var logo: Logo?
 
     private struct Reveal {
         var id: String?
         var lines: Int
+        /// The lines are going out (a new title is coming).
+        var leaving = false
+        /// Where the change came from: 1 a swipe to the next title (new text comes in from the right, old text goes
+        /// left), -1 a swipe back, 0 anything else (new text rises into place, old text lifts away).
+        var from = 0
     }
 
     private struct Logo {
@@ -43,8 +52,19 @@ struct HeroView: View {
         let image: UIImage
     }
 
-    /// The banner's picture and its blurred copies, once loaded.
+    /// The horizontal drag on the banner while a finger is on it, after resistance; nil when it isn't one.
+    @GestureState private var drag: CGFloat?
+    /// Where the text was let go, held until it moves on (a swipe) or springs back.
+    @State private var carry: CGFloat = 0
+    /// The direction of the swipe that asked for the next title, read once it comes.
+    @State private var swipeDirection = 0
+    /// Counts swipes that changed the title (for the haptic).
+    @State private var swipes = 0
+
+    /// The banner's picture and its blurred copies, once loaded. A new title's picture fades in over the old one
+    /// (`outgoing`), which stays underneath until it is fully in, so the page never dims or flashes between pictures.
     @State private var art: AmbientArtwork.BannerArt?
+    @State private var outgoing: AmbientArtwork.BannerArt?
     /// The banner's height and, with the page at rest, its top on screen (see `noteBannerFrame`).
     @State private var bannerHeight: CGFloat = 0
     @State private var restTop: CGFloat?
@@ -56,12 +76,21 @@ struct HeroView: View {
     private var wide: Bool { horizontalSizeClass == .regular }
     private var landscapePhone: Bool { verticalSizeClass == .compact }
     private var sceneFade: Animation { .easeOut(duration: VixTheme.Motion.scene) }
+    /// A new picture coming in: a gentle start and a long settle, so it reads as one picture becoming the next.
+    private var pictureIn: Animation { .timingCurve(0.33, 0, 0.2, 1, duration: 1.0) }
+    /// The old text going: quick, accelerating away, so it is gone before the new text starts.
+    private static let textOut = Animation.easeIn(duration: 0.18)
+    /// Each new line coming in: decelerating into place.
+    private static let textIn = VixTheme.Motion.ease(0.6)
+    /// The banner can be swiped through its titles.
+    private var swipeable: Bool { slideCount > 1 && slideIndex != nil }
 
     var body: some View {
         if let item {
             Group {
                 if item.isAnimeCatalog {
-                    posterLayout(item)
+                    // The text on screen lags the title while the old text goes out.
+                    posterLayout(shown ?? item)
                 } else {
                     bannerLayout(item)
                 }
@@ -80,28 +109,38 @@ struct HeroView: View {
                 .frame(maxHeight: landscapePhone ? 340 : 560)
                 .frame(maxWidth: .infinity)
 
+            let text = shown ?? item
             VStack(alignment: .leading, spacing: 12) {
-                metaLine(item, onArt: true)
-                    .rise(isIn(item, line: 1), still: still)
-                titleView(item)
-                    .rise(isIn(item, line: 2), still: still)
-                if !item.description.isEmpty {
-                    Text(item.description)
+                metaLine(text, onArt: true)
+                    .rise(line(text, 1))
+                titleView(text)
+                    .rise(line(text, 2))
+                if !text.description.isEmpty {
+                    Text(text.description)
                         .font(.subheadline)
                         .foregroundStyle(VixTheme.primaryText.opacity(0.8))
                         .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .rise(isIn(item, line: 3), still: still)
+                        .rise(line(text, 3))
                 }
-                actions(item)
-                    .rise(isIn(item, line: 4), still: still)
+                actions(text)
+                    .rise(line(text, 4))
             }
             .frame(maxWidth: wide ? 520 : .infinity, alignment: .leading)
             .padding(.horizontal, 20)
-            .padding(.bottom, slideCount > 1 && slideIndex != nil && !wide ? 28 : 8)
-            // A new title's lines start hidden at once (no fade-out of the old text); `bringIn` brings them in.
-            .animation(nil, value: item.id)
+            .padding(.bottom, swipeable && !wide ? 28 : 8)
+            // The text swaps to the next title only once the old lines are out (`bringIn`), with nothing animating.
+            .animation(nil, value: text.id)
+            // Follows a sideways swipe, fading a little the further it goes.
+            .offset(x: textOffset)
+            .opacity(1 - min(abs(textOffset) / 280, 0.45))
             .accessibilityElement(children: .contain)
+            .accessibilityActions {
+                if swipeable, let slideIndex {
+                    Button("Next title") { onSelectSlide((slideIndex + 1) % slideCount) }
+                    Button("Previous title") { onSelectSlide((slideIndex + slideCount - 1) % slideCount) }
+                }
+            }
             .contentShape(Rectangle())
             // Touching the text holds the current title (WCAG 2.2.2); its buttons still take their taps, and a drag
             // still scrolls the page.
@@ -117,10 +156,21 @@ struct HeroView: View {
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { noteBannerFrame($0) }
         .background(alignment: .bottom) {
-            bannerArt(item)
+            bannerArt()
                 .padding(.top, -artReach)
+                // Pulling the page down past its top moves the banner down with it. The picture grows from its bottom
+                // edge to keep filling the space up to the screen's top, instead of showing a hard edge with the wash
+                // above it. Only a transform, so it costs nothing per frame.
+                .visualEffect { content, proxy in
+                    let pulled = proxy.frame(in: .global).minY
+                    let height = proxy.size.height
+                    return content.scaleEffect(pulled > 0 && height > 0 ? (height + pulled) / height : 1, anchor: .bottom)
+                }
                 .accessibilityHidden(true)
         }
+        .simultaneousGesture(swipe, including: swipeable ? .all : .subviews)
+        .onChange(of: drag != nil) { _, dragging in onHold(dragging) }
+        .sensoryFeedback(.selection, trigger: swipes)
         // Waits for the layout, which sets how tall the mirrored strip is; a new size (rotation) makes the art again.
         .task(id: restTop == nil ? nil : "\(item.backdropURL?.absoluteString ?? "")#\(mirrorFraction)") {
             guard restTop != nil else { return }
@@ -173,12 +223,37 @@ struct HeroView: View {
     private var sharpFrom: CGFloat { artReach + 56 }
 
     /// Gets the title's picture and its blurred copies (usually ready already: the banner's clock waits for them
-    /// before moving on).
+    /// before moving on). The picture on screen stays until the new one is ready.
     private func loadArt(_ item: MediaItem) async {
-        guard let url = item.backdropURL else { art = nil; return }
-        if art?.url == url, art?.mirror == AmbientArtwork.bannerMirror { return }
+        guard item.backdropURL != nil else { present(nil); return }
+        if art?.url == item.backdropURL, art?.mirror == AmbientArtwork.bannerMirror { return }
+        if let ready = AmbientArtwork.readyBanner(for: item) { present(ready); return }
         guard let loaded = await AmbientArtwork.banner(for: item), !Task.isCancelled else { return }
-        withAnimation(sceneFade) { art = loaded }
+        present(loaded)
+    }
+
+    /// Puts a picture on screen. Another title's picture fades in over the current one, which stays underneath until
+    /// it is fully in. The same picture made again for a new layout (the search field settling, a rotation) replaces it
+    /// as it is: the two look the same, and fading or blanking between them made the banner look like it jumped.
+    private func present(_ next: AmbientArtwork.BannerArt?) {
+        guard next !== art else { return }
+        guard let next else {
+            withAnimation(sceneFade) { art = nil; outgoing = nil }
+            return
+        }
+        if next.url == art?.url {
+            var plain = Transaction()
+            plain.disablesAnimations = true
+            withTransaction(plain) { art = next }
+            return
+        }
+        withAnimation(pictureIn) {
+            outgoing = art
+            art = next
+        } completion: {
+            // Gone from under the new picture, which now covers it.
+            if art === next { outgoing = nil }
+        }
     }
 
     /// The picture, with the scrims that keep the text readable. It fills the lower 85% of the space above the banner
@@ -188,7 +263,7 @@ struct HeroView: View {
     /// one, each fading out further down; the heavy one covers the mirror's join) and darkens a little; it is sharp
     /// again about a centimetre below the search field. It fades out at the bottom into the wash. The blurred copies are made once, so scrolling costs
     /// nothing; in Ultra performance mode there are none, and the dark scrim does the job alone.
-    private func bannerArt(_ item: MediaItem) -> some View {
+    private func bannerArt() -> some View {
         let height = bannerHeight + artReach
         // A point measured from the picture's top, as a gradient location.
         let at: (CGFloat) -> CGFloat = { height > 0 ? min(1, max(0, $0 / height)) : 0 }
@@ -196,27 +271,38 @@ struct HeroView: View {
         let inBanner: (CGFloat) -> CGFloat = { at(artReach + $0 * bannerHeight) }
         let sharp = sharpFrom
         let seam = mirrorSeam
-        // Ready already when the banner's clock got it before moving on; otherwise it fades in once loaded. Until then
-        // the space is clear, so the wash shows through instead of a grey box.
-        let current = art.flatMap { $0.url == item.backdropURL && $0.mirror == AmbientArtwork.bannerMirror ? $0 : nil }
-        let shown = current ?? AmbientArtwork.readyBanner(for: item)
+        // The picture (with its mirrored strip already part of it) and its blur come and go as one, so the blur is
+        // never missing.
+        let layer = { (picture: AmbientArtwork.BannerArt) in
+            ZStack {
+                Self.fill(picture.sharp)
+                if fidelity != .opaque {
+                    softLayer(picture.medium, fading: Self.eased(from: at(sharp * 0.45), to: at(sharp)))
+                    // Fully on well past the mirror's join, so it can't be seen.
+                    softLayer(picture.heavy, fading: Self.eased(from: at(seam + 48), to: at(sharp * 0.75)))
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+        }
 
         return ZStack {
-            if let shown {
-                // The picture (with its mirrored strip already part of it) and its blur come and go as one, so the
-                // blur is never missing.
-                ZStack {
-                    Self.fill(shown.sharp)
-                    if fidelity != .opaque {
-                        softLayer(shown.medium, fading: Self.eased(from: at(sharp * 0.45), to: at(sharp)))
-                        // Fully on well past the mirror's join, so it can't be seen.
-                        softLayer(shown.heavy, fading: Self.eased(from: at(seam + 48), to: at(sharp * 0.75)))
-                    }
+            // Until the first picture is in, the space is clear, so the wash shows through instead of a grey box.
+            // Its own stack, so the order below only ranks the two pictures, under the scrims.
+            ZStack {
+                if let outgoing {
+                    layer(outgoing)
+                        .id(outgoing.url)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                        .zIndex(0)
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                .clipped()
-                .id(shown.url)
-                .transition(.opacity)
+                if let art {
+                    // Settles from a touch larger as it fades in.
+                    layer(art)
+                        .id(art.url)
+                        .transition(.asymmetric(insertion: still ? .opacity : .opacity.combined(with: .scale(scale: 1.05)), removal: .opacity))
+                        .zIndex(1)
+                }
             }
 
             // Darkens under the status bar, the large title and the search field.
@@ -246,7 +332,6 @@ struct HeroView: View {
                 )
             }
         }
-        .animation(sceneFade, value: item.id)
         .mask {
             // Eases out over the banner's lower part, into the wash.
             LinearGradient(
@@ -330,7 +415,7 @@ struct HeroView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .bottomLeading)
             }
-            .rise(isIn(item, line: 1), still: still)
+            .rise(line(item, 1))
 
             if !item.description.isEmpty {
                 Text(item.description)
@@ -338,11 +423,11 @@ struct HeroView: View {
                     .foregroundStyle(VixTheme.secondaryText)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .rise(isIn(item, line: 2), still: still)
+                    .rise(line(item, 2))
             }
 
             actions(item)
-                .rise(isIn(item, line: 3), still: still)
+                .rise(line(item, 3))
         }
         .animation(nil, value: item.id)
         .frame(maxWidth: 720, alignment: .leading)
@@ -438,39 +523,111 @@ struct HeroView: View {
 
     // MARK: - Entrance
 
-    private func isIn(_ item: MediaItem, line: Int) -> Bool {
-        still || (revealed.id == item.id && revealed.lines >= line)
+    /// How one line of text stands: in, waiting to come in, or going out.
+    private func line(_ item: MediaItem, _ number: Int) -> HeroLine {
+        if still { return HeroLine(visible: true, leaving: false, from: 0, still: true) }
+        let mine = revealed.id == item.id
+        return HeroLine(visible: mine && revealed.lines >= number && !revealed.leaving,
+                        leaving: mine && revealed.leaving, from: revealed.from, still: false)
     }
 
-    /// Brings a new title's lines in, 50 ms apart (what it is, its name, what it's about, what you can do). The logo
-    /// gets a moment first, so the name comes in as its logo rather than swapping to it.
+    /// The text's sideways offset: the finger's drag, or where it was let go.
+    private var textOffset: CGFloat { still ? 0 : (drag ?? 0) + carry }
+
+    /// A sideways swipe on the banner: the text follows the finger (with growing resistance), and letting go past
+    /// 56 pt, or flicking, moves to the next or previous title. Anything shorter springs back. A mostly vertical drag is
+    /// left to the page, which scrolls.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 14)
+            .updating($drag) { value, state, _ in
+                if Self.sideways(value.translation) { state = Self.resisted(value.translation.width) }
+            }
+            .onEnded { value in
+                guard Self.sideways(value.translation), let slideIndex, slideCount > 1 else { return }
+                let moved = value.translation.width
+                let flung = value.predictedEndTranslation.width
+                // The drag ends where the finger was, so the text doesn't jump back before it goes.
+                carry = still ? 0 : Self.resisted(moved)
+                let step = moved < -56 || flung < -200 ? 1 : moved > 56 || flung > 200 ? -1 : 0
+                guard step != 0 else {
+                    withAnimation(.spring(duration: 0.45, bounce: 0.2)) { carry = 0 }
+                    return
+                }
+                swipeDirection = step
+                swipes += 1
+                onSelectSlide((slideIndex + step + slideCount) % slideCount)
+            }
+    }
+
+    private static func sideways(_ t: CGSize) -> Bool { abs(t.width) > abs(t.height) * 1.2 }
+
+    /// Follows the finger closely at first and less the further it goes.
+    private static func resisted(_ x: CGFloat) -> CGFloat { x / (1 + abs(x) / 360) }
+
+    /// Changes the text to `item`'s: the old lines go first (lifting away, or off the way the banner was swiped), then
+    /// the new ones come in a line at a time, 65 ms apart (what it is, its name, what it's about, what you can do), so
+    /// the text never flashes from one title to the next. The logo gets a moment first, so the name comes in as its
+    /// logo rather than swapping to it. The first title also waits a moment for its picture, so text and picture come
+    /// in together when the page opens.
     private func bringIn(_ item: MediaItem) async {
         let id = item.id
         let credential = store.credential
+        let direction = swipeDirection
+        swipeDirection = 0
+        let first = shown == nil
 
-        if case .logo(let data) = TitleLogo.status(for: item), let image = UIImage(data: data) {
-            logo = Logo(id: id, image: image)
+        var image: UIImage?
+        if case .logo(let data) = TitleLogo.status(for: item) {
+            image = UIImage(data: data)
         } else if !still, !item.isAnimeCatalog {
             TitleLogo.prefetch(item, credential: credential)
+            // The old text stays while it waits. Longer for the first title: nothing is on screen yet, and a logo
+            // swapped in late moves the lines above it.
+            let limit = first ? 30 : 12
             var waited = 0
-            while case .unknown = TitleLogo.status(for: item), waited < 12 {
+            while case .unknown = TitleLogo.status(for: item), waited < limit {
                 try? await Task.sleep(for: .milliseconds(50))
                 if Task.isCancelled { return }
                 waited += 1
             }
-            if case .logo(let data) = TitleLogo.status(for: item), let image = UIImage(data: data) {
-                logo = Logo(id: id, image: image)
+            if case .logo(let data) = TitleLogo.status(for: item) { image = UIImage(data: data) }
+        }
+        if first, !still, !item.isAnimeCatalog, item.backdropURL != nil {
+            var waited = 0
+            while art?.url != item.backdropURL, waited < 30 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if Task.isCancelled { return }
+                waited += 1
             }
+        }
+
+        // The old text goes.
+        if !still, let old = shown, old.id != id, revealed.id == old.id, revealed.lines > 0 {
+            withAnimation(Self.textOut) {
+                revealed.leaving = true
+                revealed.from = direction
+            }
+            try? await Task.sleep(for: .milliseconds(180))
+            if Task.isCancelled { return }
+        }
+
+        // The new text, hidden, in its place; no animation, so nothing slides between the two.
+        var plain = Transaction()
+        plain.disablesAnimations = true
+        withTransaction(plain) {
+            shown = item
+            carry = 0
+            if let image { logo = Logo(id: id, image: image) }
+            revealed = Reveal(id: id, lines: still ? 4 : 0, leaving: false, from: direction)
         }
 
         if !still {
             for line in 1...4 {
-                withAnimation(VixTheme.Motion.ease(VixTheme.Motion.slow)) { revealed = Reveal(id: id, lines: line) }
-                try? await Task.sleep(for: .milliseconds(50))
+                // A frame first, so the hidden lines are laid out before they move.
+                try? await Task.sleep(for: .milliseconds(line == 1 ? 16 : 65))
                 if Task.isCancelled { return }
+                withAnimation(Self.textIn) { revealed.lines = line }
             }
-        } else {
-            revealed = Reveal(id: id, lines: 4)
         }
 
         // The logo came late (or motion is off and nothing waited for it): swap it in now.
@@ -555,10 +712,26 @@ private struct PageContentTopReader: ViewModifier {
     }
 }
 
+/// How one line of the banner's text stands (`HeroView.line`).
+private struct HeroLine {
+    var visible: Bool
+    var leaving: Bool
+    /// 1: the change came from a swipe to the next title, -1: back, 0: anything else.
+    var from: Int
+    var still: Bool
+}
+
 private extension View {
-    /// One line of the banner coming in: up 10 pt and from clear.
-    func rise(_ isIn: Bool, still: Bool) -> some View {
-        opacity(isIn ? 1 : 0)
-            .offset(y: isIn || still ? 0 : 10)
+    /// One line of the banner's text. Coming in: from clear and a little blurred, rising 12 pt (or sliding 36 pt in
+    /// from the side it was swiped from). Going out: lifting 6 pt (or sliding 28 pt on the way it was swiped) as it
+    /// fades. The blur hides the moment the old and new lines would otherwise overlap as plain shapes.
+    func rise(_ line: HeroLine) -> some View {
+        let hidden = !line.still && !line.visible
+        let side = CGFloat(line.from)
+        let x: CGFloat = hidden ? (line.leaving ? -side * 28 : side * 36) : 0
+        let y: CGFloat = hidden && line.from == 0 ? (line.leaving ? -6 : 12) : 0
+        return opacity(hidden ? 0 : 1)
+            .blur(radius: hidden ? 6 : 0)
+            .offset(x: x, y: y)
     }
 }

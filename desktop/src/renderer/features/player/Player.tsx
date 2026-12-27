@@ -193,6 +193,14 @@ export function Player() {
 
   const source = p.sources[p.sourceIndex]
   const native = !!source
+
+  // While a video is open (playing or paused, full size or docked), the window isn't slowed down when it's covered or
+  // in the background: hls.js loads on timers, and a slowed one let the buffer run out behind another window.
+  useEffect(() => {
+    if (!native) return
+    window.vela.window.setPlaybackActive(true)
+    return () => window.vela.window.setPlaybackActive(false)
+  }, [native])
   // Everything the Captions menu can pick (Torrentio's third-party tracks are already in the source).
   const subtitles = useMemo(() => [...(source?.subtitles ?? []), ...(source && !source.debrid ? p.thirdParty : [])], [source, p.thirdParty])
   const chooseCaption = (choice: Caption) => {

@@ -259,6 +259,10 @@ ipcMain.handle('subdl:status', () => subdlStatus())
   ipcMain.on('win:toggle-maximize', e => { const w = BrowserWindow.fromWebContents(e.sender); if (w) w.isMaximized() ? w.unmaximize() : w.maximize() })
   ipcMain.on('win:close', e => BrowserWindow.fromWebContents(e.sender)?.close())
   ipcMain.on('win:fullscreen', (e, on: boolean) => BrowserWindow.fromWebContents(e.sender)?.setFullScreen(on))
+  // Chromium slows a covered or background window's timers (to once a minute after a few minutes). hls.js loads
+  // segments on timers, so a video playing behind another window ran out of buffer and stopped. While a video is open
+  // the window runs at full speed; otherwise it's throttled as usual, so the home page costs nothing in the background.
+  ipcMain.on('win:playback', (e, on: unknown) => { if (!e.sender.isDestroyed()) e.sender.setBackgroundThrottling(on !== true) })
   ipcMain.handle('win:is-maximized', e => BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false)
   ipcMain.on('win:open-settings', () => openSettings())
   ipcMain.on('win:popup-menu', (e, x: number, y: number) => {

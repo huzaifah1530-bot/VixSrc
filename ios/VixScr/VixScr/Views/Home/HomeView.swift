@@ -191,7 +191,10 @@ struct HomeView: View {
         // animation context drives all card transitions. Two competing
         // .animation(value:) modifiers on the same container fight each
         // other and produce choppiness — one is always enough.
-        let animationAnchor = (viewModel.hero?.id ?? "") + (store.homeRecents.first?.id ?? "")
+        // Keyed on whether the card shows, not on the banner's title: keyed on the title, every slide change (and the
+        // banner's first appearance) ran the page's layout through this spring, and the banner wobbled into place.
+        let lastWatchedId = store.homeRecents.first?.id
+        let animationAnchor = (lastWatchedId ?? "") + (lastWatchedId != nil && lastWatchedId != viewModel.hero?.id ? "+card" : "")
 
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {

@@ -533,6 +533,9 @@ export interface VelaApi {
     toggleMaximize(): void
     close(): void
     setFullScreen(on: boolean): void
+    /** A video is open in the player: the window keeps its timers at full speed while it's covered or in the
+     *  background, so the player keeps loading (see main's `win:playback`). */
+    setPlaybackActive(on: boolean): void
     isMaximized(): Promise<boolean>
     openSettings(): void
     popupMenu(x: number, y: number): void
