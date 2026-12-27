@@ -7,7 +7,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build:web": "vite build",
     "sync": "npm run build:web && cap sync android",
-    "apk:debug": "npm run sync && cd native && gradlew assembleDebug"
+    "apk:debug": "npm run sync && cd native && gradlew assembleDebug",
+    "uitest": "playwright test -c uitest/playwright.config.ts",
+    "uitest:update": "playwright test -c uitest/playwright.config.ts --update-snapshots"
   },
   "dependencies": {
     "@capacitor/android": "9.2.1",
@@ -16,6 +18,7 @@
   },
   "devDependencies": {
     "@capacitor/cli": "9.2.1",
+    "@playwright/test": "1.66.1",
     "@vitejs/plugin-react": "6.1.2",
     "typescript": "7.0.2",
     "vite": "8.3.4"

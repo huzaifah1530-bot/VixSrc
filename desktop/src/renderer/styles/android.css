@@ -16,10 +16,15 @@ body.platform-android {
 /* A grey flash on every tap is the loudest "this is a website" tell. Controls show their own pressed state. */
 html:has(body.platform-android) { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
 
-body.platform-android .toolbar { padding-top: var(--inset-top); padding-right: calc(var(--s-3) + var(--inset-right)); }
+/* The desktop layout is drawn as on Windows with the caption buttons taken away. The `:not(.platform-win32)` copies the
+   specificity of the macOS and Linux rules in components.css, which also match Android and would otherwise win by
+   coming later. */
+body.platform-android .toolbar { padding-top: var(--inset-top); padding-right: calc(var(--s-2) + var(--inset-right)); }
 
 /* On macOS and Linux the sidebar leaves room for drawn window buttons; Android has none. */
-body.platform-android .sidebar { padding-top: var(--inset-top); padding-left: calc(var(--s-2) + var(--inset-left)); padding-bottom: calc(var(--s-3) + var(--inset-bottom)); }
+body.platform-android:not(.platform-win32) .sidebar { padding-top: var(--inset-top); padding-left: calc(var(--s-2) + var(--inset-left)); padding-bottom: calc(var(--s-3) + var(--inset-bottom)); }
 body.platform-android .sidebar-brand { height: 48px; }
 
 body.platform-android .content { padding-bottom: var(--inset-bottom); }
+/* Settings: the title sits on the left as on Windows; macOS centres it between its window buttons. */
+body.platform-android:not(.platform-win32) .prefs-bar { justify-content: flex-start; }

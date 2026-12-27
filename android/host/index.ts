@@ -1,9 +1,11 @@
-// window.vela for Android. Typed as VelaApi, so a call the desktop adds and Android lacks fails `npm run typecheck`.
+// window.vela for Android. Typed as the desktop preload's object (VelaApi plus `account`, which the renderer reaches
+// through a cast), so a call the desktop adds and Android lacks fails `npm run typecheck`.
 //
 // Phase 0 (PLAN-android.md): every call exists, and the ones with no Android implementation yet either answer
 // "nothing here" in the shape the renderer already handles (no Real-Debrid, no downloads, no link, play directly)
 // or reject with an error that names the call, so the renderer shows its normal error state with Copy details.
 import type { DebridStatus, SystemCaptionStyle, UpdateCheckResult, VelaApi } from '@shared/types'
+import type { AccountApi } from '@shared/account'
 import { tmdbRequest } from '../../desktop/src/core/tmdb'
 import { on } from './events'
 
@@ -18,8 +20,17 @@ const noCaptionStyle: SystemCaptionStyle = {
   backgroundColor: null, backgroundOpacity: null, windowColor: null, windowOpacity: null,
 }
 
-export function createAndroidHost(version: string): VelaApi {
+/** The same shape as `api` in desktop/src/preload/index.ts. */
+export type AndroidHost = VelaApi & { account: AccountApi }
+
+export function createAndroidHost(version: string): AndroidHost {
   return {
+    // Signed out, and every call answers as main/account.ts does when the server can't be reached, until account.ts
+    // moves to desktop/src/core (Phase 1).
+    account: {
+      status: async () => ({ username: null, accountKey: null }),
+      call: async () => ({ status: 503, data: { error: { code: 'unavailable' } } }),
+    },
     platform: 'android',
     version,
     tmdb: (path, params, credential) => tmdbRequest(path, params, credential),

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- The renderer's own CSP (desktop/src/renderer/index.html), so the harness can't pass something Electron blocks. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob: http://127.0.0.1:*; media-src 'self' https: http: blob: data:; connect-src 'self' https: http: wss: ws://localhost:* ws://127.0.0.1:*; font-src 'self' data:; worker-src 'self' blob:; frame-src https:"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Vela</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./harness.ts"></script>
+  </body>
+</html>

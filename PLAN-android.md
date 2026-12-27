@@ -61,11 +61,13 @@ android/                       Capacitor project (new)
       MainActivity.kt
       plugins/VelaHttp.kt      OkHttp requests with any headers, no CORS
       plugins/VelaSecure.kt    Android Keystore AES-GCM secrets
-      plugins/VelaIntercept.kt the WebView's request hook: stream headers, CORS, local files
+      media/                   VelaMedia: the 127.0.0.1 server and the one byte cache every reader
+                               uses (files, HLS proxy, /sub/ captions, Quick Resume, offline routes)
+      plugins/VelaIntercept.kt headers and CORS for the page's non-media requests
       plugins/VelaEmbed.kt     second WebView for embedded web players
-      plugins/VelaPlayer.kt    Media3 player for files the WebView can't play
-      plugins/VelaAudio.kt     decodes a file's sound to speech levels (subtitle auto-sync)
-      plugins/VelaDownloads.kt downloads, run as user-initiated data transfer jobs
+      plugins/VelaPlayer.kt    Media3 player on a VelaMedia data source, for files the WebView can't play
+      plugins/VelaAudio.kt     decodes a file's sound from VelaMedia to speech levels (auto-sync)
+      plugins/VelaDownloads.kt downloads, run as user-initiated data transfer jobs, sharing VelaMedia's bytes
       plugins/VelaLink.kt      NSD discovery and the TCP socket for the computer link
       plugins/VelaSystem.kt    insets, font scale, predictive back, orientation, immersive mode,
                                caption style, files, updates
@@ -119,11 +121,12 @@ Vela Tunnel can be an `http://` address on a home network, so the network securi
 | `openExternal` | Chrome Custom Tabs, `https://` only, as now. |
 | `captions.systemStyle / openSettings` | `CaptioningManager` / `Settings.ACTION_CAPTIONING_SETTINGS`. |
 | `tmdb`, `tvmaze`, `resolveStreams`, `torrentio.streams`, `anime.*`, `skip.*`, `subtitles.thirdParty`, `subdl.*`, `debrid.*`, `fetchText`, `checkServer` | `desktop/src/core` over `VelaHttp`. |
-| `torrentio.resolve / release` | The file's own link, played by the WebView or by `VelaPlayer` (Part 2). There is no remux. |
-| `setPlaybackHeaders`, `embed.*`, `on('embed-sniffed')` | Part 2. |
+| `torrentio.resolve / release` | Opens the file in `VelaMedia` and returns its `http://127.0.0.1` address, with the probe's track list and the engine to use (WebView or `VelaPlayer`). There is no remux (Part 2). |
+| `setPlaybackHeaders` | Hands the stream's headers to `VelaMedia`, which sends them upstream (Part 2). |
+| `embed.*`, `on('embed-sniffed')` | Part 2. |
 | `offline.*`, `on('offline-changed')` | Part 5. |
-| `resumeCache.*` | Part 5. Until then, `begin`, `beginFile` and `instant` return `null`, which `stores/player.ts` already treats as "play directly", and `list` returns nothing. |
-| `segments.available` | Returns `false`. `Player.tsx` then hides "Record a segment…" and `useRecordedSegments.ts` skips matching, the same as on a desktop without FFmpeg. See "Later". |
+| `resumeCache.*` | Part 5. `begin` and `beginFile` always return a `VelaMedia` address for other servers' streams, even with Quick Resume off (then nothing is kept at the end), so no reader goes to the host itself. Until Quick Resume lands, `instant` returns `null` and `list` returns nothing. |
+| `segments.*` | Phase 4. Until then `available` returns `false`, which hides "Record a segment…" as on a desktop without FFmpeg. |
 | `link.*`, `on('link')` | Part 6. |
 | `updater.*`, `on('update-…')` | Part 7. |
 | `on('open-tmdb-id' / 'open-party')`, `pendingParty` | Intent filters for `vela://` and `vixscr://`, delivered through `@capacitor/app`'s `appUrlOpen`. |
@@ -131,30 +134,73 @@ Vela Tunnel can be an `http://` address on a home network, so the network securi
 
 ## Part 2: Playback
 
-### HLS streams and plain files: the WebView, as on the desktop
+### Rule: each byte of a video comes over the network once
 
-The WebView has MSE, so `Player.tsx` keeps using hls.js for HLS and a plain `<video>` for files Chromium can play. Electron does two things for them in `network.ts`, and `VelaIntercept` does both from the WebView's `shouldInterceptRequest`:
+Every part of the app that reads a video reads it from one place on the phone: the player, the second player behind auto captions, the track probe, captions inside the file, the sound that auto-sync listens to, the segment reader and recorder, Quick Resume and downloads. None of them goes to Real-Debrid, the Vela Tunnel or a stream host by itself. This is the desktop's design ("download once, use locally" in `PLAN-desktop-overfetch.md`, built in `main/media/fileCache.ts`), and Android copies it, numbers included. The research behind this section is in `.research/media-pipeline.md`.
 
-1. Adds the stream's `Referer` / `Origin` / `User-Agent` (from `setPlaybackHeaders`) to the page's media and XHR requests.
-2. Replaces the `Access-Control-*` response headers with `Access-Control-Allow-Origin: *`.
+An earlier draft of this plan let the WebView and Media3 each play the link, proxied every request through OkHttp in `VelaIntercept`, and had `VelaAudio` open the file a third time. That would have downloaded the same film up to three times. It is replaced by the design below.
 
-For requests to the current stream's hosts, the plugin makes the request itself with OkHttp, passes `Range` through, and returns a `WebResourceResponse` with the real status and the rewritten headers. The body is streamed, never buffered. All of these are GETs, so the missing request body in `shouldInterceptRequest` doesn't matter.
+The existing apps have a few places where they fetch the same bytes twice (listed in the research, section 4.3: the desktop's hidden captions player and segment reader on other servers with Quick Resume off; iOS's segment reader on other servers' HLS, which picks the lowest variant; iOS's scanner and recorder under mpv; iOS's empty `RangeReader` after a reload). Android doesn't copy those.
 
-The System WebView adds `X-Requested-With: com.vela.app` to requests, which some hosts block. `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())` from `androidx.webkit` turns it off.
+### `VelaMedia`: one local server and one byte cache
+
+`VelaMedia` is a Kotlin port of `main/media/fileCache.ts`, the parts of `main/media/remux.ts` that serve subtitles, `main/resumeCache/*` and the offline server. It is one HTTP server on `127.0.0.1` with one byte cache under it.
+
+**Server.** A socket bound to the loopback address on a random port, with a random 18-byte secret as the first path segment. It refuses any `Host` other than `127.0.0.1:<port>`, answers only `GET`, `HEAD` and `OPTIONS`, and sends the same `Access-Control-Allow-Origin`, `Access-Control-Expose-Headers` (hls.js needs `Content-Range` and `Content-Length`) and `Cache-Control: no-store` as the desktop. If Android stops the process, the server starts again on the next request from the page and the player is given the new address, as iOS's `LocalHLSServer.start` does.
+
+**Routes.** The same paths as the desktop, so `stores/player.ts` and `Player.tsx` don't change:
+
+| Path | Serves |
+| --- | --- |
+| `/<secret>/f/<id>/<name>?for=<purpose>` | Byte ranges of a file. Purposes as on desktop: `play`, `probe`, `keyframes`, `sub`, `sync`, `scan`, `resume`. |
+| `/<secret>/sub/<id>.vtt?at=&ahead=&behind=&paused=1` | Captions from inside the file as WebVTT, with `NOTE vela-incomplete` while more is coming. |
+| `/<secret>/<id>/m.m3u8`, `v0-s12.ts`, … | Other servers' HLS through Quick Resume, names from `shared/resumeHls.ts`. |
+| `/<secret>/f/<id>/video.<ext>` | Other servers' plain files through Quick Resume. |
+| `/<secret>/v/…`, `/c/…`, `/a/…`, `/h/…`, `/s/…` | Downloaded files, captions, artwork and streams, as the desktop's offline server. |
+
+Subtitle addresses have to start with `http://127.0.0.1:`. Only then does `Player.tsx` (line 408) add `?at=&ahead=&behind=&paused=1` and keep asking while the file says it is incomplete. So downloaded captions are served here too, not under `https://localhost`.
+
+**Cache.** The same numbers as `fileCache.ts`, checked by porting its `test:cache` cases to Kotlin unit tests:
+
+- Files are known by `<infoHash>|<file name>`, not by link. Real-Debrid and the tunnel give a new link on every resolve; the blocks already fetched stay usable. A different size under the same name starts the file again.
+- 256 KiB blocks, kept in 64 MiB pack files in the app's cache folder and in a 16 MiB memory cache. The last block of a file is shorter and is only accepted as the last block.
+- Requests to the network always have an end (`bytes=a-b`), between 2 and 16 MiB. Each reader's read-ahead grows from 1 to 8 MiB, with at most 4 read-ahead requests per reader and 8 in total. A block that is already being fetched is waited for, never fetched again; a block being written to disk is served from memory.
+- A request that stalls for 10 s is retried, three tries in all. A reader that waits 30 s gets an error. A dead link (401, 403, 404, 410) answers `502`, not a cut-off body, so Media3 and the WebView report an error instead of a short file.
+- Every request upstream sends `Accept-Encoding: identity`, because OkHttp otherwise asks for gzip, which breaks byte ranges. `X-Vela-Purpose` and `X-Vela-Device` go to the tunnel only, never to Real-Debrid.
+- Eviction keeps the first and last pack of every open file and anything being read or waited on, and drops other files first, then the packs farthest from the viewer. The desktop's limits (16 GiB, keep 5 GiB free) are too large for many phones. Android's are set from the phone's free space, and a nearly full phone stops the cache growing instead of throwing away blocks the player still needs. The values are open question 8.
+- `CacheStats` (`fetchedBytes`, `refetchedBytes`, bytes served per purpose) is ported and written to the media log when a file closes. On a test device, `refetchedBytes` must be 0 and `fetchedBytes` must not exceed the file's size after a normal watch.
+
+**Headers for other servers.** The desktop's `network.ts` adds the stream's `Referer`, `Origin` and `User-Agent` (from `setPlaybackHeaders`) and rewrites CORS. On Android, the requests that carry media go through `VelaMedia`, so it adds those headers itself. `VelaIntercept` remains only for the page's own non-media requests that need them (subtitle sites, embed pages). `X-Requested-With` is turned off with `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())`.
+
+**To check in Phase 1, on the System WebView:** that a page at `https://localhost` can load `http://127.0.0.1` media and `fetch` it from hls.js (Chromium treats loopback as trustworthy, but Android's mixed-content mode and Local Network Access have to be tested), with a network security config entry allowing cleartext to `127.0.0.1`.
+
+### Who reads the cache
+
+| Reader | How |
+| --- | --- |
+| WebView `<video>`, files it can play | `…/f/<id>/<name>?for=play`. The WebView's open-ended `bytes=N-` requests become bounded requests upstream. |
+| WebView hls.js, other servers' HLS | Always through the `…/<id>/m.m3u8` proxy, also with Quick Resume off (then nothing is kept when the video closes). The auto-captions player and the segment reader ask for the same segment names, so they share them. |
+| Media3, files the WebView can't play | A Kotlin `DataSource` that reads the cache in process (`open` places a reader at the position, `read` takes blocks). Media3's `SimpleCache` is not used, because it would be a second copy. |
+| Track probe | `MediaExtractor` or Media3's extractors over the cache, in place of ffprobe. The WebView-or-Media3 choice is made from what this probe finds and from codec support measured on Android, not from the desktop's `CHROMIUM_AUDIO` / `CHROMIUM_VIDEO` lists. |
+| Captions inside the file, WebView playback | A port of `DirectSubtitle`: reads 150 s stretches from 5 s before the viewer, the next one when within 60 s, at most two at once and none while paused. Media3's `MatroskaExtractor` with only the text track selected reads them from the cache. Served at `/sub/`. |
+| Captions inside the file, Media3 playback | Taken from the player's own text output and served at `/sub/` (as iOS's `RemuxCueStore`), so there is no extra read. |
+| Auto-sync sound (`VelaAudio`) | `MediaExtractor` with a `MediaDataSource` over the cache. Decoded with `MediaCodec`, mixed down as on the desktop (the centre channel for surround, otherwise half of left plus right), resampled to 8 kHz, filtered to 200–3400 Hz as in `SpeechLevels.swift`, levels every 10 ms. It reads 60 s windows already buffered, and windows ahead only while 30 s or more is buffered, stopping below 10 s (`HEALTHY_AHEAD`, `LOW_AHEAD` in `sync.ts`). `align.ts` runs unchanged in the page. |
+| Auto captions | The hidden second player reads the same local address as the main one. |
+| Segment reader and recorder | `?for=scan` from the cache, or the HLS proxy's segments. |
+| Quick Resume | Part 5. |
+| Downloads | Part 5. |
+
+Readers other than the player don't move the viewer's position. Only `play` requests (and Media3's reads) past the first 1 MiB do, as on the desktop, because Quick Resume decides what to keep from that position.
 
 ### Real-Debrid files the WebView can't play: Media3
 
-The desktop plays Dolby, DTS and wrong-first-audio-track files by remuxing them with FFmpeg into a local HLS stream (`main/media/remux.ts`). That can't come across: FFmpegKit, the usual way to get FFmpeg on Android, has been retired.
+The desktop plays Dolby, DTS and wrong-first-audio-track files by remuxing them with FFmpeg into a local HLS stream (`main/media/remux.ts`). FFmpegKit, the usual way to get FFmpeg on Android, has been retired, so that can't come across.
 
-Android doesn't need the remux. Media3 ExoPlayer (stable 1.11.2, 21 December 2026, [release notes](https://developer.android.com/jetpack/androidx/releases/media3)) plays MKV and MP4 from the Real-Debrid or Vela Tunnel link with range requests, and can pick any audio track. AC-3 and E-AC-3 decode on most devices. DTS and TrueHD need the FFmpeg audio decoder extension. Jellyfin publishes it prebuilt as `org.jellyfin.media3:media3-ffmpeg-decoder`, but its latest is 1.9.0+1 and it must match the Media3 version. So either Media3 is pinned to 1.9.x, or CI builds the extension against current Media3 with the NDK. Decided in Phase 4.
+Android doesn't need the remux. Media3 ExoPlayer (stable 1.11.2, 21 December 2026, [release notes](https://developer.android.com/jetpack/androidx/releases/media3)) plays MKV and MP4 through the `VelaMedia` data source and can pick any audio track. AC-3 and E-AC-3 decode on most devices. DTS and TrueHD need the FFmpeg audio decoder extension. Jellyfin publishes it prebuilt as `org.jellyfin.media3:media3-ffmpeg-decoder`, but its latest is 1.9.0+1 and it must match the Media3 version. So either Media3 is pinned to 1.9.x, or CI builds the extension against current Media3 with the NDK (open question 5).
 
-To keep Vela's own controls (desktop look on big screens, iOS look on phones), Media3 draws into a `SurfaceView` behind the WebView, and the WebView is transparent over the video. This is how `@capacitor/google-maps` places a native map under web content. In the renderer, a `NativeVideo` class gives `Player.tsx` the parts of `HTMLVideoElement` it uses (`currentTime`, `duration`, `paused`, `play()`, `pause()`, `playbackRate`, `volume`, `buffered`, audio and text track lists, and the `timeupdate` / `waiting` / `playing` / `ended` / `error` / `loadedmetadata` events), backed by `VelaPlayer`. A `ResizeObserver` sends the video's rectangle to the plugin.
+To keep Vela's own controls, Media3 draws into a `SurfaceView` behind the WebView, and the WebView is transparent over the video, as `@capacitor/google-maps` places a map under web content. In the renderer, a `NativeVideo` class gives `Player.tsx` the parts of `HTMLVideoElement` it uses (`currentTime`, `duration`, `paused`, `play()`, `pause()`, `playbackRate`, `volume`, `buffered`, audio and text track lists, and the `timeupdate`, `waiting`, `playing`, `ended`, `error` and `loadedmetadata` events), backed by `VelaPlayer`. A `ResizeObserver` sends the video's rectangle to the plugin.
 
-`Player.tsx` picks the engine the way it now picks between direct play and remux: the file's codecs decide. The WebView stays the engine for everything it can play, because auto captions (an `AudioWorklet` on the `<video>`) and the segment tools read from it.
-
-### Subtitle auto-sync
-
-Desktop's `subtitles/sync.ts` runs FFmpeg to measure where speech is, then `align.ts` lines the captions up with it. On Android, `VelaAudio` decodes the file's sound with `MediaExtractor` and `MediaCodec` and returns the same speech levels, the way iOS's `Services/Subtitles/SpeechLevels.swift` does. `align.ts` runs unchanged in the page. `test:subsync` vectors check that Android's levels give the same offsets as the desktop's. DTS and TrueHD files wait for the FFmpeg extension (above).
+`Player.tsx` picks the engine as it now picks between direct play and remux: the file's codecs decide. The WebView stays the engine for everything it can play.
 
 ### Embedded web players (the `<webview>` fallback)
 
@@ -302,7 +348,7 @@ Phase 1 adds a section to `DESIGN.md`:
 
 ## Part 5: Downloads and Quick Resume
 
-Both keep video on the device and play it back through the WebView or Media3.
+Both keep video on the device. Both are part of `VelaMedia` (Part 2) and are served by its local server.
 
 ### Downloads
 
@@ -312,12 +358,21 @@ A download has to carry on with the app closed, and the WebView's JavaScript sto
 
 - Each download runs as a user-initiated data transfer job (Android 14 and newer), which Android made for long downloads the user starts. It shows a notification with progress, pause and cancel, and isn't held to the six-hour daily limit that Android 15 puts on `dataSync` foreground services ([UIDT](https://developer.android.com/develop/background-work/background-tasks/uidt), [FGS timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout)). Android 8 to 13 use WorkManager's foreground worker instead.
 - Wi-Fi, mobile data and offline rules from `PLAN-offline-downloads.md` map to the job's network constraints.
-- Files go in the app's own storage. Playback: `VelaIntercept` serves them to the WebView under `https://localhost/_vela/offline/…` with range support, so there is no local port for other apps to reach and no mixed content. Media3 reads them directly.
+- Files go in the app's own storage and are played through `VelaMedia`'s offline routes, never the network. Captions are served there too, so the renderer treats them as local (Part 2). Sync marks the progress `local: true`, as on desktop.
 - `offline-changed` fires from the plugin's progress events.
+- Through a tunnel, a download uses its own `?dl=1` link and needs `hello.allowDownloads`, as on desktop (`checkTunnel`). A stream link is never used for a download or the other way round.
+
+**Sharing bytes with playback.** Neither the desktop nor iOS does this: a download fetches the whole file again even if it was just watched. On Android, a download of a file the byte cache or Quick Resume already holds (same `<infoHash>|<file name>`) copies those bytes first and fetches only the gaps, and a film being downloaded plays from the finished pieces. The downloader records which 8 MB pieces it has, which makes both directions simple. Only bytes are shared, never links. This is new behaviour, so it is open question 9.
 
 ### Quick Resume
 
-Desktop keeps what the player had buffered through a local cache server (`main/resumeCache/*`, about 1,900 lines). Android does the same inside `VelaIntercept`: requests for the current stream's segments or byte ranges are answered from the saved copy when it has them, and fetched and stored when it doesn't. `resumeCache.instant` plays the saved copy at once, before the stream is found, as on desktop and iOS. Media3 gets the same through a `CacheDataSource` over the same store. This comes after downloads because it reuses their file store and serving.
+A port of `main/resumeCache/*` (about 1,900 lines) inside `VelaMedia`, in the desktop's file format (`format`, `extra` with the track plan and keyframes, epoch-millisecond dates). No other platform reads these files.
+
+- **Fresh play:** player → byte cache → Quick Resume session → link. The session records what the byte cache fetches, and `held()` copies blocks the cache already had into it.
+- **Instant start:** player → Quick Resume session (saved bytes) → byte cache → link. `resumeCache.instant` plays the saved copy at once, before the stream is found, as on desktop and iOS. The saved `extra` means no probe is needed.
+- **Side readers** (`?for=` anything but `play`) never count as the viewer's position, so the session keeps the right bytes.
+- **Other servers' HLS:** a port of `hlsSession.ts` with `shared/resumeHls.ts` naming (checked against the same vectors) and `manifest.json`, deduplicating segments being fetched by name.
+- Media3 reads the same chain through its `VelaMedia` data source. There is one store and one code path.
 
 ## Part 6: Computer link, watch party, Vela account
 
@@ -340,15 +395,17 @@ Each phase ends with something that can be installed and checked on a real devic
 | Phase | Work | Done when |
 | --- | --- | --- |
 | 0. Shell | `android/` project, fixed origin, web build target and `__VELA_TARGET__`, `window.vela` host with stubs, splash, edge to edge, CI building a debug APK | The APK opens to the desktop UI on a tablet emulator with no white flash. The Electron build and its tests are unchanged. |
-| 1. Desktop layout works on Android | `desktop/src/core` move, `VelaHttp`, `VelaSecure`, TMDB, TVmaze, resolvers, Real-Debrid and Vela Tunnel, anime, skip times, captions, account, backups, deep links, settings overlay, header and CORS injection, the 600 to 959 px rules, touch rules, Selawik, the `DESIGN.md` Android section | On a 1920 × 1080 emulator and a tablet: browse, search, play a VixSrc stream and an AAC Real-Debrid file, sign in, export and import a backup, all by touch. Desktop-layout screenshots match Electron's. |
+| 1. Desktop layout works on Android | `desktop/src/core` move, `VelaHttp`, `VelaSecure`, TMDB, TVmaze, resolvers, Real-Debrid and Vela Tunnel, anime, skip times, captions, account, backups, deep links, settings overlay, `VelaMedia` server and byte cache with `CacheStats` and the HLS proxy, the 600 to 959 px rules, touch rules, Selawik, the `DESIGN.md` Android section | On a 1920 × 1080 emulator and a tablet: browse, search, play a VixSrc stream and an AAC Real-Debrid file through `VelaMedia`, sign in, export and import a backup, all by touch. After a full watch with seeks, `refetchedBytes` is 0 and `fetchedBytes` is at most the file's size. Desktop-layout screenshots match Electron's. |
 | 2. Phone shell | Ionic-or-own spike, `useLayout`, tab bar, stacks, Home and search, title sheet, Favourites, Anime, Settings, mini player, party dock, errors, status pill, back handling | Every screen in the table above has a side-by-side screenshot with the iOS app, reviewed and accepted. Resizing an emulator window across 600 dp switches layouts and keeps the page. |
 | 3. Phone player | iOS-style controls, landscape fullscreen, PiP, `MediaSession`, background playback, source picker, captions, skip | A full episode on a phone works, including lock-screen controls and PiP. |
-| 4. Native engine, embeds, auto-sync | `VelaPlayer` (Media3 and the FFmpeg audio decoder), `NativeVideo`, `VelaEmbed` with sniffer and blocklist, `VelaAudio` for subtitle auto-sync | A DTS MKV and an E-AC-3 file play with sound and seek. An embed-only title plays and its stream is sniffed into the Vela player. Third-party captions line up as on desktop. |
-| 5. Downloads and Quick Resume | `VelaDownloads` (UIDT, WorkManager fallback), offline serving, Downloads screens in both layouts, Quick Resume in `VelaIntercept` and Media3 | A file and a stream download finish with the app closed and play in airplane mode. A second start of a watched episode plays at once. |
+| 4. Native engine, embeds, captions, auto-sync, segments | `VelaPlayer` (Media3 and the FFmpeg audio decoder) on the `VelaMedia` data source, `NativeVideo`, `VelaEmbed` with sniffer and blocklist, captions inside files (`DirectSubtitle` port and Media3 cues at `/sub/`), `VelaAudio` for auto-sync, auto captions, segment reader and recorder | A DTS MKV and an E-AC-3 file play with sound and seek. An embed-only title plays and its stream is sniffed into the Vela player. Third-party captions line up as on desktop (`test:subsync` vectors give the same offsets). Captions inside an MKV show in both engines. Auto captions and segments work. `CacheStats` shows no extra bytes from any of them. |
+| 5. Downloads and Quick Resume | `VelaDownloads` (UIDT, WorkManager fallback), offline routes, Downloads screens in both layouts, Quick Resume in `VelaMedia` (files and HLS) | A file and a stream download finish with the app closed and play in airplane mode. A second start of a watched episode plays at once. |
 | 6. Link and party | `VelaLink`, protocol port, QR, remote control, party links | An Android phone pairs with the desktop app, controls it and syncs data. A party link opens and stays in sync. |
 | 7. Updates and release readiness | In-app updater, release signing, low-end device pass (Performance mode by default where needed), developer verification done | Updating from one CI-built APK to the next keeps all data. |
 
-**Later, not in the first APK:** auto captions on the phone (transformers.js only gets WASM in the WebView, which is too slow on phones; a native Whisper is the likely route), the segment reader and recorder (port iOS's `HLSStreamReader` and `MPEGTSDemuxer`, or decode with Media3 / `MediaCodec`), keeping one `<video>` across layout switches, and Android TV.
+**Auto captions and segments are in Phase 4, not "later".** The desktop runs Whisper with transformers.js, which only gets WASM in the Android WebView and is too slow on phones. iOS uses Apple's own recognizer (`AutoCaptionEngine.swift`, `LongFormTranscriber.swift`). Android's equivalent, the on-device `SpeechRecognizer` fed audio through `EXTRA_AUDIO_SOURCE` (Android 13 and newer), isn't on every phone and its quality varies. So Phase 4 starts with a comparison on the same three episodes: whisper.cpp with the desktop's model (same text as desktop) against the on-device recognizer. Either way the sound comes from `VelaAudio` over the byte cache. The segment reader and recorder read the cache (`?for=scan`) or the HLS proxy's segments and decode with `MediaCodec`, in place of the desktop's FFmpeg.
+
+**Later, not in the first APK:** keeping one `<video>` across layout switches, and Android TV.
 
 ## Testing
 
@@ -359,7 +416,8 @@ Each phase ends with something that can be installed and checked on a real devic
 - **Touch.** Playwright with `hasTouch` and `isMobile` for taps, long presses and swipes, then a pass on real hardware each phase, since hover, tap delay, insets and the keyboard don't behave the same in emulation.
 - **Host contract.** The Android host is typed as `VelaApi`, so a missing call fails `tsc`. A small test calls every method against fake plugins.
 - **Core logic.** The existing `desktop/scripts/*-test.ts` run against `desktop/src/core`, in both CI workflows.
-- **Kotlin.** Unit tests for header and CORS rewriting, range serving of local files, the downloader's piece and retry rules (with the desktop's `test:offline` cases as vectors), the Keystore wrapper and the version code. One instrumented test that plays a short local HLS stream through the interception path.
+- **Kotlin.** Unit tests for `VelaMedia` with the desktop's `test:cache` cases ported (bounded runs, in-flight dedupe, the short last block, stalls and retries, dead links answering 502, eviction, a new link for the same file reusing blocks), the Quick Resume chain with the `shared/resumeHls.ts` vectors, the downloader's piece and retry rules (the desktop's `test:offline` cases), the Keystore wrapper and the version code. One instrumented test plays a short HLS stream and a file through `VelaMedia` in the WebView and in Media3.
+- **Downloaded once.** A device test watches a file with seeks, captions from the file, auto-sync and a segment scan, then reads `CacheStats`: `refetchedBytes` 0, `fetchedBytes` no more than the file's size. The same for an HLS stream, by segment.
 - **Devices.** Pixel 8 (phone), Pixel Tablet, a resizable emulator, a foldable emulator, and one low-end Android 10 phone for performance.
 
 ## Open questions
@@ -371,3 +429,5 @@ Each phase ends with something that can be installed and checked on a real devic
 5. Media3: pin to the Jellyfin decoder's 1.9.x, or build the FFmpeg extension against current Media3 in CI?
 6. What does the computer call an Android phone (Part 4)?
 7. Android TV: not planned. It would need D-pad focus handling in the desktop layout.
+8. Byte cache size on phones (Part 2). Proposed: up to 4 GiB, and stop growing when less than 2 GiB or 10% of storage is free, whichever is larger.
+9. Downloads sharing bytes with playback (Part 5). New behaviour neither existing app has, but it follows "never more data than the video itself". Proposed: yes.

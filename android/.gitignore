@@ -20,3 +20,7 @@ native/capacitor-cordova-android-plugins/
 *.keystore
 # Local emulator screenshots
 .shots/
+# Screenshot harness: saved screens, run output and cached TMDB artwork are per machine (fonts differ)
+uitest/.screens/
+uitest/.results/
+uitest/.cache/
