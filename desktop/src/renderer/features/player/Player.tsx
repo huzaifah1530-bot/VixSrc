@@ -9,7 +9,8 @@ import { Icon } from '@/components/Icon'
 import { NOT_CACHED, recordProgress, sourcePending, usePlayer } from '@/stores/player'
 import { useSettings } from '@/stores/settings'
 import { serverLabel, shownServerIndices, useDebridLink } from '@/stores/debridLink'
-import { captionAt, parseVtt, syncState, type Cue, type SubtitleSync } from '@/lib/vtt'
+import { captionAt, parseVtt, syncEta, syncState, type Cue, type SubtitleSync } from '@/lib/vtt'
+import { SyncNotice } from './SyncNotice'
 import { cx, formatTime, sourceName } from '@/lib/format'
 import { imageUrl } from '@/lib/tmdb'
 import { registerPlayer } from '@/lib/remote'
@@ -186,6 +187,8 @@ export function Player() {
   const [cues, setCues] = useState<Cue[]>([])
   // Third-party captions on a Torrentio file are lined up with it by main: how, or 'pending' while it listens.
   const [autoSync, setAutoSync] = useState<SubtitleSync | 'pending' | 'unsure' | null>(null)
+  /** While it listens: about how long until it's done (see SyncNotice). */
+  const [autoSyncEta, setAutoSyncEta] = useState<{ seconds: number; waits: boolean } | null>(null)
   const [hlsTracks, setHlsTracks] = useState<string[]>([])
   const [hlsCaption, setHlsCaption] = useState<string | null>(null)
   const [genCues, setGenCues] = useState<Cue[]>([])
@@ -394,6 +397,7 @@ export function Player() {
   useEffect(() => {
     setCues([])
     setAutoSync(null)
+    setAutoSyncEta(null)
     if (hls.current) hls.current.subtitleTrack = caption.kind === 'hls' ? caption.index : -1
     // Cues still load with display off ("hidden" mode); Vela draws them.
     if (hls.current) hls.current.subtitleDisplay = false
@@ -424,7 +428,7 @@ export function Player() {
         // Asked again every few seconds: only a changed file is parsed again.
         if (t !== last) { last = t; setCues(parseVtt(t)) }
         const incomplete = local && t.includes('NOTE vela-incomplete')
-        if (local && track.origin === 'third-party') setAutoSync(syncState(t))
+        if (local && track.origin === 'third-party') { setAutoSync(syncState(t)); setAutoSyncEta(syncEta(t)) }
         if (incomplete) timer = setTimeout(load, 3000)
       }).catch(() => { if (live && local) timer = setTimeout(load, 5000) })
     }
@@ -1098,6 +1102,7 @@ export function Player() {
       {partyStatus === 'reconnecting' && <div className="party-banner glass-strong" role="status">Reconnecting to the watch party…</div>}
       {captionStatus && <div className="caption-status glass-strong" role="status">{captionStatus}</div>}
       {fastBadge && <div className="fast-badge glass-strong">2× <Icon name="next" size={12} fill /></div>}
+      <SyncNotice state={autoSync} eta={autoSyncEta} playing={playing} lower={!!fastBadge || !!slow} />
       {slow && <div className={cx('resume-warning glass-strong', fastBadge && 'is-lower', slow.leaving && 'is-leaving')} role="status"><Icon name="info" size={14} />{slow.text}</div>}
       {(['left', 'right'] as const).map(side => skipFx[side] && (
         <SkipIndicator key={side} side={side} fx={skipFx[side]!}

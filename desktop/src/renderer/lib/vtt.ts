@@ -59,7 +59,14 @@ export function subtitleSync(text: string): SubtitleSync | null {
 
 /** Where main's timing of a third-party track stands: lined up, still listening, or nothing matched. */
 export function syncState(text: string): SubtitleSync | 'pending' | 'unsure' | null {
-  return subtitleSync(text) ?? (/^NOTE vela-sync-pending$/m.test(text) ? 'pending' : /^NOTE vela-sync-unsure$/m.test(text) ? 'unsure' : null)
+  return subtitleSync(text) ?? (/^NOTE vela-sync-pending(?: .*)?$/m.test(text) ? 'pending' : /^NOTE vela-sync-unsure$/m.test(text) ? 'unsure' : null)
+}
+
+/** While main is still listening: about how many seconds until the track is synced, and whether that needs playback
+ *  to get further (so a paused player can't say). Null when main gave no estimate. */
+export function syncEta(text: string): { seconds: number; waits: boolean } | null {
+  const m = /^NOTE vela-sync-pending eta=(\d+)( wait)?$/m.exec(text)
+  return m ? { seconds: Number(m[1]), waits: !!m[2] } : null
 }
 
 /** Text for every cue active at `t` (overlapping signs + dialogue render together). */

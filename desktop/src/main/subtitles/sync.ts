@@ -192,6 +192,29 @@ class FileReference {
   /** The player has this much buffered: whether minutes it hasn't downloaded may be read. */
   get fast() { return !!this.source.local || this.view.ahead >= HEALTHY_AHEAD }
 
+  /** How long the last minutes took to read (ms), for the time estimate. */
+  private readMs: number | null = null
+
+  /**
+   * About how many seconds until the minutes from `starts` are heard, for the notice in the player. They're read one
+   * at a time, each about as long as the last ones took; one that can only be read once the player has it (a slow
+   * connection) waits for that too (`waits`: it needs playback, so a paused player can't say).
+   */
+  eta(starts: number[]): { seconds: number; waits: boolean } {
+    const each = (this.readMs ?? 6000) / 1000
+    let seconds = 0
+    let waits = false
+    for (const s of starts) {
+      if (this.ownWindow(s)) continue
+      seconds += each
+      if (!this.buffered(s) && !this.fast) {
+        waits = true
+        seconds = Math.max(seconds, s + WINDOW_SECONDS - (this.view.at + this.view.ahead) + each)
+      }
+    }
+    return { seconds: seconds + 1, waits }
+  }
+
   /** Whether the player has already downloaded all of the window from `start` (so reading it is free). */
   buffered(start: number) {
     if (this.source.local) return true
@@ -258,6 +281,8 @@ class FileReference {
         if (this.ahead === running) this.ahead = null
         if (this.disposed) { resolve(null); return }
         if (running?.stopped) { resolve('deferred'); return }
+        const took = Date.now() - began
+        if (code === 0) this.readMs = this.readMs === null ? took : this.readMs * 0.5 + took * 0.5
         resolve(this.speech(start, Buffer.concat(chunks), code, stderr, Date.now() - began, free))
       }
       proc.on('close', done)
@@ -428,7 +453,10 @@ export function trackSync(source: SyncSource, name: string): (raw: string, view:
       const via = a.windows.every(s => heard.get(s)?.kind === 'subtitles') ? 'subtitles' : 'speech'
       notes = [`${SYNC_NOTE} scale=${a.scale.toFixed(6)} offset=${a.offset.toFixed(3)} via=${via} parts=${anchors.length} speed=${a.label}`]
     } else {
-      notes = [listening ? SYNC_PENDING : SYNC_UNSURE]
+      // While listening, about how long it will take (`eta=` seconds; `wait`: it needs playback to get further).
+      const left = current?.filter(s => !heard.has(s)) ?? []
+      const eta = left.length ? ref!.eta(left) : null
+      notes = [listening ? `${SYNC_PENDING}${eta ? ` eta=${Math.round(eta.seconds)}${eta.waits ? ' wait' : ''}` : ''}` : SYNC_UNSURE]
     }
     const key = `${anchors.map(x => `${x.scale}/${x.offset}/${x.windows.join(',')}`).join(';')}|${notes.join()}`
     if (rendered?.key !== key) rendered = { key, text: retimed(cues, anchors, notes, false) }
