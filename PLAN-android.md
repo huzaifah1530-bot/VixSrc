@@ -167,7 +167,7 @@ Subtitle addresses have to start with `http://127.0.0.1:`. Only then does `Playe
 - Requests to the network always have an end (`bytes=a-b`), between 2 and 16 MiB. Each reader's read-ahead grows from 1 to 8 MiB, with at most 4 read-ahead requests per reader and 8 in total. A block that is already being fetched is waited for, never fetched again; a block being written to disk is served from memory.
 - A request that stalls for 10 s is retried, three tries in all. A reader that waits 30 s gets an error. A dead link (401, 403, 404, 410) answers `502`, not a cut-off body, so Media3 and the WebView report an error instead of a short file.
 - Every request upstream sends `Accept-Encoding: identity`, because OkHttp otherwise asks for gzip, which breaks byte ranges. `X-Vela-Purpose` and `X-Vela-Device` go to the tunnel only, never to Real-Debrid.
-- Eviction keeps the first and last pack of every open file and anything being read or waited on, and drops other files first, then the packs farthest from the viewer. The desktop's limits (16 GiB, keep 5 GiB free) are too large for many phones. Android's are set from the phone's free space, and a nearly full phone stops the cache growing instead of throwing away blocks the player still needs. The values are open question 8.
+- Eviction keeps the first and last pack of every open file and anything being read or waited on, and drops other files first, then the packs farthest from the viewer. The limits are the desktop's, unchanged: at most 16 GiB on disk, and 5 GiB of the phone's storage always left free. Below that the cache keeps blocks in memory only and stops growing, which is how the iPhone app always works (a 48 MiB in-memory `RangeReader`). It never throws away blocks the player still needs to make room.
 - `CacheStats` (`fetchedBytes`, `refetchedBytes`, bytes served per purpose) is ported and written to the media log when a file closes. On a test device, `refetchedBytes` must be 0 and `fetchedBytes` must not exceed the file's size after a normal watch.
 
 **Headers for other servers.** The desktop's `network.ts` adds the stream's `Referer`, `Origin` and `User-Agent` (from `setPlaybackHeaders`) and rewrites CORS. On Android, the requests that carry media go through `VelaMedia`, so it adds those headers itself. `VelaIntercept` remains only for the page's own non-media requests that need them (subtitle sites, embed pages). `X-Requested-With` is turned off with `WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())`.
@@ -196,7 +196,7 @@ Readers other than the player don't move the viewer's position. Only `play` requ
 
 The desktop plays Dolby, DTS and wrong-first-audio-track files by remuxing them with FFmpeg into a local HLS stream (`main/media/remux.ts`). FFmpegKit, the usual way to get FFmpeg on Android, has been retired, so that can't come across.
 
-Android doesn't need the remux. Media3 ExoPlayer (stable 1.11.2, 21 December 2026, [release notes](https://developer.android.com/jetpack/androidx/releases/media3)) plays MKV and MP4 through the `VelaMedia` data source and can pick any audio track. AC-3 and E-AC-3 decode on most devices. DTS and TrueHD need the FFmpeg audio decoder extension. Jellyfin publishes it prebuilt as `org.jellyfin.media3:media3-ffmpeg-decoder`, but its latest is 1.9.0+1 and it must match the Media3 version. So either Media3 is pinned to 1.9.x, or CI builds the extension against current Media3 with the NDK (open question 5).
+Android doesn't need the remux. Media3 ExoPlayer (stable 1.11.2, 21 December 2026, [release notes](https://developer.android.com/jetpack/androidx/releases/media3)) plays MKV and MP4 through the `VelaMedia` data source and can pick any audio track. AC-3 and E-AC-3 decode on most devices. DTS and TrueHD need the FFmpeg audio decoder extension. Jellyfin publishes it prebuilt as `org.jellyfin.media3:media3-ffmpeg-decoder`, but its latest is 1.9.0+1 and it must match the Media3 version. So either Media3 is pinned to 1.9.x, or CI builds the extension against current Media3 with the NDK. CI builds it, so Media3 stays current.
 
 To keep Vela's own controls, Media3 draws into a `SurfaceView` behind the WebView, and the WebView is transparent over the video, as `@capacitor/google-maps` places a map under web content. In the renderer, a `NativeVideo` class gives `Player.tsx` the parts of `HTMLVideoElement` it uses (`currentTime`, `duration`, `paused`, `play()`, `pause()`, `playbackRate`, `volume`, `buffered`, audio and text track lists, and the `timeupdate`, `waiting`, `playing`, `ended`, `error` and `loadedmetadata` events), backed by `VelaPlayer`. A `ResizeObserver` sends the video's rectangle to the plugin.
 
@@ -344,7 +344,7 @@ Phase 1 adds a section to `DESIGN.md`:
 
 - **Desktop layout on Android** follows section 3 (desktop visual system) with Selawik for Segoe UI and no window chrome. Touch rules from Part 3.
 - **Phone layout** follows section 4 (iOS visual system), with `VixTheme`'s values copied into CSS tokens (`styles/phone/tokens.css`), Inter for SF Pro, and the drawn symbols for SF Symbols.
-- **Terminology.** `DESIGN.md` calls the phone "iPhone" on the computer's side and bans "Phone". An Android phone paired with the computer needs a word. Proposed: the computer names each device by its kind ("iPhone", "Android phone"). This is open question 6.
+- **Terminology.** The computer's side calls a linked device "iPhone" (`main/link/server.ts` uses the name the device sends and falls back to "iPhone", and Settings › Devices says "iPhone" throughout). That is desktop code, so this port doesn't change it. The Android app sends its own device name (for example "Pixel 8"), the way the iPhone app sends its name.
 
 ## Part 5: Downloads and Quick Resume
 
@@ -362,7 +362,7 @@ A download has to carry on with the app closed, and the WebView's JavaScript sto
 - `offline-changed` fires from the plugin's progress events.
 - Through a tunnel, a download uses its own `?dl=1` link and needs `hello.allowDownloads`, as on desktop (`checkTunnel`). A stream link is never used for a download or the other way round.
 
-**Sharing bytes with playback.** Neither the desktop nor iOS does this: a download fetches the whole file again even if it was just watched. On Android, a download of a file the byte cache or Quick Resume already holds (same `<infoHash>|<file name>`) copies those bytes first and fetches only the gaps, and a film being downloaded plays from the finished pieces. The downloader records which 8 MB pieces it has, which makes both directions simple. Only bytes are shared, never links. This is new behaviour, so it is open question 9.
+**Bytes are not shared with playback**, as on desktop and iOS: a download fetches the file with its own requests and its own link, even if the file was just watched. Through a tunnel this keeps downloads under their own permission and bandwidth class (`?dl=1`, `checkTunnel`).
 
 ### Quick Resume
 
@@ -373,6 +373,7 @@ A port of `main/resumeCache/*` (about 1,900 lines) inside `VelaMedia`, in the de
 - **Side readers** (`?for=` anything but `play`) never count as the viewer's position, so the session keeps the right bytes.
 - **Other servers' HLS:** a port of `hlsSession.ts` with `shared/resumeHls.ts` naming (checked against the same vectors) and `manifest.json`, deduplicating segments being fetched by name.
 - Media3 reads the same chain through its `VelaMedia` data source. There is one store and one code path.
+- Limits as on desktop and iOS (`MAX_TOTAL_BYTES` in `store.ts`, `maxTotalBytes` and `maxAge` in `ResumeCacheStore.swift`): 600 MB in all, and nothing kept longer than 3 days.
 
 ## Part 6: Computer link, watch party, Vela account
 
@@ -422,12 +423,15 @@ Each phase ends with something that can be installed and checked on a real devic
 
 ## Open questions
 
-1. Is 600 dp wide / 480 dp tall the right switch point? The alternative is 840 dp wide, which gives tablets in portrait the phone layout, as an iPad shows a narrow window.
-2. Ionic in iOS mode or our own iOS parts? The plan settles it with the Phase 2 spike, unless you already prefer one.
-3. iOS 26 or iOS 27 glass? The iPhone app draws whatever the iPhone's iOS draws. The phone layout should match the version you compare it with.
-4. Developer verification (Part 7): register as a developer, use the free limited-distribution account (50 devices), or rely on the advanced flow?
-5. Media3: pin to the Jellyfin decoder's 1.9.x, or build the FFmpeg extension against current Media3 in CI?
-6. What does the computer call an Android phone (Part 4)?
-7. Android TV: not planned. It would need D-pad focus handling in the desktop layout.
-8. Byte cache size on phones (Part 2). Proposed: up to 4 GiB, and stop growing when less than 2 GiB or 10% of storage is free, whichever is larger.
-9. Downloads sharing bytes with playback (Part 5). New behaviour neither existing app has, but it follows "never more data than the video itself". Proposed: yes.
+1. Developer verification (Part 7): register as a developer, use the free limited-distribution account (50 devices), or rely on the advanced flow? This has to be settled before an APK goes to anyone else.
+
+## Settled from the desktop and iOS apps
+
+- **Switch point.** 600 dp wide or 480 dp tall, as asked: phone-sized windows get the iOS layout, everything larger the desktop layout. (The iOS app also runs on iPad with its iPhone layout, so if tablets in portrait should look like the iPad app instead, the switch moves to 840 dp. That is a one-line change.)
+- **Glass.** iOS 26 Liquid Glass: the iPhone app is built with Xcode 26 and uses `glassEffect` on iOS 26 (`Theme/GlassStyle.swift`), with Performance mode's flat and opaque fallbacks. Phone screenshots are compared with an iOS 26 simulator.
+- **Byte cache limits.** The desktop's (Part 2).
+- **Quick Resume limits.** 600 MB, 3 days, as both apps (Part 5).
+- **Downloads and playback bytes.** Not shared, as both apps (Part 5).
+- **What the computer calls an Android phone.** Unchanged desktop code; the Android app sends its device name (Part 4).
+- **Ionic or own iOS parts** and **Media3 version** are build choices made during Phases 2 and 4, judged by the screenshot comparison and by DTS and TrueHD playing. Media3 stays current and CI builds the FFmpeg decoder against it, so no Media3 fix is held back by the prebuilt decoder.
+- **Android TV.** Not in scope: neither app has a TV version.
