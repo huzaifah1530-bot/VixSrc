@@ -930,7 +930,7 @@ export function Player() {
         id: 'caption-size', icon: 'textSize' as const, label: 'Caption size', value: captionSizeLabel,
         sections: [{ note: 'Colour, font and background follow Windows caption style.', choices: CAPTION_SIZES.map(c => ({ key: String(c.v), label: c.label, selected: captionScale === c.v, onSelect: () => setSettings({ captionScale: c.v }) })) }]
       },
-      ...(window.vela.platform === 'win32' ? [{ id: 'caption-style', icon: 'captions' as const, label: 'Caption style', external: true, onSelect: () => window.vela.captions.openSettings() }] : []),
+      ...(window.vela.platform === 'win32' || window.vela.platform === 'android' ? [{ id: 'caption-style', icon: 'captions' as const, label: 'Caption style', external: true, onSelect: () => window.vela.captions.openSettings() }] : []),
       { id: 'fill', icon: 'fill' as const, label: 'Zoom to fill', value: zoom.filled ? 'On' : 'Off', toggle: true, onSelect: zoom.toggleFill },
       {
         id: 'rotate-direction', icon: (rotateClockwise ? 'rotate' : 'rotateLeft') as 'rotate' | 'rotateLeft', label: 'Rotate direction', value: rotateClockwise ? 'Clockwise' : 'Anticlockwise',

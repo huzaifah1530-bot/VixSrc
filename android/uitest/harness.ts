@@ -17,5 +17,8 @@ async function tmdb(path: string, params?: Record<string, string | number | unde
 const host: AndroidHost = { ...createAndroidHost(__VELA_VERSION__), platform, tmdb }
 window.vela = host
 
-if (platform === 'android') await import('@/styles/android.css')
+if (platform === 'android') {
+  await import('@/styles/android.css')
+  ;(await import('../web/touch')).installTouch()
+}
 await import('@/main')

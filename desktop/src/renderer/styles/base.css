@@ -20,7 +20,8 @@ h1, h2, h3, h4 { font-family: var(--font-display); }
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--fill-strong); border-radius: var(--r-full); border: 3px solid transparent; background-clip: padding-box; }
-::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.4); }
+/* Hover styles only for a pointer that hovers: on a touch screen they would stick after a tap (DESIGN.md, Android). */
+@media (hover: hover) and (pointer: fine) { ::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.4); } }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
@@ -54,7 +55,7 @@ select {
   border: 1px solid var(--hairline-strong); color: var(--text); font-size: var(--fs-body);
   background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.5 5 6.5 8 3.5' fill='none' stroke='white' stroke-opacity='.7' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center;
 }
-select:hover:not(:disabled) { background-color: var(--fill-hover); }
+@media (hover: hover) and (pointer: fine) { select:hover:not(:disabled) { background-color: var(--fill-hover); } }
 select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 select:disabled { opacity: .45; }
 select option { background: var(--surface-raised); color: var(--text); }

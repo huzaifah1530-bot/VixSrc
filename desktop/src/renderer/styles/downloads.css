@@ -46,7 +46,8 @@
 .dl-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); gap: var(--s-2); }
 .dl-row { display: flex; align-items: center; gap: var(--s-4); min-width: 0; padding: var(--s-3) var(--s-4) var(--s-3) var(--s-3); border-radius: var(--r-lg); color: inherit; text-align: left;
   background: var(--surface); border: 1px solid var(--hairline); box-shadow: var(--edge); transition: background-color var(--t-fast), border-color var(--t-fast); }
-.dl-row:hover { background: var(--surface-raised); border-color: var(--hairline-strong); }
+/* Hover styles only for a pointer that hovers: on a touch screen they would stick after a tap (DESIGN.md, Android). */
+@media (hover: hover) and (pointer: fine) { .dl-row:hover { background: var(--surface-raised); border-color: var(--hairline-strong); } }
 .dl-row-art { flex: none; width: 120px; aspect-ratio: 16 / 9; border-radius: var(--r-md); overflow: hidden; background: var(--surface-raised); box-shadow: var(--shadow-sm); }
 .dl-row-art.is-poster img { object-position: center 20%; }
 .dl-row-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -66,7 +67,7 @@
 .offline-line { display: flex; align-items: center; gap: 6px; margin: 0 0 var(--s-3); color: var(--text-2); font-weight: 600; }
 .offline-line svg { color: var(--success); }
 .offline-movie-progress { display: flex; flex-direction: column; gap: var(--s-2); width: min(420px, 100%); margin-top: var(--s-4); padding: var(--s-3) var(--s-4); border-radius: var(--r-md); color: inherit; text-align: left; }
-.offline-movie-progress:hover { border-color: var(--hairline-strong); }
+@media (hover: hover) and (pointer: fine) { .offline-movie-progress:hover { border-color: var(--hairline-strong); } }
 .episode.is-pending .episode-still img { filter: grayscale(.4) brightness(.6); }
 .episode.is-pending .episode-play { opacity: 1; }
 .dl-still-bar { position: absolute; left: var(--s-2); right: var(--s-2); bottom: var(--s-2); }
@@ -121,7 +122,7 @@
 .dl-delete-row { color: var(--danger); font-weight: 600; justify-content: flex-start; }
 .dl-check { display: flex; align-items: center; gap: 10px; }
 .dl-more-row { justify-content: flex-start; min-height: 38px; }
-.dl-more-row:hover { background: var(--fill); }
+@media (hover: hover) and (pointer: fine) { .dl-more-row:hover { background: var(--fill); } }
 .dl-pick-all { min-height: 38px; justify-content: flex-start; font-weight: 600; }
 .dl-more-actions { min-height: 48px; }
 .dl-offline-note { justify-content: flex-start; gap: 10px; color: var(--text-2); }

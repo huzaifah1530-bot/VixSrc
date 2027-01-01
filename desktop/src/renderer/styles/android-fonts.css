@@ -1,0 +1,52 @@
+/* Android build only (imported by android.css). The desktop layout's type, drawn as on Windows.
+
+   Segoe UI Variable can't be shipped outside Windows, and without it the WebView falls back to Roboto, which changes
+   the look of every line. Selawik is Microsoft's open-source stand-in for Segoe UI, drawn to Segoe UI's widths
+   (assets/fonts/selawik, SIL OFL 1.1; the release files unchanged, as the licence's Reserved Font Name asks).
+
+   Weights. The stylesheets ask for 400, 500, 600, 650, 700 and 800. Selawik has 300, 350, 400, 600 and 700. Windows
+   draws Segoe UI Variable's 500 as wide as its Semibold, so 500 and 600 draw Semibold; 650 to 800 draw Bold, as CSS
+   picks Bold for 650 from static faces.
+
+   Widths. Selawik matches static Segoe UI, but Windows 11 draws Segoe UI Variable, which is narrower. Measured over
+   22,600 characters of interface labels and TMDB titles and overviews (figures left out, see below), Selawik runs
+   0.1% wider than Segoe UI Variable Text at Regular and Bold and 1.6% at Semibold, the weight of every button,
+   sidebar item and card title; against the Display cut the headings use, 1.3%, 2.5% and 0.9%. Semibold's 1.6%
+   pushed a button's edge out by 3 px. size-adjust scales each face by the measured ratio, so lines and boxes come
+   out the width they are on Windows; letters are at most 2.5% smaller, which can't be seen. Headings get their own
+   family, Selawik Display, with the Display ratios.
+
+   Line metrics. Windows lays Segoe UI and Selawik out with their Windows ascent and descent (2210 and 514 per 2048);
+   Android uses Selawik's hhea values (2027 and 431), which would make every `line-height: normal` box 9% shorter
+   and move text inside its line. The overrides give every platform Segoe UI's numbers. They are divided by the
+   face's size-adjust, which scales them too, so a line is as tall as Segoe UI's at the requested size.
+
+   Vela Glyphs (assets/fonts/vela-glyphs/build.py) comes first in each list, limited by unicode-range to what it
+   has: − → ≤, which Selawik lacks (they would come out in Roboto), and a proportional 1, since Segoe UI Variable's
+   1 is 30% narrower than its other figures unless tabular-nums is asked for and all of Selawik's are tabular.
+
+   font-display: block. The files are in the APK, so they arrive within a frame; swapping from a fallback would show
+   Roboto for that frame. boot.ts holds the splash screen until they have loaded. */
+@font-face { font-family: 'Vela Glyphs'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Regular.woff2') format('woff2'); font-weight: 1 499; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 99.86%; ascent-override: 108.06%; descent-override: 25.13%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik'; src: url('../assets/fonts/selawik/selawk.woff2') format('woff2'); font-weight: 1 499; font-display: block; size-adjust: 99.86%; ascent-override: 108.06%; descent-override: 25.13%; line-gap-override: 0%; }
+@font-face { font-family: 'Vela Glyphs'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Semibold.woff2') format('woff2'); font-weight: 500 649; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 98.43%; ascent-override: 109.63%; descent-override: 25.5%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik'; src: url('../assets/fonts/selawik/selawksb.woff2') format('woff2'); font-weight: 500 649; font-display: block; size-adjust: 98.43%; ascent-override: 109.63%; descent-override: 25.5%; line-gap-override: 0%; }
+@font-face { font-family: 'Vela Glyphs'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Bold.woff2') format('woff2'); font-weight: 650 1000; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 99.89%; ascent-override: 108.03%; descent-override: 25.13%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik'; src: url('../assets/fonts/selawik/selawkb.woff2') format('woff2'); font-weight: 650 1000; font-display: block; size-adjust: 99.89%; ascent-override: 108.03%; descent-override: 25.13%; line-gap-override: 0%; }
+@font-face { font-family: 'Vela Glyphs Display'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Regular.woff2') format('woff2'); font-weight: 1 499; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 98.75%; ascent-override: 109.28%; descent-override: 25.42%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik Display'; src: url('../assets/fonts/selawik/selawk.woff2') format('woff2'); font-weight: 1 499; font-display: block; size-adjust: 98.75%; ascent-override: 109.28%; descent-override: 25.42%; line-gap-override: 0%; }
+@font-face { font-family: 'Vela Glyphs Display'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Semibold.woff2') format('woff2'); font-weight: 500 649; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 97.52%; ascent-override: 110.65%; descent-override: 25.74%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik Display'; src: url('../assets/fonts/selawik/selawksb.woff2') format('woff2'); font-weight: 500 649; font-display: block; size-adjust: 97.52%; ascent-override: 110.65%; descent-override: 25.74%; line-gap-override: 0%; }
+@font-face { font-family: 'Vela Glyphs Display'; src: url('../assets/fonts/vela-glyphs/VelaGlyphs-Bold.woff2') format('woff2'); font-weight: 650 1000; font-display: block; unicode-range: U+0031, U+2192, U+2212, U+2264; size-adjust: 99.15%; ascent-override: 108.84%; descent-override: 25.31%; line-gap-override: 0%; }
+@font-face { font-family: 'Selawik Display'; src: url('../assets/fonts/selawik/selawkb.woff2') format('woff2'); font-weight: 650 1000; font-display: block; size-adjust: 99.15%; ascent-override: 108.84%; descent-override: 25.31%; line-gap-override: 0%; }
+/* The recovery code field: Cascadia Mono, as Windows 11 draws it (assets/fonts/cascadia, SIL OFL 1.1, unchanged).
+   Android's own monospace is Droid Sans Mono. Its metrics are the same on every platform (it sets
+   USE_TYPO_METRICS), so it needs no overrides. */
+@font-face { font-family: 'Cascadia Mono'; src: url('../assets/fonts/cascadia/CascadiaMono-Regular.woff2') format('woff2'); font-weight: 1 1000; font-display: block; }
+/* What follows Selawik is reached only by text it has no letters for: titles in Greek, Cyrillic or Vietnamese from
+   TMDB (Roboto has those), and Japanese or Chinese (Noto). */
+body.platform-android {
+  --font: 'Vela Glyphs', 'Selawik', sans-serif;
+  --font-display: 'Vela Glyphs Display', 'Selawik Display', sans-serif;
+}
+body.platform-android .text-input.code { font-family: 'Cascadia Mono', monospace; }

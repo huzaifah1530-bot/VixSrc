@@ -4,10 +4,15 @@
 // Phase 0 (PLAN-android.md): every call exists, and the ones with no Android implementation yet either answer
 // "nothing here" in the shape the renderer already handles (no Real-Debrid, no downloads, no link, play directly)
 // or reject with an error that names the call, so the renderer shows its normal error state with Copy details.
-import type { DebridStatus, SystemCaptionStyle, UpdateCheckResult, VelaApi } from '@shared/types'
+import type { DebridStatus, UpdateCheckResult, VelaApi } from '@shared/types'
 import type { AccountApi } from '@shared/account'
 import { tmdbRequest } from '../../desktop/src/core/tmdb'
 import { on } from './events'
+import { createBasics } from './basics'
+import { createSystemHost } from './system'
+import { createSettingsHost } from './settings'
+import { createResume } from './resume'
+import { deviceInfoSync, nodeArch } from './native/device'
 
 /** Rejects the way a failed IPC call does on desktop. The name goes into the error report's Details. */
 function notYet(call: string): Promise<never> {
@@ -15,16 +20,22 @@ function notYet(call: string): Promise<never> {
 }
 
 const noDebrid: DebridStatus = { connected: false }
-const noCaptionStyle: SystemCaptionStyle = {
-  textColor: null, textOpacity: null, scale: null, fontFamily: null, smallCaps: false, edge: null,
-  backgroundColor: null, backgroundOpacity: null, windowColor: null, windowOpacity: null,
-}
 
 /** The same shape as `api` in desktop/src/preload/index.ts. */
-export type AndroidHost = VelaApi & { account: AccountApi }
+export type AndroidHost = VelaApi & {
+  account: AccountApi
+  /** For error reports: "Android 15 · arm64" (the WebView's user agent always says Android 10). */
+  platformDetail: string
+}
 
 export function createAndroidHost(version: string): AndroidHost {
+  const basics = createBasics()
+  const sys = createSystemHost()
+  const settings = createSettingsHost()
+  const resume = createResume()
   return {
+    ...basics,
+    ...resume,
     // Signed out, and every call answers as main/account.ts does when the server can't be reached, until account.ts
     // moves to desktop/src/core (Phase 1).
     account: {
@@ -32,10 +43,10 @@ export function createAndroidHost(version: string): AndroidHost {
       call: async () => ({ status: 503, data: { error: { code: 'unavailable' } } }),
     },
     platform: 'android',
+    platformDetail: [`Android ${deviceInfoSync().release}`, nodeArch()].filter(Boolean).join(' · '),
     version,
     tmdb: (path, params, credential) => tmdbRequest(path, params, credential),
     resolveStreams: () => notYet('resolveStreams'),
-    tvmaze: { episodes: async () => null },
     debrid: {
       status: async () => noDebrid,
       setToken: () => notYet('debrid.setToken'),
@@ -59,23 +70,6 @@ export function createAndroidHost(version: string): AndroidHost {
       resolve: () => notYet('torrentio.resolve'),
       release: () => {},
     },
-    // Null everywhere means "play the stream directly", which stores/player.ts already handles.
-    resumeCache: {
-      begin: async () => null,
-      beginFile: async () => null,
-      instant: async () => null,
-      status: async () => null,
-      attach: () => {},
-      note: () => {},
-      finish: () => {},
-      discard: () => {},
-      remove: () => {},
-      removePrefix: () => {},
-      describe: () => {},
-      list: async () => [],
-      delete: async () => [],
-      clear: async () => [],
-    },
     subtitles: { thirdParty: async () => [] },
     subdl: {
       status: async () => ({ connected: false }),
@@ -96,30 +90,15 @@ export function createAndroidHost(version: string): AndroidHost {
       read: () => notYet('segments.read'),
       cancel: () => {},
     },
-    fetchText: () => notYet('fetchText'),
-    checkServer: async () => false,
-    setPlaybackHeaders: async () => {},
-    captions: { systemStyle: async () => noCaptionStyle, openSettings: () => {} },
-    window: {
-      minimize: () => {},
-      toggleMaximize: () => {},
-      close: () => {},
-      setFullScreen: (fullScreen) => {
-        if (fullScreen) void document.documentElement.requestFullscreen?.().catch(() => {})
-        else if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
-      },
-      setPlaybackActive: () => {},
-      isMaximized: async () => false,
-      openSettings: () => {},
-      popupMenu: () => {},
-    },
+    captions: sys.captions,
+    window: { ...sys.window, ...settings.window },
     updater: {
       check: async (): Promise<UpdateCheckResult> => ({ updateAvailable: false, currentVersion: version }),
       apply: async () => ({ ok: false, error: 'Not available on Android yet (updater.apply)' }),
     },
-    saveFile: async () => false,
-    openFile: async () => null,
-    openExternal: (url) => { if (/^https:\/\//i.test(url)) window.open(url, '_blank', 'noopener') },
+    saveFile: sys.saveFile,
+    openFile: sys.openFile,
+    openExternal: sys.openExternal,
     on: on as VelaApi['on'],
     link: {
       status: async () => null,
@@ -132,7 +111,7 @@ export function createAndroidHost(version: string): AndroidHost {
       action: () => {},
     },
     embed: { state: async () => null, control: async () => false },
-    showMainWindow: () => {},
-    pendingParty: async () => null,
+    showMainWindow: settings.showMainWindow,
+    pendingParty: sys.pendingParty,
   }
 }

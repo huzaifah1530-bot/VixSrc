@@ -1,0 +1,55 @@
+// ── Playlist rewriting ─────────────────────────────────────────────
+test('a master is rewritten to local names, and attributes are matched whole', () => {
+  const text = [
+    '#EXTM3U', '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="https://cdn.test/audio/en.m3u8?x=1"',
+    '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=4000000,BANDWIDTH=5000000,RESOLUTION=1920x1080', 'https://cdn.test/v/1080.m3u8',
+    '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=1,URI="https://cdn.test/iframe.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2000000', '720.m3u8'
+  ].join('\n')
+  const p = parsePlaylist(text, 'https://cdn.test/path/master.m3u8', 'm.m3u8')
+  assert.equal(p.isMaster, true)
+  assert.deepEqual(p.refs.map(r => [r.name, r.url]), [
+    ['r0.m3u8', 'https://cdn.test/audio/en.m3u8?x=1'], ['v0.m3u8', 'https://cdn.test/v/1080.m3u8'], ['v1.m3u8', 'https://cdn.test/path/720.m3u8']
+  ])
+  assert.ok(p.text.includes('URI="r0.m3u8"') && !p.text.includes('cdn.test') && !p.text.includes('I-FRAME'))
+  assert.equal(p.variantInfo['v0.m3u8'], '5000000|1920x1080')
+  assert.equal(attribute('BANDWIDTH', '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=4,BANDWIDTH=5'), '5')
+})
+test('a media playlist gets segment, key and init-segment names that do not depend on the address', () => {
+  const text = ['#EXTM3U', '#EXT-X-KEY:METHOD=AES-128,URI="https://k.test/key?id=9",IV=0x1', '#EXT-X-MAP:URI="init.mp4?s=1"',
+    '#EXTINF:4.0,', 'seg-a.m4s?sig=abc', '#EXTINF:3.5,', 'seg-b.m4s?sig=def', '#EXT-X-ENDLIST'].join('\n')
+  const a = parsePlaylist(text, 'https://cdn.test/v/1.m3u8?t=1', 'v1.m3u8')
+  const b = parsePlaylist(text.replaceAll('sig=', 'sig=other'), 'https://other.test/x/1.m3u8?t=2', 'v1.m3u8')
+  assert.equal(a.text, b.text)
+  assert.deepEqual(a.refs.map(r => r.name), ['v1-key0.key', 'v1-map0.mp4', 'v1-s0.m4s', 'v1-s1.m4s'])
+  assert.deepEqual(a.durations, [4, 3.5])
+  assert.equal(a.isComplete, true)
+  assert.ok(a.text.includes('IV=0x1'))
+})
+test('what the cache cannot hold is refused, not half-handled', () => {
+  const media = (extra: string) => ['#EXTM3U', extra, '#EXTINF:4,', 'a.ts', '#EXT-X-ENDLIST'].join('\n')
+  for (const bad of ['#EXT-X-BYTERANGE:100@0', '#EXT-X-PART-INF:PART-TARGET=1', '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://x"']) {
+    assert.ok(parsePlaylist(media(bad), 'https://c.test/p.m3u8', 'm.m3u8').unsupported, bad)
+  }
+  assert.ok(parsePlaylist('<html>', 'https://c.test/p.m3u8', 'm.m3u8').unsupported)
+  assert.equal(parsePlaylist(['#EXTM3U', '#EXTINF:4,', 'a.ts'].join('\n'), 'https://c.test/p.m3u8', 'm.m3u8').isComplete, false)
+})
+test('the master is cut down to the quality that was watched', () => {
+  const master = parsePlaylist([
+    '#EXTM3U', '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="a.m3u8"', '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",URI="s.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=5,AUDIO="a",SUBTITLES="s"', 'hi.m3u8', '#EXT-X-STREAM-INF:BANDWIDTH=2,AUDIO="a",SUBTITLES="s"', 'lo.m3u8'
+  ].join('\n'), 'https://c.test/m.m3u8', 'm.m3u8')
+  const cut = reduceMaster(master.text, 'v1.m3u8', n => n !== 'r1.m3u8')
+  assert.ok(cut.includes('v1.m3u8') && !cut.includes('v0.m3u8') && cut.includes('r0.m3u8') && !cut.includes('r1.m3u8'))
+  assert.ok(!cut.includes('SUBTITLES='), 'a group with no members left is not named')
+})
+test('names, owners, positions and addresses', () => {
+  assert.equal(ownerOf('v0-s12.ts'), 'v0.m3u8')
+  assert.equal(ownerOf('m-s3.ts'), 'm.m3u8')
+  assert.equal(ownerOf('r1.m3u8'), 'm.m3u8')
+  assert.equal(segmentAt(9, [4, 4, 4, 4]), 2)
+  assert.equal(segmentAt(99, [4, 4, 4, 4]), 3)
+  assert.ok(looksLikeHls('https://x.test/a/master.m3u8?t=1') && looksLikeHls('https://vixsrc.to/playlist/123?token=1'))
+  assert.ok(!looksLikeHls('https://x.test/a.mp4') && !looksLikeHls('http://127.0.0.1:5/a.m3u8') && !looksLikeHls('ftp://x/a.m3u8'))
+})
+

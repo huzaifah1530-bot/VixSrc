@@ -10,6 +10,9 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         // Our own plugins are registered before the bridge starts.
         registerPlugin(VelaMediaPlugin.class);
+        registerPlugin(com.vela.app.http.VelaHttpPlugin.class);
+        registerPlugin(com.vela.app.secure.VelaSecurePlugin.class);
+        registerPlugin(com.vela.app.system.VelaSystemPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

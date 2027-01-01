@@ -1,4 +1,5 @@
-// Serves the renderer for the screenshot harness. Same aliases and plugins as ../vite.config.ts.
+// Serves the renderer for the screenshot harness. Same aliases and plugins as ../vite.config.ts (including the Node shims,
+// so host code that imports desktop/src/main loads here as it does in the APK).
 //
 // TMDB calls arrive at /__tmdb and are answered from fixtures/tmdb/, one file per request. A request with no
 // fixture fails unless VELA_RECORD=1, which fetches it from TMDB once and saves it. Frozen answers keep the
@@ -9,6 +10,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { nodeShims } from '../build/nodeShims'
 import { tmdbRequest } from '../../desktop/src/core/tmdb'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -64,7 +66,7 @@ export default defineConfig({
     },
   },
   define: { __VELA_TARGET__: JSON.stringify('android'), __VELA_VERSION__: JSON.stringify(version) },
-  plugins: [react(), tmdbFixtures()],
+  plugins: [react(), ...nodeShims(), tmdbFixtures()],
   worker: { format: 'es' },
   server: { port: 5199, strictPort: true, fs: { allow: [resolve(here, '..'), desktop] } },
 })

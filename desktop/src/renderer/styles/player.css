@@ -51,17 +51,20 @@
   background: transparent; color: rgba(255,255,255,.92);
   transition: background-color .25s var(--ease-in-out), color .25s var(--ease-in-out), transform .5s var(--spring), opacity .3s;
 }
-.ctl:hover, .ctl.is-open { background: rgba(255,255,255,.14); color: #fff; }
+/* Hover styles only for a pointer that hovers: on a touch screen they would stick after a tap (DESIGN.md, Android). */
+.ctl.is-open { background: rgba(255,255,255,.14); color: #fff; }
+@media (hover: hover) and (pointer: fine) { .ctl:hover { background: rgba(255,255,255,.14); color: #fff; } }
 .ctl:active { transform: scale(.9); transition-duration: .12s, .12s, .12s, .3s; }
 .ctl.is-on { background: #fff; color: #000; }
-.ctl.is-on:hover { background: rgba(255,255,255,.86); }
+@media (hover: hover) and (pointer: fine) { .ctl.is-on:hover { background: rgba(255,255,255,.86); } }
 .ctl:focus-visible { outline-offset: 0; }
 .ctl-play { width: 40px; height: 40px; }
 .round-btn {
   width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--hairline-strong);
   background: rgba(20,20,22,.55); color: #fff; backdrop-filter: var(--glass-blur); transition: transform var(--t-fast) var(--ease), background-color var(--t-fast);
 }
-.round-btn:hover, .round-btn.is-open { background: rgba(70,70,72,.65); }
+.round-btn.is-open { background: rgba(70,70,72,.65); }
+@media (hover: hover) and (pointer: fine) { .round-btn:hover { background: rgba(70,70,72,.65); } }
 .round-btn:active { transform: scale(.9); }
 .skip-glyph { position: relative; display: grid; place-items: center; transition: transform .5s var(--ease); }
 .skip-num { position: absolute; font-size: 8px; font-weight: 800; padding-top: 2px; }
@@ -77,16 +80,19 @@
 
 .timeline { position: relative; flex: 1; height: 22px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
 .timeline-track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: rgba(255,255,255,.26); overflow: hidden; transition: height .18s var(--ease); }
-.timeline:hover .timeline-track, .timeline.is-scrubbing .timeline-track, .timeline:focus-visible .timeline-track { height: 5px; }
+.timeline.is-scrubbing .timeline-track, .timeline:focus-visible .timeline-track { height: 5px; }
+@media (hover: hover) and (pointer: fine) { .timeline:hover .timeline-track { height: 5px; } }
 .timeline-buffer { position: absolute; inset: 0 auto 0 0; background: rgba(255,255,255,.3); }
 .timeline-fill { position: absolute; inset: 0 auto 0 0; background: #fff; }
 .timeline-thumb { position: absolute; top: 50%; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.5); transform: scale(0); transition: transform .18s var(--ease); pointer-events: none; }
-.timeline:hover .timeline-thumb, .timeline.is-scrubbing .timeline-thumb, .timeline:focus-visible .timeline-thumb { transform: scale(1); }
+.timeline.is-scrubbing .timeline-thumb, .timeline:focus-visible .timeline-thumb { transform: scale(1); }
+@media (hover: hover) and (pointer: fine) { .timeline:hover .timeline-thumb { transform: scale(1); } }
 .timeline-preview { position: absolute; bottom: 24px; transform: translateX(-50%); padding: 4px 8px; border: 1px solid var(--hairline-strong); border-radius: 7px; background: rgba(18,18,20,.92); color: #fff; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.35); }
 
 .volume { display: flex; align-items: center; }
 .volume input { width: 0; margin: 0; opacity: 0; transition: width .26s var(--ease), margin .26s var(--ease), opacity .18s; }
-.volume:hover input, .volume:focus-within input { width: 76px; margin: 0 8px 0 2px; opacity: 1; }
+.volume:focus-within input { width: 76px; margin: 0 8px 0 2px; opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .volume:hover input { width: 76px; margin: 0 8px 0 2px; opacity: 1; } }
 .volume input, .recorder input[type=range], .form-box input[type=range] {
   -webkit-appearance: none; appearance: none; height: 3px; border-radius: 2px; cursor: pointer;
   background: linear-gradient(to right, #fff var(--fill, 50%), rgba(255,255,255,.28) var(--fill, 50%));
@@ -100,7 +106,7 @@
 .player.is-idle .skip-intro { bottom: 26px; }
 .skip-intro.is-secondary { opacity: .72; filter: saturate(.72); }
 .player.is-idle .skip-intro.is-secondary { opacity: 0; pointer-events: none; }
-.skip-intro.is-secondary:hover { opacity: 1; filter: none; }
+@media (hover: hover) and (pointer: fine) { .skip-intro.is-secondary:hover { opacity: 1; filter: none; } }
 .skip-action-label { display: inline-flex; align-items: center; gap: 7px; animation: skip-action-change .42s var(--ease) both; }
 @keyframes skip-action-change { from { opacity: .3; transform: translateY(6px); filter: blur(3px); } 60% { opacity: 1; filter: blur(0); } to { transform: translateY(0); } }
 @keyframes rise-in { from { opacity: 0; transform: translateY(12px) scale(.96); } }
@@ -199,7 +205,8 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 @keyframes settings-page-in { from { opacity: 0; transform: translateX(18px); } }
 @keyframes settings-root-in { from { opacity: 0; transform: translateX(-18px); } }
 .player-settings-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; text-align: left; transition: background-color var(--t-fast); }
-.player-settings-row:hover, .player-settings-row:focus-visible { background: rgba(255,255,255,.1); outline: none; }
+.player-settings-row:focus-visible { background: rgba(255,255,255,.1); outline: none; }
+@media (hover: hover) and (pointer: fine) { .player-settings-row:hover { background: rgba(255,255,255,.1); outline: none; } }
 .player-settings-value { color: var(--text-2); font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player-settings-back { width: 100%; display: flex; align-items: center; gap: 6px; padding: 8px 8px 10px; margin-bottom: 2px; border: 0; border-bottom: 1px solid var(--hairline); background: transparent; color: var(--text); font: inherit; font-weight: 650; text-align: left; }
 .switch.small { width: 32px; height: 19px; flex: none; }
@@ -227,7 +234,8 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
   position: absolute; inset: 0; z-index: 6; display: flex; justify-content: flex-end; align-items: flex-start; gap: 6px; padding: 8px;
   background: linear-gradient(rgba(0,0,0,.55), transparent 45%, transparent 70%, rgba(0,0,0,.45)); opacity: 0; transition: opacity .22s ease; pointer-events: none;
 }
-.player.is-mini:hover .mini-controls, .player.is-mini:focus-within .mini-controls { opacity: 1; }
+.player.is-mini:focus-within .mini-controls { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { .player.is-mini:hover .mini-controls { opacity: 1; } }
 .mini-controls .round-btn { pointer-events: auto; width: 30px; height: 30px; }
 .mini-controls .mini-play { position: absolute; left: 50%; top: 50%; width: 48px; height: 48px; margin: -24px 0 0 -24px; background: rgba(20,20,22,.55); }
 .mini-progress { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; height: 3px; pointer-events: none; background: rgba(255,255,255,.22); }
@@ -258,14 +266,15 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 /* Source list: three lines per file (resolution, description | bitrate, indicators) and an info button. */
 .player-settings .menu-item-with-info { display: flex; align-items: stretch; gap: 2px; }
 .player-settings .menu-item-with-info { border-radius: 8px; }
-.player-settings .menu-item-with-info:hover { background: rgba(255,255,255,.06); }
+@media (hover: hover) and (pointer: fine) { .player-settings .menu-item-with-info:hover { background: rgba(255,255,255,.06); } }
 /* The row is taller than a normal menu item (which is a fixed 26px): it grows to its three lines. */
 .player-settings .menu-item-with-info .menu-item { flex: 1; min-width: 0; height: auto; min-height: 26px; padding-top: 7px; padding-bottom: 7px; align-items: flex-start; }
-.player-settings .menu-item-with-info .menu-item:hover:not(:disabled) { background: transparent; }
+@media (hover: hover) and (pointer: fine) { .player-settings .menu-item-with-info .menu-item:hover:not(:disabled) { background: transparent; } }
 .player-settings .menu-item-with-info .menu-check { margin-top: 3px; }
 .menu-info { align-self: center; height: 34px; }
 .menu-info { flex: none; width: 34px; display: grid; place-items: center; border: 0; background: transparent; color: var(--text-2); border-radius: var(--r-sm); cursor: pointer; }
-.menu-info:hover, .menu-info:focus-visible { background: rgba(255,255,255,.12); color: var(--text); outline: none; }
+.menu-info:focus-visible { background: rgba(255,255,255,.12); color: var(--text); outline: none; }
+@media (hover: hover) and (pointer: fine) { .menu-info:hover { background: rgba(255,255,255,.12); color: var(--text); outline: none; } }
 .source-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
 .source-row { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 3px; padding: 3px 0; text-align: left; }
 .source-title { font-size: 15px; font-weight: 700; color: #fff; line-height: 1.2; }
@@ -288,7 +297,7 @@ video::cue { background: rgba(0,0,0,.72); font-family: var(--font); font-weight:
 .source-details-release { word-break: break-all; }
 .source-details-tech { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--hairline); }
 .source-details-tech summary { cursor: default; font-weight: 600; color: var(--text-2); margin-bottom: 8px; }
-.source-details-tech summary:hover { color: var(--text); }
+@media (hover: hover) and (pointer: fine) { .source-details-tech summary:hover { color: var(--text); } }
 .source-details-warning { color: #ffb4ae; }
 .source-details-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px 18px; width: min(640px, 100%); margin: 0 auto; }
 @keyframes source-scroll {

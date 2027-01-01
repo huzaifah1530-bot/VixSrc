@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 (API 30) and older: the same rule as data_extraction_rules.xml. VelaSecure's files can only be opened
+     with this phone's Keystore key, so they are never backed up. -->
+<full-backup-content>
+    <exclude domain="file" path="secure" />
+</full-backup-content>

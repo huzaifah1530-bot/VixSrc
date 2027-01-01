@@ -62,6 +62,9 @@ function osLine(): string {
   const ua = navigator.userAgent
   const win = /Windows NT ([\d.]+)/.exec(ua)
   const arch = /\b(x64|Win64|WOW64|arm64|aarch64)\b/i.test(ua) ? (/arm64|aarch64/i.test(ua) ? 'arm64' : 'x64') : ''
+  // Android's WebView always reports "Android 10" in its user agent; the Android host gives the real one ("Android 15 · arm64").
+  const android = (window.vela as { platformDetail?: string } | undefined)?.platformDetail
+  if (android) return [`Vela ${window.vela?.version || 'dev'}`, android].join(' · ')
   const os = win ? `Windows ${win[1]}` : /Mac OS X ([\d_]+)/.exec(ua)?.[1] ? `macOS ${/Mac OS X ([\d_]+)/.exec(ua)![1].replace(/_/g, '.')}` : window.vela?.platform ?? 'unknown'
   const electron = /Electron\/([\d.]+)/.exec(ua)?.[1]
   return [`Vela ${window.vela?.version || 'dev'}`, os, arch, electron ? `Electron ${electron}` : ''].filter(Boolean).join(' · ')

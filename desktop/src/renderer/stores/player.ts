@@ -184,8 +184,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   const resumeOn = () => useSettings.getState().resumeCache !== false
 
+  /**
+   * Android's WebView can't send a stream's Referer / Origin / User-Agent, and the player, the auto-captions player
+   * and the segment reader must share one download, so there every server stream plays through VelaMedia's local
+   * session, Quick Resume on or off (with it off, nothing is kept when the video closes).
+   */
+  const viaLocalSession = () => window.vela.platform === 'android'
+
   /** A stream or file from a server or anime: plays through the resume cache. (Torrentio files go through it in main.) */
-  const cacheable = (src: ResolvedStream) => resumeOn() && !src.debrid && !src.offline && !src.resumeId && !!get().progressId && /^https?:/i.test(src.url)
+  const cacheable = (src: ResolvedStream) => (resumeOn() || viaLocalSession()) && !src.debrid && !src.offline && !src.resumeId && !!get().progressId && /^https?:/i.test(src.url)
 
   /** Which source a stream is, the same on every resolve (not its address: tokens change). See the resume cache. */
   const sourceIdentity = (src: ResolvedStream) => {
@@ -576,6 +583,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!cur.origin) {
         // A saved copy that never had its stream: drop it, and the stream plays normally when it is found.
         set(s => ({ instant: null, sources: s.sources.filter(x => x.resumeId !== cur.resumeId), loadToken: s.loadToken + 1 }))
+        return true
+      }
+      if (viaLocalSession()) {
+        // Playing the host directly would lose the stream's headers. A fresh session that failed is the stream
+        // failing: the player moves on. A saved copy that failed gives way to a fresh session for the stream.
+        if (!cur.saved) return false
+        set(s => ({ resumeAt: resumeFor(progressId), instant: null, error: null, sources: s.sources.map((x, i) => (i === sourceIndex ? asListed(x) : x)) }))
+        loadSource(sourceIndex)
         return true
       }
       const direct: ResolvedStream = { ...cur, url: cur.origin.url, requestHeaders: cur.origin.headers, resumeId: undefined, saved: undefined, origin: undefined }

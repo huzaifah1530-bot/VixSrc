@@ -24,3 +24,4 @@ native/capacitor-cordova-android-plugins/
 uitest/.screens/
 uitest/.results/
 uitest/.cache/
+test-results/

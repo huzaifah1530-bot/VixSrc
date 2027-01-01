@@ -557,6 +557,14 @@ export interface VelaApi {
   on(channel: 'link', cb: (e: import('./link').LinkEvent) => void): () => void
   /** A download started, moved on, finished or was deleted. */
   on(channel: 'offline-changed', cb: (v: null) => void): () => void
+  /** Android only: the back button or gesture. Call `answer` once, at once: whether something was closed or went back. */
+  on(channel: 'back', cb: (answer: (handled: boolean) => void) => void): () => void
+  /** Android only: how far a predictive back gesture has gone, for animations that follow the finger. */
+  on(channel: 'back-progress', cb: (p: { phase: 'start' | 'progress' | 'cancel'; progress: number; edge: 'left' | 'right' }) => void): () => void
+  /** Android only: the back button or gesture. Call `answer` once, at once: whether something was closed or went back. */
+  on(channel: 'back', cb: (answer: (handled: boolean) => void) => void): () => void
+  /** Android only: how far a predictive back gesture has gone, for animations that follow the finger. */
+  on(channel: 'back-progress', cb: (p: { phase: 'start' | 'progress' | 'cancel'; progress: number; edge: 'left' | 'right' }) => void): () => void
   link: {
     status(): Promise<import('./link').LinkStatus | null>
     startPairing(): Promise<import('./link').LinkStatus | null>

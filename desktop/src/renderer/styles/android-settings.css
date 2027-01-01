@@ -1,0 +1,49 @@
+/* Android only (loaded by SettingsOverlay.tsx when window.vela.platform is 'android'; Electron never loads it).
+   Settings drawn inside the main window: the desktop's 760 × 620 Settings window as a panel over the dimmed main
+   window, or the whole window when that has no room for it. Inside, SettingsWindow draws exactly as in its own
+   window: the panel only adds the window's frame (corners, a hairline ring, the window shadow) around it.
+   Motion is the desktop dialog's: the scrim fades in over --t-fast and the panel rises with sheet-in over --t-base
+   (components.css); closing plays the same movement backwards, over --t-fast. */
+.settings-overlay {
+  position: fixed; inset: 0;
+  /* Over the player (100), menus (200) and the main window's toasts (300); under confirmations (400), which
+     open over Settings as they open over the Settings window on desktop. */
+  z-index: 350;
+  display: grid; place-items: center;
+  padding: var(--inset-top, 0px) var(--inset-right, 0px) var(--inset-bottom, 0px) var(--inset-left, 0px);
+  background: var(--scrim);
+  /* A drag on the scrim doesn't scroll or stretch anything behind. */
+  touch-action: none; overscroll-behavior: none;
+  animation: fade-in var(--t-fast) ease;
+}
+.settings-overlay-panel {
+  position: relative; width: 760px; height: 620px;
+  /* Windows 11 window corners, and its hairline frame drawn outside the 760 × 620, so nothing inside moves. */
+  border-radius: var(--r-md); overflow: hidden;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--hairline-strong), var(--shadow-lg);
+  /* Fixed-position children (the toast, the status pill) are placed in the panel, as in their own window. */
+  contain: layout paint;
+  touch-action: auto; overscroll-behavior: contain;
+  animation: sheet-in var(--t-base) var(--ease);
+}
+.settings-overlay-panel:focus { outline: none; }
+.settings-overlay.is-closing { pointer-events: none; animation: settings-scrim-out var(--t-fast) ease forwards; }
+.settings-overlay.is-closing .settings-overlay-panel { animation: settings-out var(--t-fast) var(--ease) forwards; }
+@keyframes settings-scrim-out { to { opacity: 0; } }
+@keyframes settings-out { to { opacity: 0; transform: translateY(10px) scale(.98); } }
+/* Too small for the panel and a margin round it (a phone in landscape, a split screen): Settings takes the whole
+   window, below the status bar, as the Settings window would fill a small screen. */
+@media (max-width: 823.98px), (max-height: 683.98px) {
+  .settings-overlay { padding: 0; background: var(--bg); }
+  .settings-overlay-panel {
+    width: 100%; height: 100%; border-radius: 0; box-shadow: none;
+    padding: var(--inset-top, 0px) var(--inset-right, 0px) var(--inset-bottom, 0px) var(--inset-left, 0px);
+  }
+}
+/* The close button sits where Windows draws its own: the title bar's top-right corner, a caption button's size. */
+.settings-overlay .prefs-close { position: absolute; top: 0; right: 0; width: 46px; height: 44px; border-radius: 0; -webkit-app-region: no-drag; }
+.settings-overlay .prefs-close:active { transform: none; background: var(--fill-active); color: var(--text); }
+/* Labels and icons in the panel aren't text to select, and a long press shouldn't offer to. Fields and the
+   recovery code stay selectable. */
+.settings-overlay .prefs-nav, .settings-overlay .prefs-bar, .settings-overlay button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

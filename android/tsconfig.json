@@ -14,7 +14,30 @@
     "types": [],
     "paths": {
       "@shared/*": ["../desktop/src/shared/*"],
-      "@/*": ["../desktop/src/renderer/*"]
+      "@/*": ["../desktop/src/renderer/*"],
+      "electron": ["./host/shims/electron.ts"],
+      "node:fs": ["./host/shims/fs.ts"],
+      "fs": ["./host/shims/fs.ts"],
+      "node:fs/promises": ["./host/shims/fsPromises.ts"],
+      "fs/promises": ["./host/shims/fsPromises.ts"],
+      "node:path": ["./host/shims/path.ts"],
+      "path": ["./host/shims/path.ts"],
+      "node:crypto": ["./host/shims/crypto.ts"],
+      "crypto": ["./host/shims/crypto.ts"],
+      "node:zlib": ["./host/shims/zlib.ts"],
+      "zlib": ["./host/shims/zlib.ts"],
+      "node:os": ["./host/shims/os.ts"],
+      "os": ["./host/shims/os.ts"],
+      "node:buffer": ["./host/shims/buffer.ts"],
+      "node:process": ["./host/shims/process.ts"],
+      "node:child_process": ["./host/shims/child_process.ts"],
+      "child_process": ["./host/shims/child_process.ts"],
+      "node:http": ["./host/shims/nodeHttp.ts"],
+      "http": ["./host/shims/nodeHttp.ts"],
+      "node:https": ["./host/shims/https.ts"],
+      "https": ["./host/shims/https.ts"],
+      "node:net": ["./host/shims/net.ts"],
+      "net": ["./host/shims/net.ts"]
     }
   },
   "include": ["host/**/*", "web/**/*", "../desktop/src/renderer/env.d.ts", "capacitor.config.ts"]

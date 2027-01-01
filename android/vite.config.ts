@@ -1,11 +1,13 @@
 // Builds the desktop renderer (desktop/src/renderer) for the Android WebView. Same aliases and plugins as the
 // renderer section of desktop/electron.vite.config.ts, so both builds compile the same code the same way; the
-// only additions are the Android boot entry (web/) and __VELA_TARGET__.
+// only additions are the Android boot entry (web/), __VELA_TARGET__, and build/nodeShims.ts, which lets the Android host
+// import desktop/src/main modules unchanged.
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { nodeShims } from './build/nodeShims'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const desktop = resolve(here, '../desktop')
@@ -22,7 +24,7 @@ export default defineConfig({
     },
   },
   define: { __VELA_TARGET__: JSON.stringify('android'), __VELA_VERSION__: JSON.stringify(version) },
-  plugins: [react()],
+  plugins: [react(), ...nodeShims()],
   worker: { format: 'es' },
   build: {
     outDir: resolve(here, 'dist'),

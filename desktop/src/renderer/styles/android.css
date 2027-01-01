@@ -2,7 +2,7 @@
    The desktop layout in an Android window: no window chrome, edge to edge under the system bars.
    --safe-area-inset-* come from Capacitor's SystemBars (insetsHandling: 'css'), correct on every WebView;
    env() is the fallback. Every rule is scoped to body.platform-android, which Chrome.tsx sets. */
-
+@import './android-fonts.css';
 body.platform-android {
   --inset-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
   --inset-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
@@ -12,19 +12,95 @@ body.platform-android {
      window's top edge, under the status bar, as it runs under the title bar on desktop. */
   --titlebar-h: calc(48px + var(--inset-top));
 }
-
 /* A grey flash on every tap is the loudest "this is a website" tell. Controls show their own pressed state. */
 html:has(body.platform-android) { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
-
 /* The desktop layout is drawn as on Windows with the caption buttons taken away. The `:not(.platform-win32)` copies the
    specificity of the macOS and Linux rules in components.css, which also match Android and would otherwise win by
    coming later. */
 body.platform-android .toolbar { padding-top: var(--inset-top); padding-right: calc(var(--s-2) + var(--inset-right)); }
-
 /* On macOS and Linux the sidebar leaves room for drawn window buttons; Android has none. */
 body.platform-android:not(.platform-win32) .sidebar { padding-top: var(--inset-top); padding-left: calc(var(--s-2) + var(--inset-left)); padding-bottom: calc(var(--s-3) + var(--inset-bottom)); }
 body.platform-android .sidebar-brand { height: 48px; }
-
 body.platform-android .content { padding-bottom: var(--inset-bottom); }
 /* Settings: the title sits on the left as on Windows; macOS centres it between its window buttons. */
 body.platform-android:not(.platform-win32) .prefs-bar { justify-content: flex-start; }
+
+/* ── Touch ──────────────────────────────────────────────────────────────
+   The tells of a website on a touch screen, and their fixes (DESIGN.md, Android). Hover styles in the shared
+   stylesheets apply only to a pointer that hovers; android/web/touch.ts does the same for hover in script and
+   for long presses. */
+/* No double-tap zoom, so a tap is a tap at once. Pinch zoom stays (index.html). Sliders keep `auto`: a drag along one
+   must move the thumb, not pan whatever is behind it. */
+body.platform-android :is(button, a, label, summary, select, textarea, input:not([type=range]), [role=button], [role=tab], [role=menuitem]) { touch-action: manipulation; }
+/* A long press on a control or a picture opens Vela's menu, never a text selection or "save image". Text the
+   desktop lets people select (descriptions, release notes, codes, fields) keeps `user-select: text`. Chromium on
+   Android ignores -webkit-touch-callout (it's WebKit's), but a WebKit-based WebView reads it. */
+body.platform-android :is(button, [role=button], [role=menuitem], .poster, img) { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+body.platform-android img { -webkit-user-drag: none; }
+/* What scrolls inside a layer stays in it; the page behind doesn't move. */
+body.platform-android :is(.content, .sheet, .popover, .device-list, .update-notes, .player-settings, .party-people, .source-details-body, .prefs-nav) { overscroll-behavior: contain; }
+
+@media not all and (hover: hover) and (pointer: fine) {
+  /* Android's own scroll bars: thin, over the content, gone when scrolling stops. Setting scrollbar-color makes
+     Chromium ignore base.css's ::-webkit-scrollbar (a 10 px gutter with a thumb that never fades), which is a
+     mouse's scroll bar. The colour is base.css's thumb. */
+  body.platform-android, body.platform-android * { scrollbar-color: var(--fill-strong) transparent; }
+
+  /* Pressed states. Where the desktop moves on a press (buttons, sidebar items, posters) it moves the same way;
+     rows and menu items, whose only response was the hover tint, show that tint while pressed. Same durations as
+     the desktop's (--t-fast, 140 ms), transform and colour only. */
+  body.platform-android .poster:active .poster-art { transform: scale(.97); box-shadow: var(--shadow-sm); }
+  body.platform-android :is(.sidebar-item, .seg, .prefs-nav-item, .episode, .form-link, .choice-row, .segment-summary, .dl-more-row):active:not(:disabled, .is-active, .is-current) { background: var(--fill); color: var(--text); }
+  body.platform-android :is(.menu-item, .select-btn):active:not(:disabled) { background: var(--fill-active); }
+  body.platform-android .menu-item.is-danger:active { background: var(--danger-fill); }
+  body.platform-android .btn:active:not(:disabled) { background: var(--fill-strong); }
+  body.platform-android .btn-primary:active:not(:disabled) { background: rgba(255,255,255,.88); }
+  body.platform-android .btn.on-art:active:not(:disabled) { background: var(--on-art-hover); }
+  body.platform-android .btn.danger-fill:active:not(:disabled) { background: #ff8580; }
+  body.platform-android .dl-row:active { background: var(--surface-raised); border-color: var(--hairline-strong); }
+  body.platform-android .player-settings-row:active { background: rgba(255,255,255,.1); }
+  body.platform-android .ctl:active { background: rgba(255,255,255,.14); }
+  body.platform-android .round-btn:active { background: rgba(70,70,72,.65); }
+  body.platform-android .hero-arrow:active { background: var(--on-art-hover); }
+
+  /* Things the desktop shows only under the pointer. A row is swiped, so its arrows go (their place is kept, so
+     the heading doesn't move). The mini-player's controls are always there, since nothing can point at it. */
+  body.platform-android .row-nav { visibility: hidden; }
+  body.platform-android .player.is-mini .mini-controls { opacity: 1; }
+  /* App.tsx turns posters off for pointer events while a page scrolls, so a mouse resting on one doesn't restyle it
+     at every frame. Nothing rests on a touch screen, and a tap just after a fling stops would be lost. */
+  body.platform-android.is-scrolling :is(.poster, .cast, .episode) { pointer-events: auto; }
+}
+
+/* ── Windows narrower than the desktop allows ───────────────────────────
+   Electron's main window is at least 960 × 600 (main/index.ts). Android shows this layout from 600 dp wide: a
+   tablet held upright, split screen. Below 960 the 216 px sidebar would take a third of the window, so it is drawn
+   collapsed (icons only, the names kept for screen readers), and the button that expands it goes, since there's no
+   room for what it would open. The setting itself is left alone: widen the window and the sidebar is as it was. */
+@media (max-width: 959px) {
+  body.platform-android .app { --sb: 64px; --avail: calc(100vw - var(--sb)); --poster-w: clamp(140px, calc(67px + var(--avail) * .077), 280px); --poster-w-compact: calc(var(--poster-w) * .78); }
+  body.platform-android .sidebar { width: 64px; }
+  body.platform-android .sidebar-brand { justify-content: center; padding: 0; }
+  body.platform-android .sidebar-item { justify-content: center; padding: 0; }
+  body.platform-android .sidebar-item > span:not(.sidebar-percent) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  body.platform-android .sidebar-percent, body.platform-android .sidebar-footer > .sidebar-item:last-child { display: none; }
+  /* The search field gives way before anything else in the toolbar does, and doesn't grow when focused. */
+  body.platform-android .search-field { flex: 0 1 260px; min-width: 112px; }
+  body.platform-android .search-field.is-focused { width: 260px; }
+  body.platform-android .search-field input { text-overflow: ellipsis; }
+  /* The banner's arrows and dots sit at the right of the text's last line on desktop; here that line is as wide as
+     the window, so they go under the buttons. */
+  body.platform-android .hero-nav { bottom: calc(var(--hero-pad-b) - 60px); }
+  /* The title's picture is 16:9 of a narrow column, so its text keeps less of a margin and stays clear of the top. */
+  body.platform-android .slot-info { padding: 0 var(--s-5) var(--s-5); }
+  /* A section name that doesn't fit ends in an ellipsis instead of being cut mid-letter. */
+  body.platform-android .toolbar-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+/* Upright on a small tablet the toolbar is still short of room by a button: the filter takes its small size (the one
+   Settings uses). */
+@media (max-width: 719px) {
+  body.platform-android .toolbar .segmented .seg { height: 24px; padding: 0 10px; font-size: var(--fs-small); }
+  /* Home's and Anime's names go from the toolbar; the sidebar marks the section and the page is its own heading. A
+     page's deferred title (its name, once scrolled past) still comes in. */
+  body.platform-android .toolbar-title:not(.is-deferred) { display: none; }
+}

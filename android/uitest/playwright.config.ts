@@ -12,6 +12,12 @@ const sizes = [
   { name: '1280', width: 1280, height: 800 },
 ]
 const platforms = ['win32', 'android'] as const
+const narrow = [
+  { width: 600, height: 960 },
+  { width: 800, height: 1280 },
+  { width: 1024, height: 600 },
+  { width: 960, height: 480 },
+]
 
 export default defineConfig<{ platform: string }>({
   testDir: '.',
@@ -38,10 +44,20 @@ export default defineConfig<{ platform: string }>({
     locale: 'en-GB',
     timezoneId: 'Europe/London',
   },
-  projects: platforms.flatMap(platform => sizes.map(size => ({
-    name: `${platform}-${size.name}`,
-    use: { viewport: { width: size.width, height: size.height }, platform },
-  }))),
+  projects: [
+    ...platforms.flatMap(platform => sizes.map(size => ({
+      name: `${platform}-${size.name}`,
+      testMatch: platform === 'android' ? ['screens.spec.ts', 'settings-overlay.spec.ts'] : 'screens.spec.ts',
+      use: { viewport: { width: size.width, height: size.height }, platform },
+    }))),
+    // android-narrow-*: Android windows the desktop layout must also fit, which Electron never draws (its minimum is
+    // 960 × 600): a tablet upright, split screen, a short landscape window. Touch only, as on the device.
+    ...narrow.map(size => ({
+      name: `android-narrow-${size.width}x${size.height}`,
+      testMatch: 'narrow.spec.ts',
+      use: { viewport: size, platform: 'android', hasTouch: true, isMobile: true },
+    })),
+  ],
   webServer: {
     command: 'npx vite --config uitest/vite.config.ts',
     url: 'http://localhost:5199/index.html',

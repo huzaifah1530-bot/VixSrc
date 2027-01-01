@@ -30,6 +30,9 @@ import { AnimeSetupHost } from './features/offline/AnimeSetupDialog'
 import { DownloadDialogsHost } from './features/offline/DownloadDialogs'
 import { DownloadsPage } from './features/offline/DownloadsPage'
 import { OfflineDetailsPage } from './features/offline/OfflineDetailsPage'
+import { SettingsOverlay } from './features/settings/SettingsOverlay'
+import { useSettingsOverlay } from './features/settings/overlayState'
+import { closeTopLayer } from './lib/topLayer'
 
 const useJoinDialog = create<{ open: boolean }>(() => ({ open: false }))
 
@@ -46,7 +49,8 @@ function runCommand(cmd: MenuCommand) {
     case 'search': if (!playerOpen) useSearch.getState().focus(); break
     case 'refresh': useRefresh.getState().bump(); requestSync(); break
     case 'toggle-sidebar': useSettings.getState().set({ sidebarCollapsed: !useSettings.getState().sidebarCollapsed }); break
-    case 'back': if (playerOpen) player.minimize(); else nav.back(); break
+    // A layer over the window (Android's Settings) closes before Back moves through pages.
+    case 'back': if (closeTopLayer()) break; if (playerOpen) player.minimize(); else nav.back(); break
     case 'forward': nav.forward(); break
     case 'settings': window.vela.window.openSettings(); break
     case 'export': exportBackup(); break
@@ -80,6 +84,9 @@ export function App() {
   const miniPlayer = usePlayer(s => s.open && s.minimized)
   const playerMounted = usePlayer(s => s.open)
   const joinOpen = useJoinDialog(s => s.open)
+  // Android only: Settings is drawn over this window (desktop opens a window of its own and this stays false). The
+  // window behind is inert, and Settings shows its own toasts and status, as its window does on desktop.
+  const settingsOver = useSettingsOverlay(s => s.phase !== 'closed')
   useWindowFocusClass()
 
   useEffect(() => {
@@ -114,7 +121,18 @@ export function App() {
       window.vela.on('open-tmdb-id', openById),
       window.vela.on('open-party', link => { joinParty(link) }),
       (window.vela.pendingParty().then(l => { if (l) joinParty(l) }), () => {}),
-      window.vela.on('update-check-result', r => { if (r.updateAvailable) useUpdate.setState({ result: r }) })
+      window.vela.on('update-check-result', r => { if (r.updateAvailable) useUpdate.setState({ result: r }) }),
+      // Android's back button and gesture (never sent on desktop). Answered at once: true when something here closed or
+      // went back, false at Home with nothing open, so Android leaves the app without waiting.
+      window.vela.on('back', answer => {
+        if (closeTopLayer()) return answer(true)
+        if (document.fullscreenElement) { void document.exitFullscreen().catch(() => {}); return answer(true) }
+        const player = usePlayer.getState(), nav = useNav.getState()
+        if (player.open && !player.minimized && !player.docked) { player.minimize(); return answer(true) }
+        if (nav.index > 0) { nav.back(); return answer(true) }
+        if (nav.route.name !== 'home') { runCommand('home'); return answer(true) }
+        answer(false)
+      })
     ]
     return () => offs.forEach(o => o())
   }, [])
@@ -136,8 +154,8 @@ export function App() {
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mouseup', onMouse) }
   }, [])
 
-  return (
-    <div className={cx('app', collapsed && 'sidebar-collapsed', miniPlayer && 'has-mini-player')}>
+  return (<>
+    <div className={cx('app', collapsed && 'sidebar-collapsed', miniPlayer && 'has-mini-player')} inert={settingsOver}>
       <Ambient />
       <Sidebar />
       <div className="main" inert={playerOpen}>
@@ -167,8 +185,9 @@ export function App() {
       <AnimeSetupHost />
       <DownloadDialogsHost />
       <ContextMenuHost />
-      <Toast />
-      <StatusPill />
+      {!settingsOver && <Toast />}
+      {!settingsOver && <StatusPill />}
     </div>
-  )
+    {window.vela.platform === 'android' && <SettingsOverlay />}
+  </>)
 }

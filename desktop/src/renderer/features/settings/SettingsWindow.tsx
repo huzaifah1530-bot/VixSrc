@@ -53,7 +53,10 @@ function takeRequestedPane(): Pane | null {
   return panes.some(p => p.id === v) ? (v as Pane) : null
 }
 
-export function SettingsWindow() {
+/** `embedded`: drawn inside the main window (Android's SettingsOverlay) instead of in a window of its own. The main
+ *  window then owns the document (its title, body classes, Escape) and the confirmation dialog, which would otherwise
+ *  be drawn twice from one store. */
+export function SettingsWindow({ embedded = false }: { embedded?: boolean } = {}) {
   const [pane, setPane] = useState<Pane>(() => takeRequestedPane() ?? 'account')
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -68,10 +71,11 @@ export function SettingsWindow() {
   const ultra = useSettings(s => s.ultraPerformanceMode)
   const noMotion = useSettings(s => s.reduceAnimations)
   useWindowFocusClass()
-  useEffect(() => { document.title = 'Vela settings' }, [])
-  useEffect(() => { document.body.classList.toggle('perf', perf && !ultra); document.body.classList.toggle('ultra', ultra) }, [perf, ultra])
-  useEffect(() => { document.body.classList.toggle('no-motion', noMotion) }, [noMotion])
+  useEffect(() => { if (!embedded) document.title = 'Vela settings' }, [embedded])
+  useEffect(() => { if (!embedded) { document.body.classList.toggle('perf', perf && !ultra); document.body.classList.toggle('ultra', ultra) } }, [embedded, perf, ultra])
+  useEffect(() => { if (!embedded) document.body.classList.toggle('no-motion', noMotion) }, [embedded, noMotion])
   useEffect(() => {
+    if (embedded) return // SettingsOverlay handles Escape, so the main window's shortcuts never see it
     const k = (e: KeyboardEvent) => {
       // Escape closes the window, unless a dialog or a field is taking it.
       if (e.defaultPrevented || document.querySelector('.sheet-backdrop')) return
@@ -79,7 +83,7 @@ export function SettingsWindow() {
     }
     window.addEventListener('keydown', k)
     return () => window.removeEventListener('keydown', k)
-  }, [])
+  }, [embedded])
 
   const current = panes.find(p => p.id === pane)
   return (
@@ -87,6 +91,7 @@ export function SettingsWindow() {
       <header className="prefs-bar">
         <WindowControls maximize={false} />
         <div className="prefs-title">Settings</div>
+        {embedded && <button className="tb-btn prefs-close" aria-label="Close settings" onClick={() => window.vela.window.close()}><Icon name="close" size={16} /></button>}
       </header>
       <div className="prefs-split">
         <nav className="prefs-nav" role="tablist" aria-orientation="vertical" aria-label="Settings categories">
@@ -114,7 +119,7 @@ export function SettingsWindow() {
           </div>
         </main>
       </div>
-      <ConfirmDialog />
+      {!embedded && <ConfirmDialog />}
       <Toast />
       <StatusPill />
     </div>
@@ -465,9 +470,9 @@ function Playback() {
             {CAPTION_SIZES.map(c => <option key={c.v} value={String(c.v)}>{c.label.charAt(0) + c.label.slice(1).toLowerCase()}</option>)}
           </select>
         </Field>
-        {window.vela.platform === 'win32' && (
+        {(window.vela.platform === 'win32' || window.vela.platform === 'android') && (
           <Field label="Caption style" hint="Colour, font and background">
-            <button className="btn small" onClick={() => window.vela.captions.openSettings()}>Open Windows settings<Icon name="external" size={12} /></button>
+            <button className="btn small" onClick={() => window.vela.captions.openSettings()}>{window.vela.platform === 'android' ? 'Open Android settings' : 'Open Windows settings'}<Icon name="external" size={12} /></button>
           </Field>
         )}
       </Group>

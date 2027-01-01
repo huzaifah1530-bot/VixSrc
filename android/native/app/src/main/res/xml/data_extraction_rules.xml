@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 (API 31) and newer. files/secure/ holds VelaSecure's files, encrypted with an Android Keystore key.
+     The key never leaves the phone, so a copy of the files would be unreadable on a new one: they are left out of
+     cloud backup and device-to-device transfer, and the viewer signs in again there. Everything else (favourites,
+     history and settings in the WebView's storage) is backed up as before. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="secure" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="secure" />
+    </device-transfer>
+</data-extraction-rules>
