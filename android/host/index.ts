@@ -1,10 +1,10 @@
 // window.vela for Android. Typed as the desktop preload's object (VelaApi plus `account`, which the renderer reaches
 // through a cast), so a call the desktop adds and Android lacks fails `npm run typecheck`.
 //
-// Phase 0 (PLAN-android.md): every call exists, and the ones with no Android implementation yet either answer
-// "nothing here" in the shape the renderer already handles (no Real-Debrid, no downloads, no link, play directly)
-// or reject with an error that names the call, so the renderer shows its normal error state with Copy details.
-import type { DebridStatus, UpdateCheckResult, VelaApi } from '@shared/types'
+// Each area lives in its own file and, where it can, runs desktop/src/main's own code unchanged over the Node shims
+// (build/nodeShims.ts). What isn't built yet answers "nothing here" in the shape the renderer already handles, or
+// rejects with an error naming the call, so the renderer shows its normal error state with Copy details.
+import type { UpdateCheckResult, VelaApi } from '@shared/types'
 import type { AccountApi } from '@shared/account'
 import { tmdbRequest } from '../../desktop/src/core/tmdb'
 import { on } from './events'
@@ -12,14 +12,17 @@ import { createBasics } from './basics'
 import { createSystemHost } from './system'
 import { createSettingsHost } from './settings'
 import { createResume } from './resume'
+import { createTorrentio } from './torrentio'
+import { createStreams } from './streams'
+import { createSubtitles } from './subtitles'
+import { createAccount } from './account'
+import { createMenu } from './menu'
 import { deviceInfoSync, nodeArch } from './native/device'
 
 /** Rejects the way a failed IPC call does on desktop. The name goes into the error report's Details. */
 function notYet(call: string): Promise<never> {
   return Promise.reject(new Error(`Not available on Android yet (${call})`))
 }
-
-const noDebrid: DebridStatus = { connected: false }
 
 /** The same shape as `api` in desktop/src/preload/index.ts. */
 export type AndroidHost = VelaApi & {
@@ -29,30 +32,20 @@ export type AndroidHost = VelaApi & {
 }
 
 export function createAndroidHost(version: string): AndroidHost {
-  const basics = createBasics()
   const sys = createSystemHost()
   const settings = createSettingsHost()
-  const resume = createResume()
   return {
-    ...basics,
-    ...resume,
-    // Signed out, and every call answers as main/account.ts does when the server can't be reached, until account.ts
-    // moves to desktop/src/core (Phase 1).
-    account: {
-      status: async () => ({ username: null, accountKey: null }),
-      call: async () => ({ status: 503, data: { error: { code: 'unavailable' } } }),
-    },
+    ...createBasics(),
+    ...createResume(),
+    ...createTorrentio(),
+    ...createStreams(),
+    ...createSubtitles(),
+    ...createAccount(),
     platform: 'android',
     platformDetail: [`Android ${deviceInfoSync().release}`, nodeArch()].filter(Boolean).join(' · '),
     version,
     tmdb: (path, params, credential) => tmdbRequest(path, params, credential),
-    resolveStreams: () => notYet('resolveStreams'),
-    debrid: {
-      status: async () => noDebrid,
-      setToken: () => notYet('debrid.setToken'),
-      clear: async () => {},
-      setTunnel: () => notYet('debrid.setTunnel'),
-    },
+    // Phase 5.
     offline: {
       list: async () => [],
       candidates: () => notYet('offline.candidates'),
@@ -65,33 +58,15 @@ export function createAndroidHost(version: string): AndroidHost {
       resume: () => {},
       play: () => notYet('offline.play'),
     },
-    torrentio: {
-      streams: async () => [],
-      resolve: () => notYet('torrentio.resolve'),
-      release: () => {},
-    },
-    subtitles: { thirdParty: async () => [] },
-    subdl: {
-      status: async () => ({ connected: false }),
-      setKey: () => notYet('subdl.setKey'),
-      clear: async () => {},
-    },
-    anime: {
-      list: () => notYet('anime.list'),
-      search: () => notYet('anime.search'),
-      details: () => notYet('anime.details'),
-      findSlug: async () => null,
-      streams: async () => [],
-    },
-    skip: { tv: async () => [], movie: async () => [], anime: async () => [] },
-    // No segment reader on Android (see "Later" in the plan): the player hides "Record a segment…".
+    // Phase 4: until then the player hides "Record a segment…", as on a desktop without FFmpeg.
     segments: {
       available: async () => false,
       read: () => notYet('segments.read'),
       cancel: () => {},
     },
     captions: sys.captions,
-    window: { ...sys.window, ...settings.window },
+    window: { ...sys.window, ...settings.window, ...createMenu() },
+    // Phase 7.
     updater: {
       check: async (): Promise<UpdateCheckResult> => ({ updateAvailable: false, currentVersion: version }),
       apply: async () => ({ ok: false, error: 'Not available on Android yet (updater.apply)' }),
@@ -100,6 +75,7 @@ export function createAndroidHost(version: string): AndroidHost {
     openFile: sys.openFile,
     openExternal: sys.openExternal,
     on: on as VelaApi['on'],
+    // Phase 6.
     link: {
       status: async () => null,
       startPairing: async () => null,
@@ -110,6 +86,7 @@ export function createAndroidHost(version: string): AndroidHost {
       send: () => {},
       action: () => {},
     },
+    // Phase 4 (VelaEmbed).
     embed: { state: async () => null, control: async () => false },
     showMainWindow: settings.showMainWindow,
     pendingParty: sys.pendingParty,

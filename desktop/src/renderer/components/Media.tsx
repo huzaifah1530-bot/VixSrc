@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { MediaItem, MediaRow } from '@shared/types'
+import type { AppMenuItem, MediaItem, MediaRow } from '@shared/types'
 import { Icon, type IconName } from './Icon'
 import { imageUrl, isAnimeCatalog } from '@/lib/tmdb'
 import { progressFor, progressFraction, useIsFavorite, useLibrary } from '@/stores/library'
@@ -8,11 +8,15 @@ import { useSettings } from '@/stores/settings'
 import { toast, useToast } from '@/stores/ui'
 import { cx, episodeText, timeLeftText } from '@/lib/format'
 import { scrollBehavior } from '@/lib/motion'
+import { pushTopLayer } from '@/lib/topLayer'
 import { copyReport, type ErrorReport } from '@/lib/errorReport'
 
 // ── Context menu ──────────────────────────────────────────────────────
-export interface MenuAction { label: string; onSelect: () => void; danger?: boolean; separator?: boolean }
-type MenuState = { x: number; y: number; actions: MenuAction[] } | null
+/** `shortcut` and `submenu` are used only by the app menu Android draws here (below); desktop's context menus have
+ *  neither, and a row with a submenu has no `onSelect`. */
+export interface MenuAction { label: string; onSelect?: () => void; danger?: boolean; separator?: boolean; shortcut?: string; submenu?: MenuAction[] }
+/** `app`: the toolbar's app menu (Android only), which gives focus back to the More button when it closes. */
+type MenuState = { x: number; y: number; actions: MenuAction[]; app?: boolean } | null
 let openMenu: (m: MenuState) => void = () => {}
 
 export function showContextMenu(e: React.MouseEvent, actions: MenuAction[]) {
@@ -20,39 +24,137 @@ export function showContextMenu(e: React.MouseEvent, actions: MenuAction[]) {
   openMenu({ x: e.clientX, y: e.clientY, actions })
 }
 
+const toActions = (items: readonly AppMenuItem[]): MenuAction[] =>
+  items.map(i => ({ label: i.label, shortcut: i.shortcut, separator: i.separator, onSelect: i.select, submenu: i.submenu && toActions(i.submenu) }))
+
 export function ContextMenuHost() {
   const [menu, setMenu] = useState<MenuState>(null)
+  // The open submenu: its row in the menu, and whether it takes focus (opened from the keyboard).
+  const [sub, setSub] = useState<{ index: number; focus: boolean } | null>(null)
+  const [subAt, setSubAt] = useState<{ left: number; top: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
-  openMenu = setMenu
+  const subRef = useRef<HTMLDivElement>(null)
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // The app menu's More button. A press on it while the menu is open closes the menu, as a native menu's does, and the
+  // click that follows the press must not open it again.
+  const opener = useRef<HTMLElement | null>(null)
+  const swallow = useRef(false)
+  openMenu = m => { setSub(null); setMenu(m) }
+
+  // Android: window.popupMenu asks for the app menu (android/host/menu.ts); Electron pops a native one instead.
+  useEffect(() => {
+    if (window.vela.platform !== 'android') return
+    return window.vela.on('app-menu', m => {
+      if (swallow.current) return
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      openMenu({ x: m.x, y: m.y, actions: toActions(m.items), app: true })
+    })
+  }, [])
+
   useEffect(() => {
     if (!menu) return
-    const close = () => setMenu(null)
+    // Escape and Back give focus back to the More button; a press elsewhere leaves it where the press put it.
+    const close = (refocus: boolean) => {
+      setMenu(null); setSub(null)
+      if (refocus && menu.app) opener.current?.focus()
+    }
+    const down = (e: MouseEvent) => {
+      if (menu.app && opener.current?.contains(e.target as Node)) {
+        swallow.current = true
+        const release = () => { setTimeout(() => { swallow.current = false }); window.removeEventListener('click', release, true); window.removeEventListener('pointerdown', release, true) }
+        window.addEventListener('click', release, true)
+        window.addEventListener('pointerdown', release, true)
+      }
+      close(false)
+    }
+    const blur = () => close(false)
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { close(); return }
+      const inSub = !!subRef.current?.contains(document.activeElement)
+      const parent = () => ref.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')
+      if (e.key === 'Escape') {
+        // A submenu closes on its own first, as a native one does.
+        if (inSub) { const p = parent(); setSub(null); p?.focus() } else close(true)
+        return
+      }
+      if (e.key === 'ArrowRight' && !inSub) {
+        const i = Number((document.activeElement as HTMLElement | null)?.dataset.sub)
+        if (Number.isInteger(i)) { e.preventDefault(); setSub({ index: i, focus: true }) }
+        return
+      }
+      if (e.key === 'ArrowLeft' && inSub) { e.preventDefault(); const p = parent(); setSub(null); p?.focus(); return }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
       e.preventDefault()
-      const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+      const items = [...((inSub ? subRef.current : ref.current)?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
       const i = items.indexOf(document.activeElement as HTMLButtonElement)
       items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
     }
-    window.addEventListener('mousedown', close)
-    window.addEventListener('blur', close)
+    window.addEventListener('mousedown', down)
+    window.addEventListener('blur', blur)
     window.addEventListener('keydown', key)
-    ref.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('blur', close); window.removeEventListener('keydown', key) }
+    // Android's Back closes the menu before it moves through pages. Desktop registers nothing, so its Back command
+    // (Alt+Left, the mouse's back button) goes on to the page with a menu open, as before.
+    const offLayer = window.vela.platform === 'android' ? pushTopLayer(() => close(true)) : undefined
+    return () => {
+      window.removeEventListener('mousedown', down); window.removeEventListener('blur', blur); window.removeEventListener('keydown', key)
+      offLayer?.()
+    }
   }, [menu])
+  useEffect(() => { if (menu) ref.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [menu])
+  useEffect(() => () => clearTimeout(hoverTimer.current), [])
+
+  // A submenu opens beside its row, its first row level with it, on the right, or on the left where the window ends.
+  useLayoutEffect(() => {
+    const row = sub && ref.current?.querySelector<HTMLElement>(`[data-sub="${sub.index}"]`)
+    if (!row || !ref.current || !subRef.current) { setSubAt(null); return }
+    const m = ref.current.getBoundingClientRect(), r = row.getBoundingClientRect(), s = subRef.current.getBoundingClientRect()
+    const pad = 4 // the menu's padding, var(--s-1)
+    const left = m.right - pad + s.width <= window.innerWidth - 8 ? m.right - pad : Math.max(8, m.left - s.width + pad)
+    setSubAt({ left, top: Math.max(8, Math.min(r.top - pad, window.innerHeight - s.height - 8)) })
+  }, [sub, menu])
+  useEffect(() => { if (sub?.focus && subAt) subRef.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [sub, subAt])
+
   if (!menu) return null
   const x = Math.min(menu.x, window.innerWidth - 230), y = Math.min(menu.y, window.innerHeight - menu.actions.length * 32 - 16)
-  return (
-    <div ref={ref} className="menu context-menu glass-strong" role="menu" style={{ left: x, top: y }} onMouseDown={e => e.stopPropagation()}>
-      {menu.actions.map((a, i) => (
-        <div key={i}>
-          {a.separator && <div className="menu-sep" />}
-          <button role="menuitem" className={cx('menu-item', a.danger && 'is-danger')} onClick={() => { setMenu(null); a.onSelect() }}>{a.label}</button>
-        </div>
-      ))}
+  const cascades = menu.actions.some(a => a.submenu)
+  // With a mouse, a row with a submenu opens it after a moment's rest, and any other row closes it (Windows does the
+  // same). React sees no mouseenter from a finger on Android (android/web/touch.ts), so a tap only ever clicks.
+  const rest = (index: number | null) => {
+    clearTimeout(hoverTimer.current)
+    hoverTimer.current = setTimeout(() => setSub(s => (index === null ? null : s?.index === index ? s : { index, focus: false })), 200)
+  }
+  const rows = (actions: MenuAction[], top: boolean) => actions.map((a, i) => (
+    <div key={i}>
+      {a.separator && <div className="menu-sep" />}
+      <button
+        role="menuitem"
+        className={cx('menu-item', a.danger && 'is-danger', top && a.submenu && sub?.index === i && 'is-open')}
+        data-sub={top && a.submenu ? i : undefined}
+        aria-haspopup={a.submenu ? 'menu' : undefined}
+        aria-expanded={a.submenu ? sub?.index === i : undefined}
+        onMouseEnter={top && cascades ? () => rest(a.submenu ? i : null) : undefined}
+        onClick={e => {
+          if (a.submenu) { clearTimeout(hoverTimer.current); setSub(s => (s?.index === i ? null : { index: i, focus: e.detail === 0 })); return }
+          setMenu(null); setSub(null); a.onSelect?.()
+        }}
+      >
+        {a.label}
+        {(a.shortcut || a.submenu) && <span className="menu-trail">{a.shortcut && <span className="menu-shortcut">{a.shortcut}</span>}{a.submenu && <Icon name="chevronRight" size={12} />}</span>}
+      </button>
     </div>
-  )
+  ))
+  const parentRow = sub ? menu.actions[sub.index] : undefined
+  return (<>
+    <div ref={ref} className="menu context-menu glass-strong" role="menu" style={{ left: x, top: y }} onMouseDown={e => e.stopPropagation()}>
+      {rows(menu.actions, true)}
+    </div>
+    {parentRow?.submenu && (
+      <div ref={subRef} className="menu context-menu glass-strong" role="menu" aria-label={parentRow.label}
+        style={subAt ? { left: subAt.left, top: subAt.top } : { left: 0, top: 0, visibility: 'hidden' }}
+        onMouseDown={e => e.stopPropagation()} onMouseEnter={() => clearTimeout(hoverTimer.current)}>
+        {rows(parentRow.submenu, false)}
+      </div>
+    )}
+  </>)
 }
 
 // ── Popover menu (Season, Server, Captions etc.) ───────────────────────

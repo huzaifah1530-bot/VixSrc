@@ -154,6 +154,10 @@ body.platform-win32 .toolbar { padding-right: calc(var(--caption-w) + var(--s-2)
 @media (hover: hover) and (pointer: fine) { .menu-item.is-danger:hover { background: var(--danger-fill); } }
 .menu-label { padding: 6px 10px 4px; font-size: var(--fs-caption); font-weight: 600; color: var(--text-3); }
 .menu-sep { height: 1px; margin: var(--s-1) var(--s-2); background: var(--hairline); }
+/* The app menu as Android draws it (Media.tsx ContextMenuHost): a row's shortcut, or the arrow of a row with a submenu,
+   at its right end in the secondary text colour, and the row whose submenu is open keeps its highlight. */
+.menu-item.is-open { background: var(--fill-active); }
+.menu-trail { margin-left: auto; padding-left: var(--s-5); display: inline-flex; align-items: center; color: var(--text-3); }
 .menu-check { width: 14px; display: inline-grid; place-items: center; }
 .menu-anchor { position: relative; }
 .popover { position: absolute; top: calc(100% + 6px); right: 0; max-height: 60vh; overflow-y: auto; }

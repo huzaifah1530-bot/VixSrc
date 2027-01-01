@@ -6,6 +6,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:shims": "node scripts/shims-test.ts",
+    "test:subtitles": "node scripts/subtitles-test.ts",
+    "test:torrentio": "node scripts/torrentio-test.ts",
+    "test:account": "node scripts/account-test.ts",
+    "test:streams": "node scripts/streams-test.ts",
     "build:web": "vite build",
     "sync": "npm run build:web && cap sync android",
     "apk:debug": "npm run sync && cd native && gradlew assembleDebug",

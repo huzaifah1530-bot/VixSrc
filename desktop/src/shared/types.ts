@@ -392,6 +392,15 @@ export type MenuCommand =
   | 'home' | 'anime' | 'favorites' | 'downloads' | 'settings' | 'search' | 'refresh'
   | 'toggle-sidebar' | 'back' | 'forward' | 'play-pause' | 'fullscreen'
   | 'export' | 'import' | 'check-updates' | 'about' | 'join-party'
+/** Android only: one row of the app menu, which the page draws there (desktop pops a native one, main's buildMenu).
+ *  `separator` draws a line above the row; a row has either a `submenu` or `select`. */
+export interface AppMenuItem {
+  label: string
+  shortcut?: string
+  separator?: boolean
+  submenu?: AppMenuItem[]
+  select?: () => void
+}
 
 /** API exposed on `window.vela` by the preload script. */
 export interface SystemCaptionStyle {
@@ -550,6 +559,8 @@ export interface VelaApi {
   on(channel: 'open-tmdb-id', cb: (id: string) => void): () => void
   on(channel: 'open-party', cb: (link: string) => void): () => void
   on(channel: 'menu', cb: (cmd: MenuCommand) => void): () => void
+  /** Android only: draw the app menu with its top left at (x, y), as window.popupMenu(x, y) pops it on desktop. */
+  on(channel: 'app-menu', cb: (m: { x: number; y: number; items: AppMenuItem[] }) => void): () => void
   on(channel: 'update-check-result', cb: (r: UpdateCheckResult) => void): () => void
   on(channel: 'update-download-progress', cb: (f: number) => void): () => void
   on(channel: 'embed-sniffed', cb: (s: SniffedStream) => void): () => void
@@ -557,10 +568,6 @@ export interface VelaApi {
   on(channel: 'link', cb: (e: import('./link').LinkEvent) => void): () => void
   /** A download started, moved on, finished or was deleted. */
   on(channel: 'offline-changed', cb: (v: null) => void): () => void
-  /** Android only: the back button or gesture. Call `answer` once, at once: whether something was closed or went back. */
-  on(channel: 'back', cb: (answer: (handled: boolean) => void) => void): () => void
-  /** Android only: how far a predictive back gesture has gone, for animations that follow the finger. */
-  on(channel: 'back-progress', cb: (p: { phase: 'start' | 'progress' | 'cancel'; progress: number; edge: 'left' | 'right' }) => void): () => void
   /** Android only: the back button or gesture. Call `answer` once, at once: whether something was closed or went back. */
   on(channel: 'back', cb: (answer: (handled: boolean) => void) => void): () => void
   /** Android only: how far a predictive back gesture has gone, for animations that follow the finger. */

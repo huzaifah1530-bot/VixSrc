@@ -40,7 +40,7 @@ const VelaSystem = registerPlugin<VelaSystemPlugin>('VelaSystem')
 const quietly = (call: string, p: Promise<unknown>) => { p.catch(e => console.error(`[vela] ${call} failed`, e)) }
 
 type SystemHost = Pick<AndroidHost, 'saveFile' | 'openFile' | 'openExternal' | 'pendingParty' | 'captions'> & {
-  window: Pick<AndroidHost['window'], 'minimize' | 'toggleMaximize' | 'isMaximized' | 'popupMenu' | 'setFullScreen' | 'setPlaybackActive'>
+  window: Pick<AndroidHost['window'], 'minimize' | 'toggleMaximize' | 'isMaximized' | 'setFullScreen' | 'setPlaybackActive'>
 }
 
 export function createSystemHost(): SystemHost {
@@ -100,9 +100,6 @@ export function createSystemHost(): SystemHost {
       // calls these from its own caption buttons, which the Android toolbar doesn't draw.
       toggleMaximize: () => {},
       isMaximized: async () => false,
-      // Electron's native app menu has no Android equivalent (PLAN-android.md: "No-ops, or the app menu as a sheet").
-      // Drawing it as a sheet is renderer work; until then the toolbar's More button does nothing here.
-      popupMenu: () => {},
       setFullScreen: on => quietly('setFullScreen', VelaSystem.setFullScreen({ on: on === true })),
       setPlaybackActive: on => quietly('setPlaybackActive', VelaSystem.setPlaybackActive({ on: on === true })),
     },

@@ -47,7 +47,7 @@ export default defineConfig<{ platform: string }>({
   projects: [
     ...platforms.flatMap(platform => sizes.map(size => ({
       name: `${platform}-${size.name}`,
-      testMatch: platform === 'android' ? ['screens.spec.ts', 'settings-overlay.spec.ts'] : 'screens.spec.ts',
+      testMatch: platform === 'android' ? ['screens.spec.ts', 'settings-overlay.spec.ts', 'menu.spec.ts', 'backup.spec.ts', 'deeplink.spec.ts'] : 'screens.spec.ts',
       use: { viewport: { width: size.width, height: size.height }, platform },
     }))),
     // android-narrow-*: Android windows the desktop layout must also fit, which Electron never draws (its minimum is

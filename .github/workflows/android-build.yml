@@ -52,6 +52,24 @@ jobs:
       - name: Fingerprint reference values are current
         working-directory: desktop
         run: npm run test:parity
+      # The Android host's own tests, in plain Node (it runs .ts directly). --if-present: a suite is listed here before
+      # its script lands in android/package.json. The screenshot harness (npm run uitest) is not run here: its saved
+      # screenshots are drawn with the fonts of the machine that took them, so another machine differs by antialiasing.
+      - name: Node shim tests
+        working-directory: android
+        run: npm run test:shims
+      - name: Torrentio tests
+        working-directory: android
+        run: npm run --if-present test:torrentio
+      - name: Stream tests
+        working-directory: android
+        run: npm run --if-present test:streams
+      - name: Subtitle tests
+        working-directory: android
+        run: npm run --if-present test:subtitles
+      - name: Account tests
+        working-directory: android
+        run: npm run --if-present test:account
       - name: Build web bundle and sync it into the native project
         working-directory: android
         run: npm run sync

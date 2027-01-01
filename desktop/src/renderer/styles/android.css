@@ -72,6 +72,9 @@ body.platform-android :is(.content, .sheet, .popover, .device-list, .update-note
   body.platform-android.is-scrolling :is(.poster, .cast, .episode) { pointer-events: auto; }
 }
 
+/* The app menu's shortcut text (Ctrl+J and so on) is for a keyboard. A finger can't use it, so it shows only when a mouse
+   or trackpad is attached, which is how a tablet with a keyboard case usually comes; the arrow of a submenu stays. */
+@media not all and (any-pointer: fine) { body.platform-android .menu-shortcut { display: none; } }
 /* ── Windows narrower than the desktop allows ───────────────────────────
    Electron's main window is at least 960 × 600 (main/index.ts). Android shows this layout from 600 dp wide: a
    tablet held upright, split screen. Below 960 the 216 px sidebar would take a third of the window, so it is drawn

@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(com.vela.app.http.VelaHttpPlugin.class);
         registerPlugin(com.vela.app.secure.VelaSecurePlugin.class);
         registerPlugin(com.vela.app.system.VelaSystemPlugin.class);
+        registerPlugin(com.vela.app.subtitles.VelaSubsPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

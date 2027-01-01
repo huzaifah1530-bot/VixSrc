@@ -144,7 +144,8 @@ class FileCacheTest {
     /** Reads a local address, all of it or the first `limit` bytes. A connection cut before the end is `cut`. */
     private fun get(url: String, range: String? = null, limit: Int? = null): Got {
         val req = Request.Builder().url(url).apply { if (range != null) header("Range", range) }.build()
-        val res = try { client.newCall(req).execute() } catch (_: IOException) { return Got(0, ByteArray(0), null, true) }
+        val call = client.newCall(req)
+        val res = try { call.execute() } catch (_: IOException) { return Got(0, ByteArray(0), null, true) }
         res.use {
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(64 * 1024)
@@ -154,7 +155,9 @@ class FileCacheTest {
                 while (true) {
                     val n = s.read(buf); if (n < 0) break
                     out.write(buf, 0, n)
-                    if (limit != null && out.size() >= limit) break
+                    // A reader walking away drops the connection, as desktop's test aborts its fetch. Closing the
+                    // response instead would let OkHttp drain the rest to reuse the connection, reading the file on.
+                    if (limit != null && out.size() >= limit) { call.cancel(); break }
                 }
             } catch (_: IOException) { if (limit == null) cut = true }
             return Got(res.code, out.toByteArray(), res.header("Content-Range"), cut)
